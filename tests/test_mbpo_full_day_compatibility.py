@@ -7,8 +7,8 @@ def _reference_env(horizon=195, periods=196):
     core = SimpleNamespace(
         max_delta_tilt=5.0,
         max_delta_azimuth=10.0,
-        movement_penalty=0.01,
-        movement_cost_mode='legacy',
+        movement_penalty=1,
+        movement_cost_mode='geometry',
         actuator_power_w=30.0,
         slew_rate_tilt_deg_s=1.5,
         slew_rate_azimuth_deg_s=2.0,

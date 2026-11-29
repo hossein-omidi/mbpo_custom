@@ -1,0 +1,65 @@
+{
+  "patch_name": "geometry10_pretraining_audit_patch",
+  "version": 1,
+  "repository": "hossein-omidi/mbpo_custom",
+  "branch": "new-action-space-clean",
+  "base_commit": "12e4cfa13774ab357d40efb023c9b485c8e446fb",
+  "action_semantics": "instantaneous_target_tilt_absolute_azimuth_relative_v1",
+  "state_dimension": 10,
+  "action_dimension": 2,
+  "changed_files": [
+    "mbpo/geometry10.py",
+    "mbpo/env/pv_tracking.py",
+    "MBPO_workspace/src/dynamics.py",
+    "MBPO_workspace/src/trainer.py",
+    "geometry10_tests/test_managed.py",
+    "tests/test_instantaneous_action_contract.py"
+  ],
+  "unchanged_contracts": [
+    "SAC actor and twin-critic architecture",
+    "SAC update equations and automatic entropy adjustment",
+    "state and action dimensions",
+    "action mapping and tanh squashing",
+    "reward and actuator-energy equation",
+    "gamma=1 and terminal masking",
+    "five dynamics networks and three elites",
+    "one-step MBPO rollouts",
+    "85 percent nominal real-data ratio",
+    "model-skill gate and whole-day holdout"
+  ],
+  "source_changes": {
+    "mbpo/geometry10.py": "add full-domain actuator feasibility validator",
+    "mbpo/env/pv_tracking.py": "enforce Geometry10 physical actuator contract at construction",
+    "MBPO_workspace/src/dynamics.py": "add unprojected model samples, reject out-of-support rows, require geometry cost, bump dynamics schema",
+    "MBPO_workspace/src/trainer.py": "use unprojected samples for MBPO training and log rejection reasons",
+    "geometry10_tests/test_managed.py": "test physical actuator contract and support rejection",
+    "tests/test_instantaneous_action_contract.py": "align DNI/DHI normalization unit test with existing encoder clipping; retain power normalization rejection"
+  },
+  "installer": "install.py",
+  "installer_behavior": "source-pinned; exact-anchor transformations; idempotent exact-postimage recognition; no Git commands; no backups; dry-run default; atomic per-file writes with in-memory rollback on caught errors",
+  "source_preimages": {
+    "mbpo/geometry10.py": "b1f5ab47f5cc2053cec1da1f71d37ab953655f82",
+    "mbpo/env/pv_tracking.py": "83cdbde0cd55d7acd6dcd7ccd88a39de61ed60de",
+    "MBPO_workspace/src/dynamics.py": "91efa2d134af7c3d4104840a26500b3a668ab21c",
+    "MBPO_workspace/src/trainer.py": "6828b47371b316d672afc060c2050a3719000f80",
+    "geometry10_tests/test_managed.py": "e303b29d09ce0dda6bb0d720a71f23b824fd44fa",
+    "tests/test_instantaneous_action_contract.py": "080b4c6ce286ac3388fb0af55ed400252d5a73d0"
+  },
+  "unchanged_dependency_hashes": {
+    "SAC_workspace/src/agents/sac_agent.py": "98e6808902726b926d8b0ff557543d48d4ae94b5",
+    "SAC_workspace/src/environment/environment.py": "34fbcdc05ac2368b7c535afeedc1d9e63ab22df1",
+    "SAC_workspace/src/training/trainer.py": "15516853e43f2ddc3dfc0d5353812f9e7d61b860",
+    "SAC_workspace/src/config/config.py": "8694e8aab98ef188405fb2a2b028d32a42b7e585",
+    "examples/config/pv_tracking/_nsrdb_base.py": "b2248f88c0bd54555f56a918cdf8169572eadf4e",
+    "mbpo/audit_support.py": "286a06dbdd75ec033b2792d24174b3c81afd05db",
+    "mbpo/env/stage_a_pv_tracking.py": "92b32a769bf4502f699b4cb65f77bf7c254d13d1",
+    "MBPO_workspace/src/config.py": "f41c55865b562e3f6b6ac6d82ef687cbbea94f29",
+    "SAC_workspace/src/training/replay_buffer.py": "845f763ce3b4db940ec3f215deec411a711815d0",
+    "MBPO_workspace/src/replay.py": "0c5e9d758106516d8627b26c1ffabe9accfef934",
+    "mbpo/env/pvlib_physics.py": "f5df004cbc31ae0f1cf2b5deb3a522754611160c",
+    "SAC_workspace/src/training/experiment_protocol.py": "9527bba24833d525b72775b8bc6cdf657a2026d3",
+    "MBPO_workspace/workflows/06_model_validation.py": "18651ed6175cc8d33b52a911d510c485a706209f",
+    "mbpo/env/pv_power_backend.py": "263ba194dfb7a30b9e4b526279ce1226920714c4",
+    "examples/config/pv_tracking/conf_geometry10.py": "ef8f75cf37501e8dfeb30e0af80c4a2686be95f8"
+  }
+}

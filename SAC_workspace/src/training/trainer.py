@@ -148,7 +148,7 @@ class SACTrainer:
             'gross_energy_kwh': float(sum(energies)), 'movement_cost_kwh': float(sum(costs)),
             'alpha': self.agent.alpha, 'episode_seconds': float(time.perf_counter() - started),
         }
-        for k in ('critic_loss', 'actor_loss', 'alpha_loss', 'entropy', 'q_mean', 'target_mean'):
+        for k in ('critic_loss', 'actor_loss', 'alpha_loss', 'entropy', 'q_mean', 'target_mean', 'critic_grad_norm', 'actor_grad_norm'):
             result[k] = float(np.mean([x[k] for x in metrics])) if metrics else float('nan')
         with self._episode_path.open('a', newline='', encoding='utf-8') as f:
             writer = csv.DictWriter(f, fieldnames=result.keys())

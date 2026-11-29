@@ -35,6 +35,23 @@ def azimuth(pair):
     return np.mod(np.rad2deg(np.arctan2(a[..., 0], a[..., 1])), 360.)
 
 
+def validate_target_actuation(mode, penalty, power_w, tilt_rate, azimuth_rate, interval_hours):
+    """Validate the complete Geometry10 target domain against one control interval.
+
+    This is a physical configuration check, not a policy action limiter. At the
+    reference rates, the maximum sequential travel is 150 s within a 300 s step.
+    """
+    if mode != 'geometry':
+        raise ValueError('Geometry10 target actions require geometry movement cost')
+    vals = np.asarray([penalty, power_w, tilt_rate, azimuth_rate, interval_hours], dtype=float)
+    if not np.isfinite(vals).all() or vals[0] < 0 or np.any(vals[1:] <= 0):
+        raise ValueError('Invalid Geometry10 actuator parameters')
+    worst_seconds = 90.0 / vals[2] + 180.0 / vals[3]
+    if worst_seconds > 3600.0 * vals[4] + 1e-9:
+        raise ValueError('Full Geometry10 target domain cannot fit the control interval')
+    return float(worst_seconds)
+
+
 def target_orientation_from_action(current_tilt_deg, current_azimuth_deg, actions):
     # Decode target actions: absolute tilt and relative circular azimuth.
     a = np.asarray(actions, dtype=np.float64)

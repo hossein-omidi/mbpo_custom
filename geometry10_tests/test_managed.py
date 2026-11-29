@@ -110,7 +110,7 @@ def test_real_physics_and_exact_model_transition():
     old=StageAPVTrackingEnv(**dict(kwargs,observation_mode='compact'))
     class Stub:
         delta=None
-        def predict_delta(self,states,actions,stochastic=False):
+        def predict_delta(self, states, actions, stochastic=False, clip_to_bounds=True):
             return self.delta,np.zeros(len(states),dtype=np.float32)
     stub=Stub();fake=StructuredFakeEnv(stub,env)
     try:
@@ -152,8 +152,13 @@ def test_fake_rollout_prediction_validation():
     """
     from MBPO_workspace.src.dynamics import StructuredFakeEnv
     from types import SimpleNamespace
+    from mbpo.geometry10 import validate_target_actuation
+    assert validate_target_actuation('geometry',1.,30.,1.5,2.,1/12)==150.
+    for bad in [('legacy',1.,30.,1.5,2.,1/12), ('geometry',1.,30.,.1,.1,1/12)]:
+        with pytest.raises(ValueError): validate_target_actuation(*bad)
     class Stub:
-        def predict_delta(self,states,actions,stochastic=False):
+        def predict_delta(self, states, actions, stochastic=False, clip_to_bounds=True):
+            self.last_clip_to_bounds = clip_to_bounds
             return self.delta, self.unc
     stub=Stub()
     ref=SimpleNamespace(horizon=195,unwrapped=SimpleNamespace(
@@ -166,7 +171,8 @@ def test_fake_rollout_prediction_validation():
     s=build(600,100,150,89,359,45,60,1.)[None,:]
     action=np.ones((1,2),np.float32)
     stub.delta=np.array([[0.,0.,.01]],np.float32);stub.unc=np.array([.1],np.float32)
-    nxt,r,d,u,mask=fake.step(s,action,stochastic=False,scenario_ids=['a'])
+    nxt,r,d,u,mask=fake.step(s,action,stochastic=False,scenario_ids=['a'],project_to_bounds=False)
+    assert stub.last_clip_to_bounds is False
     assert mask[0] and not d[0]
     assert np.allclose(nxt[0,SOLAR],grid[1],atol=1e-7)
     assert nxt[0,3]==1.
@@ -176,5 +182,13 @@ def test_fake_rollout_prediction_validation():
     assert not fake.step(s,action,stochastic=False,scenario_ids=['a'])[-1][0]
     stub.delta=np.zeros((1,3),np.float32);stub.unc=np.array([-.1],np.float32)
     assert not fake.step(s,action,stochastic=False,scenario_ids=['a'])[-1][0]
+    # Training rollouts reject model samples outside the normalized physical support.
+    stub.delta=np.array([[.8,0.,0.]],np.float32);stub.unc=np.array([.1],np.float32)
+    bad_nxt,bad_reward,_,_,bad_mask=fake.step(s,action,stochastic=False,scenario_ids=['a'],project_to_bounds=False)
+    assert not bad_mask[0] and np.isnan(bad_nxt[0]).all() and np.isnan(bad_reward[0])
+    assert fake.last_feasibility['model_support_rejected']==1
+    stub.delta=np.array([[0.,0.,1.]],np.float32)
+    bad_nxt,bad_reward,_,_,bad_mask=fake.step(s,action,stochastic=False,scenario_ids=['a'],project_to_bounds=False)
+    assert not bad_mask[0] and np.isnan(bad_nxt[0]).all()
     stub.delta=np.zeros((1,1),np.float32)
     with pytest.raises(ValueError):fake.step(s,action,stochastic=False,scenario_ids=['a'])

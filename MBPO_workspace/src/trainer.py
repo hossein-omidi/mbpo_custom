@@ -207,7 +207,8 @@ class MBPOTrainer:
             actions, _ = self.agent.actor(inputs, with_logprob=False)
             actions = actions.cpu().numpy().astype(np.float32)
         ns, rew, dones, uncertainty, mask = self.fake_env.step(
-            states, actions, max_std=m.uncertainty_max_std, stochastic=True, scenario_ids=scenario_ids)
+            states, actions, max_std=m.uncertainty_max_std, stochastic=True,
+            scenario_ids=scenario_ids, project_to_bounds=False)
         accepted = 0
         for j in np.flatnonzero(mask):
             self.model_pool.add(states[j], actions[j], float(rew[j]), ns[j], bool(dones[j]))
@@ -238,7 +239,7 @@ class MBPOTrainer:
         episode_rewards, gross, cost, updates, nr, nm = [], [], [], [], [], []
         attempted = accepted = rejected = 0
         fit_seconds = rollout_seconds = 0.0
-        diagnostic_counts = dict.fromkeys(('model_fit_attempted','model_fit_completed','model_skill_pass','envelope_checked','envelope_violations','envelope_irradiance_saturated','raw_weather_outside','raw_power_outside'), 0)
+        diagnostic_counts = dict.fromkeys(('model_fit_attempted','model_fit_completed','model_skill_pass','envelope_checked','envelope_violations','envelope_irradiance_saturated','raw_weather_outside','raw_power_outside','model_support_rejected','model_invalid_prediction_rejected','model_uncertainty_rejected'), 0)
         real_saturated = 0; real_envelope_states = []
         scenario = None
         for step in range(self.env.horizon):
@@ -315,7 +316,7 @@ class MBPOTrainer:
             'mean_model_batch': float(np.mean(nm)) if nm else float('nan'),
             'episode_seconds': float(time.perf_counter() - episode_started),
         }
-        for name in ('critic_loss', 'actor_loss', 'alpha_loss', 'entropy', 'q_mean', 'target_mean'):
+        for name in ('critic_loss', 'actor_loss', 'alpha_loss', 'entropy', 'q_mean', 'target_mean', 'critic_grad_norm', 'actor_grad_norm'):
             row[name] = float(np.mean([x[name] for x in updates])) if updates else float('nan')
         for name in ('model_val_nll', 'model_val_dni_rmse_norm', 'model_val_dhi_rmse_norm',
                      'model_val_power_rmse_norm', 'model_mean_epistemic_std_norm',

@@ -73,9 +73,11 @@ class InstantaneousTargetActionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 target_orientation_from_action(30.0, 180.0, action)
 
-    def test_irradiance_over_normalization_range_is_rejected(self):
+    def test_irradiance_normalization_is_unchanged(self):
+        state = build(2001.0, 100.0, 100.0, 30.0, 180.0, 40.0, 100.0, 1.0)
+        self.assertEqual(float(state[0]), 1.0)
         with self.assertRaises(ValueError):
-            build(2001.0, 100.0, 100.0, 30.0, 180.0, 40.0, 100.0, 1.0)
+            build(100.0, 100.0, 2001.0, 30.0, 180.0, 40.0, 100.0, 1.0)
 
 
 if __name__ == "__main__":

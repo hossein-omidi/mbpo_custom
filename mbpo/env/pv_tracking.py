@@ -395,6 +395,11 @@ class PVTrackingEnv(gym.Env):
             raise ValueError('PVTrackingEnv start_date must be <= end_date.')
 
         self.interval_hours = pd.Timedelta(self.freq).total_seconds() / 3600.0
+        if self.observation_mode == 'geometry10':
+            from mbpo.geometry10 import validate_target_actuation
+            validate_target_actuation(
+                self.movement_cost_mode, self.movement_penalty, self.actuator_power_w,
+                self.slew_rate_tilt_deg_s, self.slew_rate_azimuth_deg_s, self.interval_hours)
 
         self.tilt_limits = (PANEL_TILT_DEG_MIN, PANEL_TILT_DEG_MAX)
         self.azimuth_limits = (0.0, 360.0)

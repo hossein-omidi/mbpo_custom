@@ -4,7 +4,8 @@ clock, solar ephemeris and actuator-energy calculation. The exogenous model
 uses current solar geometry and tau, never actions or future weather."""
 from __future__ import annotations
 from mbpo.geometry10 import (STATE_DIM, WEATHER_DIM, POWER_DIM, TAU, PANEL_AZ, SOLAR,
-    weather_features, check_batch, pose_transition, SolarContext)
+    weather_features, check_batch, pose_transition, SolarContext, ACTION_SEMANTICS,
+    validate_target_actuation)
 
 import copy
 import math
@@ -13,7 +14,7 @@ import torch
 from torch import nn
 from SAC_workspace.src.agents.sac_agent import mlp
 
-DYNAMICS_SCHEMA = 5
+DYNAMICS_SCHEMA = 6
 
 
 class GaussianDeltaNet(nn.Module):
@@ -281,7 +282,8 @@ class DynamicsEnsemble:
                 total.astype(np.float32), score.astype(np.float32))
 
     @torch.no_grad()
-    def predict_delta(self, states, actions, stochastic=True, *, rng=None, record=True):
+    def predict_delta(self, states, actions, stochastic=True, *, rng=None, record=True,
+                      clip_to_bounds=True):
         """One-step weather first, then response; action never controls weather."""
         if not self.fitted:
             raise RuntimeError('Dynamics ensemble not fitted')
@@ -299,10 +301,15 @@ class DynamicsEnsemble:
             dw = wmu.mean(0)
         raw_weather = states[:, :2]+dw
         if not np.isfinite(raw_weather).all(): raise FloatingPointError('Nonfinite raw weather sample')
-        next_weather = np.clip(raw_weather, 0., 1.)
-        dw = next_weather - states[:, :2]
+        # Keep power-network inputs inside their training feature domain. For
+        # accepted samples raw_weather is already in [0,1], so this is exact.
+        power_weather = np.clip(raw_weather, 0., 1.)
+        if clip_to_bounds:
+            dw = power_weather - states[:, :2]
+        else:
+            dw = raw_weather - states[:, :2]
         pmu, psd = self._members(self.power_nets, self.power_elites,
-                                 self._power_features(states, actions, next_weather),
+                                 self._power_features(states, actions, power_weather),
                                  self.power_xmean, self.power_xstd,
                                  self.power_ymean, self.power_ystd)
         if stochastic:
@@ -312,7 +319,7 @@ class DynamicsEnsemble:
             dp = pmu.mean(0)
         raw_power = states[:, 2:3]+dp
         if not np.isfinite(raw_power).all(): raise FloatingPointError('Nonfinite raw power sample')
-        dp = np.clip(raw_power, 0., 1.)-states[:, 2:3]
+        dp = (np.clip(raw_power, 0., 1.) if clip_to_bounds else raw_power) - states[:, 2:3]
         if record:
             self.last_sample_diagnostics = {
                 'raw_weather_outside':int(((raw_weather<0)|(raw_weather>1)).any(axis=1).sum()),
@@ -323,7 +330,8 @@ class DynamicsEnsemble:
 
     def state_dict(self):
         return {
-            'schema': DYNAMICS_SCHEMA, 'state_dim': STATE_DIM, 'num_models': self.num_models,
+            'schema': DYNAMICS_SCHEMA, 'action_semantics': ACTION_SEMANTICS,
+            'state_dim': STATE_DIM, 'num_models': self.num_models,
             'num_elites': self.num_elites, 'hidden_dim': self.hidden_dim, 'lr': self.lr,
             'weather_nets': [m.state_dict() for m in self.weather_nets],
             'power_nets': [m.state_dict() for m in self.power_nets],
@@ -339,6 +347,8 @@ class DynamicsEnsemble:
         }
 
     def load_state_dict(self, data):
+        if data.get('action_semantics') != ACTION_SEMANTICS:
+            raise ValueError('Dynamics checkpoint uses incompatible action semantics')
         if data.get('schema') != DYNAMICS_SCHEMA or data.get('state_dim') != STATE_DIM:
             raise ValueError('Dynamics architecture changed: old MBPO model checkpoints cannot be resumed')
         if (data['num_models'],data['num_elites'],data['hidden_dim'],data['lr']) != (
@@ -379,8 +389,6 @@ class StructuredFakeEnv:
         self.reference_physics = reference_env.unwrapped
         self.last_feasibility = {}
         e = reference_env.unwrapped
-        self.max_delta_tilt = float(e.max_delta_tilt)
-        self.max_delta_azimuth = float(e.max_delta_azimuth)
         self.movement_penalty = float(e.movement_penalty)
         self.movement_cost_mode = str(e.movement_cost_mode)
         self.actuator_power_w = float(e.actuator_power_w)
@@ -392,63 +400,93 @@ class StructuredFakeEnv:
         if (self.horizon <= 0 or self.horizon != int(e.num_action_steps)
                 or self.horizon != int(e.periods)-1):
             raise ValueError('Fake and real environment finite horizons differ')
-        if self.movement_cost_mode not in ('legacy','geometry'):
-            raise ValueError('Unsupported movement-cost mode')
-        if (not math.isfinite(self.movement_penalty) or self.movement_penalty < 0
-                or not math.isfinite(self.interval_hours) or self.interval_hours <= 0):
-            raise ValueError('Invalid fake environment parameters')
+        validate_target_actuation(
+            self.movement_cost_mode, self.movement_penalty, self.actuator_power_w,
+            self.slew_rate_tilt_deg_s, self.slew_rate_azimuth_deg_s, self.interval_hours)
 
-    def step(self, states, actions, max_std=None, stochastic=True, *, scenario_ids=None):
+    def step(self, states, actions, max_std=None, stochastic=True, *, scenario_ids=None,
+             project_to_bounds=True):
+        """One-step synthetic transition.
+
+        ``project_to_bounds=True`` is retained for bounded diagnostic predictions.
+        MBPO training explicitly sets it to False: out-of-support model samples are
+        rejected, never projected onto a boundary and inserted into replay.
+        """
         from mbpo.env.pvlib_physics import actuator_movement_cost_kwh
-        states = np.asarray(states,dtype=np.float32)
-        actions = np.asarray(actions,dtype=np.float32)
+        states = np.asarray(states, dtype=np.float32)
+        actions = np.asarray(actions, dtype=np.float32)
         states = check_batch(states)
         if states.ndim != 2 or not len(states):
             raise ValueError('Expected nonempty geometry10 rollout batch')
-        if actions.shape != (len(states),2) or not np.isfinite(actions).all() or np.any(np.abs(actions)>1.0):
+        if actions.shape != (len(states), 2) or not np.isfinite(actions).all() or np.any(np.abs(actions) > 1.0):
             raise ValueError('Invalid synthetic action batch')
-        # Actions are validated above; preserve the exact policy command.
-        # Exact ephemeris from scenario + remaining time; no weather leakage.
+        if not isinstance(project_to_bounds, (bool, np.bool_)):
+            raise ValueError('project_to_bounds must be boolean')
+
+        # Preserve the policy command exactly; only geometry/time are reconstructed.
         next_solar = self.solar_context.next(states, scenario_ids)
         new_tilt, new_az, tau, executed_tilt, executed_az, done = pose_transition(
             states, actions, self.horizon)
-        delta,uncertainty = self.ensemble.predict_delta(states,actions,stochastic=stochastic)
-        delta = np.asarray(delta,dtype=np.float32)
-        uncertainty = np.asarray(uncertainty,dtype=np.float32)
-        if delta.shape != (len(states),3) or uncertainty.shape != (len(states),):
+        delta, uncertainty = self.ensemble.predict_delta(
+            states, actions, stochastic=stochastic, clip_to_bounds=bool(project_to_bounds))
+        delta = np.asarray(delta, dtype=np.float32)
+        uncertainty = np.asarray(uncertainty, dtype=np.float32)
+        if delta.shape != (len(states), 3) or uncertainty.shape != (len(states),):
             raise ValueError('Invalid ensemble prediction dimensions')
-        # Reject raw NaN/Inf before clipping can hide them.
-        finite_prediction = np.isfinite(delta).all(axis=1) & np.isfinite(uncertainty) & (uncertainty >= 0)
-        nxt=np.empty_like(states)
-        nxt[:,:3] = np.clip(states[:,:3]+delta,0.,1.)
-        nxt[:,3] = new_tilt
-        nxt[:,PANEL_AZ] = new_az
-        nxt[:,SOLAR] = next_solar
-        nxt[:,TAU] = tau
-        gross = nxt[:,2]*self.power_norm*self.interval_hours/1000.
-        if self.movement_penalty<=0:
-            movement=np.zeros(len(states),dtype=np.float32)
-        elif self.movement_cost_mode=='geometry':
-            movement=np.asarray([
+
+        finite_prediction = (np.isfinite(delta).all(axis=1)
+                             & np.isfinite(uncertainty) & (uncertainty >= 0))
+        raw_next = states[:, :3] + delta
+        support_valid = (np.isfinite(raw_next).all(axis=1)
+                         & ((raw_next >= 0.0) & (raw_next <= 1.0)).all(axis=1))
+
+        nxt = np.empty_like(states)
+        nxt[:, :3] = raw_next
+        nxt[:, 3] = new_tilt
+        nxt[:, PANEL_AZ] = new_az
+        nxt[:, SOLAR] = next_solar
+        nxt[:, TAU] = tau
+        gross = nxt[:, 2] * self.power_norm * self.interval_hours / 1000.0
+
+        if self.movement_penalty <= 0:
+            movement = np.zeros(len(states), dtype=np.float32)
+        else:
+            movement = np.asarray([
                 actuator_movement_cost_kwh(
-                    float(dt),float(da),actuator_power_w=self.actuator_power_w,
+                    float(dt), float(da), actuator_power_w=self.actuator_power_w,
                     slew_rate_tilt_deg_s=self.slew_rate_tilt_deg_s,
                     slew_rate_azimuth_deg_s=self.slew_rate_azimuth_deg_s,
                     scale=self.movement_penalty)
-                for dt,da in zip(executed_tilt,executed_az)],dtype=np.float32)
-        else:
-            movement=self.movement_penalty*(np.abs(executed_tilt)/self.max_delta_tilt
-                         +np.abs(executed_az)/self.max_delta_azimuth)
-        reward=(gross-movement).astype(np.float32)
-        mask=finite_prediction & np.isfinite(nxt).all(axis=1)&np.isfinite(reward)
-        if np.any(mask): check_batch(nxt[mask])
+                for dt, da in zip(executed_tilt, executed_az)
+            ], dtype=np.float32)
+        reward = (gross - movement).astype(np.float32)
+
+        mask = (finite_prediction & support_valid
+                & np.isfinite(nxt).all(axis=1) & np.isfinite(reward))
+        uncertainty_rejected = 0
+        if max_std is not None:
+            if not math.isfinite(float(max_std)) or float(max_std) <= 0:
+                raise ValueError('Invalid epistemic cutoff')
+            uncertainty_rejected = int((mask & (uncertainty > float(max_std))).sum())
+            mask &= uncertainty <= float(max_std)
+
+        self.last_feasibility = dict(getattr(self.ensemble, 'last_sample_diagnostics', {}))
+        self.last_feasibility.update({
+            'model_support_rejected': int((finite_prediction & ~support_valid).sum()),
+            'model_invalid_prediction_rejected': int((~finite_prediction).sum()),
+            'model_uncertainty_rejected': uncertainty_rejected,
+        })
+        if np.any(mask):
+            check_batch(nxt[mask])
+
+        # The operational power envelope is intentionally diagnostic only. Its
+        # isotropic/temperature/albedo assumptions are not a rigorous support set.
         from mbpo.audit_support import envelope_counts
         e = self.reference_physics
-        self.last_feasibility = dict(getattr(self.ensemble,'last_sample_diagnostics',{}))
-        if all(hasattr(e,k) for k in ('area','efficiency','power_model')) and np.any(mask):
-            self.last_feasibility.update(envelope_counts(nxt[mask],e))
-        if max_std is not None:
-            if not math.isfinite(float(max_std)) or float(max_std)<=0:
-                raise ValueError('Invalid epistemic cutoff')
-            mask &= uncertainty<=float(max_std)
-        return nxt,reward,done,uncertainty,mask
+        if all(hasattr(e, k) for k in ('area', 'efficiency', 'power_model')) and np.any(mask):
+            self.last_feasibility.update(envelope_counts(nxt[mask], e))
+
+        # Invalid rows are explicit sentinels. Callers must honor ``mask``.
+        nxt[~mask] = np.nan
+        reward[~mask] = np.nan
+        return nxt, reward, done, uncertainty, mask

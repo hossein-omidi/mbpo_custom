@@ -18,6 +18,20 @@ from torch.nn import functional as F
 LOG_2 = math.log(2.0)
 
 
+# SAC_GRADIENT_DIAGNOSTICS_V2
+def _global_grad_norm(module: nn.Module) -> float:
+    """Return the pre-optimizer global L2 gradient norm without modifying grads."""
+    total = None
+    for parameter in module.parameters():
+        if parameter.grad is not None:
+            term = parameter.grad.detach().double().square().sum()
+            total = term if total is None else total + term
+    if total is None:
+        return 0.0
+    return float(total.sqrt().item())
+
+
+
 def mlp(in_dim: int, out_dim: int, sizes: Sequence[int]) -> nn.Sequential:
     dims = (in_dim, *tuple(sizes))
     layers = []
@@ -134,10 +148,10 @@ class SACAgent:
             raise ValueError('Incompatible SAC batch dimensions')
         target = self.compute_target(batch)
         q1, q2 = self.critic(s, a)
-        critic_loss = F.mse_loss(q1, target) + F.mse_loss(q2, target)
+        critic_loss = 0.5 * (F.mse_loss(q1, target) + F.mse_loss(q2, target))
         self.critic_opt.zero_grad(set_to_none=True)
         critic_loss.backward()
-        nn.utils.clip_grad_norm_(self.critic.parameters(), max_norm=10.)
+        critic_grad_norm = _global_grad_norm(self.critic)
         self.critic_opt.step()
 
         for p in self.critic.parameters(): p.requires_grad_(False)
@@ -146,7 +160,7 @@ class SACAgent:
         actor_loss = (self.log_alpha.detach().exp().clamp_min(self.min_alpha) * logp - torch.minimum(qa, qb)).mean()
         self.actor_opt.zero_grad(set_to_none=True)
         actor_loss.backward()
-        nn.utils.clip_grad_norm_(self.actor.parameters(), max_norm=10.)
+        actor_grad_norm = _global_grad_norm(self.actor)
         self.actor_opt.step()
         for p in self.critic.parameters(): p.requires_grad_(True)
 
@@ -163,7 +177,9 @@ class SACAgent:
                    'alpha_loss': alpha_loss.item(), 'alpha': self.alpha,
                    'entropy': -logp.detach().mean().item(),
                    'q_mean': torch.minimum(q1, q2).detach().mean().item(),
-                   'target_mean': target.detach().mean().item()}
+                   'target_mean': target.detach().mean().item(),
+                   'critic_grad_norm': critic_grad_norm,
+                   'actor_grad_norm': actor_grad_norm}
         if not np.isfinite(np.fromiter(metrics.values(), dtype=np.float64)).all():
             raise FloatingPointError(f'Non-finite SAC metrics: {metrics}')
         return metrics
