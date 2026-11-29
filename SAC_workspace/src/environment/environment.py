@@ -91,6 +91,11 @@ class SACEnvironment:
             'max_delta_tilt': value('max_delta_tilt'),
             'max_delta_azimuth': value('max_delta_azimuth'),
             'movement_penalty': value('movement_penalty'),
+            'movement_cost_contract': 'linear_angle_energy_per_degree_v1',
+            'movement_cost_coefficients_kwh_per_degree': {
+                'tilt': float(value('movement_penalty') * value('actuator_power_w') / (3.6e6 * value('slew_rate_tilt_deg_s'))),
+                'azimuth': float(value('movement_penalty') * value('actuator_power_w') / (3.6e6 * value('slew_rate_azimuth_deg_s'))),
+            },
             'movement_cost_mode': value('movement_cost_mode'),
             'actuator_power_w': value('actuator_power_w'),
             'slew_rate_tilt_deg_s': value('slew_rate_tilt_deg_s'),

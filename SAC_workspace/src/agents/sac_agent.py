@@ -212,4 +212,4 @@ class LegacySACAgent:
         self.updates = int(state['updates'])
 
 # PV_SB3_REMASTER_V1: all managed new learning uses native SB3.
-from SAC_workspace.src.agents.sb3_backend import SB3SACAgent as SACAgent
+from SB3_workspace.policy import NativePolicy as SACAgent

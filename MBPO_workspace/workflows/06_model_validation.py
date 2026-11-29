@@ -20,7 +20,7 @@ import torch
 from MBPO_workspace.src.config import load_config, config_digest
 from MBPO_workspace.src.dynamics import DynamicsEnsemble, StructuredFakeEnv
 from MBPO_workspace.src.replay import ScenarioReplayBuffer
-from SAC_workspace.src.agents.sac_agent import SACAgent
+from SB3_workspace.policy import NativePolicy as SACAgent
 from SAC_workspace.src.environment.environment import SACEnvironment
 from SAC_workspace.src.training.experiment_protocol import canonical_json_sha256
 

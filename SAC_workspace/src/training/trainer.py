@@ -14,17 +14,16 @@ import numpy as np
 import torch
 from SAC_workspace.src.config.config import SACConfig, write_snapshot
 from SAC_workspace.src.environment.environment import SACEnvironment
-from SAC_workspace.src.agents.sac_agent import SACAgent
-from SAC_workspace.src.training.replay_buffer import ReplayBuffer
+from SB3_workspace.workflow import attach_native, run_native_episode, restore_replay
 from SAC_workspace.src.training.experiment_protocol import (
     PeriodicEvaluator, build_scenario_protocol, persist_scenario_protocol,
     prepare_run_metadata, finish_run_metadata, canonical_json_sha256,
 )
 
 
-def seed_all(seed):
+def seed_all(seed, device='cpu'):
     random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
-    if torch.cuda.is_available(): torch.cuda.manual_seed_all(seed)
+    if torch.device(device).type == 'cuda': torch.cuda.manual_seed_all(seed)
 
 
 def config_hash(cfg):
@@ -33,7 +32,7 @@ def config_hash(cfg):
 
 class SACTrainer:
     def __init__(self, cfg: SACConfig, outdir, seed=0, device='cpu', resume=None):
-        seed_all(seed)
+        seed_all(seed, device=device)
         self.cfg, self.seed = cfg, int(seed)
         self.outdir = Path(outdir).resolve()
         self.outdir.mkdir(parents=True, exist_ok=True)
@@ -66,12 +65,8 @@ class SACTrainer:
             elif json.loads(self._resolved_path.read_text(encoding='utf-8')) != self.env.resolved_mdp:
                 raise ValueError('Effective PVTrackingEnv physics changed since checkpoint')
 
-            self.agent = SACAgent(hidden_sizes=cfg.algo['hidden_sizes'], lr=cfg.algo['lr'],
-                                  gamma=cfg.algo['gamma'], tau=cfg.algo['tau'],
-                                  reward_scale=cfg.algo['reward_scale'], alpha_init=cfg.algo['alpha_init'],
-                                  target_entropy=cfg.algo['target_entropy'], min_alpha=cfg.algo['min_alpha'],
-                                  device=device, env=self.env)
-            self.buffer = ReplayBuffer(cfg.algo['replay_size'], seed=seed)
+            self.agent = None  # constructed after the scenario protocol
+            self.buffer = None  # bound to native SB3 replay
             self.scenario_protocol = build_scenario_protocol(cfg.manifest, cfg.protocol)
             persist_scenario_protocol(self.outdir, self.scenario_protocol, resume=resume is not None)
             self.scenario_rng = np.random.default_rng(
@@ -93,6 +88,7 @@ class SACTrainer:
                 resolved_mdp=self.env.resolved_mdp, protocol=self.scenario_protocol,
                 horizon=self.env.horizon, resume=resume is not None)
             self.epoch, self.env_steps = 0, 0
+            attach_native(self, device, mbpo=False)
             bind_run(self.outdir, resume is not None, self.env.resolved_mdp)
             if resume is not None:
                 self.load(resume)
@@ -105,57 +101,7 @@ class SACTrainer:
             raise
 
     def train_episode(self):
-        started = time.perf_counter()
-        ids = self.scenario_protocol['train_ids']
-        probabilities = np.asarray(self.scenario_protocol['train_probabilities'], dtype=float)
-        scenario_index = int(self.scenario_rng.choice(len(ids), p=probabilities))
-        scenario_id = ids[scenario_index]
-        s = self.env.reset(scenario_id=scenario_id)
-        if not np.isclose(s[-1], 1.0, atol=1e-6):
-            raise RuntimeError('Reset did not start at full remaining horizon')
-        rewards, energies, costs, metrics = [], [], [], []
-        done = False
-        for step in range(self.env.horizon):
-            if self.env_steps < self.cfg.algo['start_steps']:
-                a = self.exploration_rng.uniform(-1., 1., size=2).astype(np.float32)
-            else:
-                a = self.agent.act(s)
-            s2, r, done, info = self.env.step(a)
-            if str(info.get('scenario_id')) != scenario_id:
-                raise RuntimeError('Explicit training scenario changed within an episode')
-            if not np.isclose(s2[-1], (self.env.horizon-step-1)/self.env.horizon, atol=1e-6):
-                raise RuntimeError('Remaining-horizon observation is inconsistent with the transition')
-            self.buffer.add(s, a, r, s2, done)
-            self.env_steps += 1
-            if self.env_steps > self.cfg.algo['start_steps'] and len(self.buffer) >= self.cfg.algo['batch_size']:
-                for _ in range(self.cfg.algo['updates_per_step']):
-                    metrics.append(self.agent.update(self.buffer.sample(self.cfg.algo['batch_size'])))
-            rewards.append(r)
-            energies.append(info['energy_kwh'])
-            costs.append(info['movement_cost'])
-            s = s2
-            if done:
-                break
-        if len(rewards) != self.env.horizon or not done:
-            raise RuntimeError('Incomplete finite-horizon episode')
-        self.epoch += 1
-        result = {
-            'epoch': self.epoch, 'env_steps': self.env_steps, 'updates': self.agent.updates,
-            'scenario_id': scenario_id,
-            'weather_realization_seed': self.env.unwrapped._weather_realization_seed,
-            'weather_uncertainty_enabled': bool(self.env.unwrapped.weather_uncertainty['enabled']),
-            'return_kwh': float(sum(rewards)),
-            'gross_energy_kwh': float(sum(energies)), 'movement_cost_kwh': float(sum(costs)),
-            'alpha': self.agent.alpha, 'episode_seconds': float(time.perf_counter() - started),
-        }
-        for k in ('critic_loss', 'actor_loss', 'alpha_loss', 'entropy', 'q_mean', 'target_mean', 'critic_grad_norm', 'actor_grad_norm'):
-            result[k] = float(np.mean([x[k] for x in metrics])) if metrics else float('nan')
-        with self._episode_path.open('a', newline='', encoding='utf-8') as f:
-            writer = csv.DictWriter(f, fieldnames=result.keys())
-            if f.tell() == 0:
-                writer.writeheader()
-            writer.writerow(result)
-        return result
+        return run_native_episode(self, mbpo=False)
 
     def save(self, name='latest.pt'):
         # Checkpoints are saved only at full episode boundaries.
@@ -166,16 +112,14 @@ class SACTrainer:
             'episode_commit': episode_commit(self._episode_path, self.epoch, self.env_steps, self.env.horizon, updates=self.agent.updates),
             'training_identity_sha256': sha_file(self.outdir / 'training_identity.json'),
             'scenario_protocol_sha256': self.scenario_protocol['protocol_sha256'],
-            'scenario_rng': self.scenario_rng.bit_generator.state,
+            'scenario_rng': self.native_env.checkpoint_rng()[0],
             'exploration_rng': self.exploration_rng.bit_generator.state,
-            'agent': self.agent.state_dict(), 'replay': self.buffer.state_dict(),
+            'agent': self.agent.state_dict(), 'replay': self.agent.replay_state(),
             'resolved_mdp': self.env.resolved_mdp,
             'torch_rng': torch.get_rng_state(),
-            'torch_cuda_rng': torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+            'torch_cuda_rng': torch.cuda.get_rng_state_all() if self.agent.device.type == 'cuda' else None,
             'numpy_rng': np.random.get_state(), 'python_rng': random.getstate(),
-            'environment_rng': self.env.unwrapped.np_random.get_state()
-                if hasattr(self.env.unwrapped.np_random, 'get_state')
-                else self.env.unwrapped.np_random.bit_generator.state,
+            'environment_rng': self.native_env.checkpoint_rng()[1],
         }
         dest = self.outdir / name
         tmp = dest.with_suffix('.tmp')
@@ -200,12 +144,12 @@ class SACTrainer:
         checkpoint_identity(ckpt,'sac',self.seed,ckpt['epoch'],ckpt['env_steps'])
         if ckpt['env_steps']!=ckpt['epoch']*self.env.horizon: raise ValueError('Checkpoint episode/interaction mismatch')
         self.agent.load_state_dict(ckpt['agent'])
-        self.buffer.load_state_dict(ckpt['replay'])
+        restore_replay(self, ckpt['replay'], False)
         self.epoch, self.env_steps = int(ckpt['epoch']), int(ckpt['env_steps'])
         self.scenario_rng.bit_generator.state = ckpt['scenario_rng']
         self.exploration_rng.bit_generator.state = ckpt['exploration_rng']
         torch.set_rng_state(ckpt['torch_rng'])
-        if torch.cuda.is_available() and ckpt.get('torch_cuda_rng') is not None:
+        if self.agent.device.type == 'cuda' and ckpt.get('torch_cuda_rng') is not None:
             torch.cuda.set_rng_state_all(ckpt['torch_cuda_rng'])
         np.random.set_state(ckpt['numpy_rng'])
         random.setstate(ckpt['python_rng'])

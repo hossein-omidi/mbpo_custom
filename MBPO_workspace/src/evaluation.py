@@ -13,7 +13,7 @@ import json
 import numpy as np
 import torch
 from SAC_workspace.src.environment.environment import SACEnvironment
-from SAC_workspace.src.agents.sac_agent import SACAgent
+from SB3_workspace.policy import NativePolicy as SACAgent
 from SAC_workspace.src.evaluation.evaluation import (
     run_episode, load_agent, _ci_clustered, reference_scenario_ids,
 )

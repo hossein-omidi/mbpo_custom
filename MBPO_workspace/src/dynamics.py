@@ -47,10 +47,16 @@ class DynamicsEnsemble:
         self.num_elites = int(num_elites)
         self.hidden_dim = int(hidden_dim)
         self.lr = float(lr)
-        self.weather_nets = [GaussianDeltaNet(hidden_dim, WEATHER_DIM, 2).to(self.device)
-                             for _ in range(self.num_models)]
-        self.power_nets = [GaussianDeltaNet(hidden_dim, POWER_DIM, 1).to(self.device)
-                           for _ in range(self.num_models)]
+        # GaussianDeltaNet builds nn.Linear layers on CPU, then moves them to
+        # self.device. Give ensemble initialization a private deterministic CPU
+        # RNG scope so it cannot advance SAC's global PyTorch initialization /
+        # training stream. The ensemble's NumPy bootstrap RNG remains self.rng.
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(int(seed))
+            self.weather_nets = [GaussianDeltaNet(hidden_dim, WEATHER_DIM, 2).to(self.device)
+                                 for _ in range(self.num_models)]
+            self.power_nets = [GaussianDeltaNet(hidden_dim, POWER_DIM, 1).to(self.device)
+                               for _ in range(self.num_models)]
         self.weather_optimizers = [torch.optim.Adam(m.parameters(), lr=lr)
                                    for m in self.weather_nets]
         self.power_optimizers = [torch.optim.Adam(m.parameters(), lr=lr)

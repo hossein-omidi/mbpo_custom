@@ -1,0 +1,38 @@
+{
+  "backend": "geometry10_sb3_native_learn_v4",
+  "base_commit": "65cfd5da23c6ef6c54c02829aca0f5eb8ae1d07b",
+  "patch_description": "Correct non-gSDE log_std metadata/test and isolate seeded ensemble initialization",
+  "patch_level": "4.1",
+  "postimages": {
+    "MBPO_workspace/src/evaluation.py": "4c3d4e69383b3bb5280401822558b66b2c3c005ff8d5583c3e93bd155a5250d3",
+    "MBPO_workspace/src/trainer.py": "cddc7c95928a0d33f8b4ddbf8d7095f172aa2ed101b1d7b22ebfe2f2ee62bf29",
+    "MBPO_workspace/workflows/06_model_validation.py": "2dd03528a483827caecee8bf187e58ba046d9ee9127cac70a073b38437b1ee5e",
+    "SAC_workspace/src/agents/sac_agent.py": "cca5ab3d4f5c55d954bca23a8115d92cd60e70fcab0f25fbddb223d7b4063cfe",
+    "SAC_workspace/src/config/config.py": "9141c35f103141fbf085bef257bba33efc67ffbf995b5e933cafa7fc8f5c8709",
+    "SAC_workspace/src/environment/environment.py": "8e82d4705b404fa26d944bb5569ce6b8b6468ee37bb03a8e869ecc64a1fd2c05",
+    "SAC_workspace/src/evaluation/evaluation.py": "8a6b50499803e6da8d85c51eb2515da30d725afd7103bc5ad871c792e290181d",
+    "SAC_workspace/src/training/trainer.py": "bae9ac07713316616bb1d17e551ebf3e0adb02056e3204369a7e95a1fcbadf0c",
+    "SB3_workspace/__init__.py": "cb49669ed4aa0b94388b91241fa80325c23fb49ef19324be1dab4706b2dc3db7",
+    "SB3_workspace/env.py": "ae785cb393e23252337cb030bf69d7b68e002da07563afed6b2e232653b60bdc",
+    "SB3_workspace/policy.py": "44ca9ac5988a2bbea0e1b906dd5974a4b090888decc920e89c5fa244ed47eccb",
+    "SB3_workspace/replay.py": "d866eb5c95faba66c6601170a94004eabd82045a26c32faa4142660e5ed48da9",
+    "SB3_workspace/tests/test_native_runtime.py": "96885738d1c32dd7e7a3d25cd566bbfbd35fc89482627b4deaf732df6d3ec053",
+    "SB3_workspace/workflow.py": "2533bee65a420e6654ab62c9ea6b026062fd88860e4cfec2a9b465067a12a629",
+    "check_geometry10_components.py": "cbf23af119513fbf3c61dcb4a9d474938f76472c749368d0beb6707104908664",
+    "mbpo/audit_support.py": "c283ac4924a1008ea2bcccfee0cb984e1045d5152a673b9ae5f4de3c7ca7e08b",
+    "mbpo/env/pvlib_physics.py": "3c57690950d6865399f98d2ee1af009b3c7e8cf87bc0ceaf11afcf935c4e158d",
+    "tests/check_geometry10_components.py": "c2998e09ce0ce2c6f2fc122fcbd20506aa1d6c3c8d63b183af641c9ebd5a5a7c"
+  },
+  "schema": 1,
+  "unchanged": {
+    "MBPO_workspace/src/config.py": "0864f80460df26ddffde45f897b805faff622a0baf0c2c4b1054fff663fd8be9",
+    "MBPO_workspace/src/dynamics.py": "0bd969ca6b998181ec9a5a4b02d565617dfc990e29396195b2be7736d4c476e5",
+    "MBPO_workspace/src/ensemble_tools.py": "2b89ca55e3cdf128db0338d7f1aa00fcd7a9d7e3bd9594cf71be725c6149eb41",
+    "PV_experiments/representation/training.py": "88af2770bc907f18ea54c2e495d3e3f4eee55a8540d537dce3494911db6fe2be",
+    "SAC_workspace/src/agents/sb3_backend.py": "96b0da5896f5db26f1fcbfc059edc8306f4686674c95b16e2eb56bb82847efec",
+    "SAC_workspace/src/training/experiment_protocol.py": "ba5b0b6abf75fa9d20c6de5205f1705bc409901955a6bdb6235f5ed3fc6f814e",
+    "SAC_workspace/src/training/replay_buffer.py": "b497e130c7d34fd2ea6c7b544767c071d128437e00429d06556349622e99f9a5",
+    "mbpo/audit_release.py": "842fceafb920697e97756f0ca359377cad642d8a9fa3829cb1b27ec8753995b9",
+    "mbpo/geometry10.py": "d81cf52792339a85771c7fca033d97fecf74f81d622979b4df25b164f87beb6d"
+  }
+}

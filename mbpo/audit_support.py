@@ -46,7 +46,7 @@ def runtime_identity(root=ROOT, kind='training'):
     physics = ['mbpo/geometry10.py', 'SAC_workspace/src/environment/environment.py',
                'SAC_workspace/src/representation/representation.py']
     physics += ['mbpo/env/'+name+'.py' for name in ('__init__','baseline_contract','historical_weather','nsrdb_iotools','nsrdb_weather','pv_power_backend','pv_tracking','pvlib_physics','stage_a_data_contract','stage_a_pv_tracking','trajectory_uncertainty')]
-    policy = physics + ['SAC_workspace/src/agents/sac_agent.py', 'SAC_workspace/src/agents/sb3_backend.py', 'MBPO_workspace/src/ensemble_tools.py']
+    policy = physics + ['SB3_workspace/'+name+'.py' for name in ('__init__','env','replay','policy','workflow')] + ['SAC_workspace/src/agents/sac_agent.py', 'SAC_workspace/src/evaluation/evaluation.py', 'MBPO_workspace/src/evaluation.py', 'MBPO_workspace/src/ensemble_tools.py']
     config = ['SAC_workspace/src/config/config.py','MBPO_workspace/src/config.py']
     config += ['examples/config/pv_tracking/'+name for name in ('0.py','_nsrdb_base.py','conf_geometry10.py')]
     common = policy + config + ['mbpo/audit_support.py','mbpo/audit_release.py']

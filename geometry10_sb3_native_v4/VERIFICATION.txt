@@ -1,0 +1,19 @@
+V4 offline verification
+========================
+
+PASS: Python source compilation for all V4 package Python files.
+PASS: offline installer tests: 7 passed.
+PASS: installer fixture dry-run/apply/idempotency and mismatch rejection.
+PASS: V1 postimage fingerprint precedence over overlapping base Git pin.
+PASS: V4 refuses to layer over a V3 receipt.
+PASS: offline algebraic parity test confirms V4 actuator cost equals the previous physical motor-energy formula; time-grid checks are included in native runtime tests.
+
+NOT EXECUTED HERE:
+- stable-baselines3 2.7.1 runtime tests;
+- Gymnasium/SB3 actual SAC.learn() execution;
+- local NSRDB physical parity;
+- actual installation against the user's working tree;
+- full checkpoint resume equivalence;
+- end-to-end model validation/evaluation/representation.
+
+A successful offline test suite is not production certification. Run the full acceptance gates in README.md on the user's pinned simple-worm environment.

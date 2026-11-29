@@ -221,6 +221,29 @@ DEFAULT_SLEW_RATE_TILT_DEG_S = 1.5
 DEFAULT_SLEW_RATE_AZIMUTH_DEG_S = 2.0
 
 
+def actuator_movement_cost_coefficients_kwh_per_degree(
+        actuator_power_w=DEFAULT_ACTUATOR_POWER_W,
+        slew_rate_tilt_deg_s=DEFAULT_SLEW_RATE_TILT_DEG_S,
+        slew_rate_azimuth_deg_s=DEFAULT_SLEW_RATE_AZIMUTH_DEG_S,
+        scale=1.0):
+    """Constant actuator-energy coefficients [kWh/degree].
+
+    The dimensionless scale is the movement-cost gain. The decision interval
+    is deliberately absent: a given angular displacement has the same motor
+    energy cost regardless of the controller's sampling interval.
+    """
+    values = np.asarray([actuator_power_w, slew_rate_tilt_deg_s,
+                         slew_rate_azimuth_deg_s, scale], dtype=float)
+    if not np.isfinite(values).all():
+        raise ValueError('Non-finite actuator coefficient input')
+    power, tilt_rate, azimuth_rate, gain = values
+    if power <= 0 or tilt_rate <= 0 or azimuth_rate <= 0 or gain < 0:
+        raise ValueError('Actuator power/rates must be positive; gain nonnegative')
+    joules_per_kwh = 3.6e6
+    return (float(gain * power / (joules_per_kwh * tilt_rate)),
+            float(gain * power / (joules_per_kwh * azimuth_rate)))
+
+
 def actuator_movement_cost_kwh(
         delta_tilt_deg,
         delta_azimuth_deg,
@@ -228,20 +251,17 @@ def actuator_movement_cost_kwh(
         slew_rate_tilt_deg_s=DEFAULT_SLEW_RATE_TILT_DEG_S,
         slew_rate_azimuth_deg_s=DEFAULT_SLEW_RATE_AZIMUTH_DEG_S,
         scale=1.0):
-    """Electrical actuator energy [kWh] for one control step.
+    """Linear, time-invariant motor energy cost [kWh] for angular travel.
 
-    E = P_motor * (|Δtilt|/ω_tilt + |Δaz|/ω_az) / 3600 / 1000, scaled by ``scale``.
-    Power is consumed only during commanded motion. Both axes are assumed
-    to move sequentially with the same active power. The scale is a dimensionless
-    sensitivity factor; scale=1 gives the physical movement-only estimate.
+    C_move = k_tilt*abs(delta_tilt) + k_azimuth*abs(delta_azimuth).
+    Coefficients are calibrated from motor power and axis slew rates. The
+    interval length is used separately for physical feasibility and PV energy,
+    never to scale this per-transition movement cost.
     """
-    # This is movement-only electricity, not idle or holding consumption.
-    params = (float(delta_tilt_deg), float(delta_azimuth_deg),
-              float(actuator_power_w), float(slew_rate_tilt_deg_s),
-              float(slew_rate_azimuth_deg_s), float(scale))
-    if not np.isfinite(params).all():
-        raise ValueError('Non-finite actuator-energy input')
-    dt, da, power, tilt_rate, az_rate, gain = params
-    if power <= 0 or tilt_rate <= 0 or az_rate <= 0 or gain < 0:
-        raise ValueError('Actuator power/rates must be positive; gain nonnegative')
-    return gain * power * (abs(dt) / tilt_rate + abs(da) / az_rate) / 3.6e6
+    movement = np.asarray([delta_tilt_deg, delta_azimuth_deg], dtype=float)
+    if not np.isfinite(movement).all():
+        raise ValueError('Non-finite actuator movement input')
+    k_tilt, k_azimuth = actuator_movement_cost_coefficients_kwh_per_degree(
+        actuator_power_w, slew_rate_tilt_deg_s, slew_rate_azimuth_deg_s, scale)
+    return float(k_tilt * abs(movement[0]) + k_azimuth * abs(movement[1]))
+
