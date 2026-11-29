@@ -12,7 +12,8 @@ import math
 import numpy as np
 import torch
 from torch import nn
-from SAC_workspace.src.agents.sac_agent import mlp
+from MBPO_workspace.src.ensemble_tools import mlp, gaussian_nll as standard_gaussian_nll, fit_group, fit_with_calibration, apply_gjs_gate
+from functools import wraps
 
 DYNAMICS_SCHEMA = 6
 
@@ -29,8 +30,7 @@ class GaussianDeltaNet(nn.Module):
 
 
 def gaussian_nll(mean, log_std, target):
-    return (0.5 * ((mean - target) / torch.exp(log_std)).square()
-            + log_std + 0.5 * math.log(2.0 * math.pi)).sum(-1).mean()
+    return standard_gaussian_nll(mean, log_std, target)
 
 
 class DynamicsEnsemble:
@@ -99,50 +99,7 @@ class DynamicsEnsemble:
 
     def _fit_group(self, nets, optimizers, xtrain, ytrain, xvalid, yvalid,
                    xmean, xstd, ymean, ystd, epochs, patience, batch_size):
-        xtr = torch.as_tensor((xtrain-xmean)/xstd, dtype=torch.float32, device=self.device)
-        ytr = torch.as_tensor((ytrain-ymean)/ystd, dtype=torch.float32, device=self.device)
-        xva = torch.as_tensor((xvalid-xmean)/xstd, dtype=torch.float32, device=self.device)
-        yva = torch.as_tensor((yvalid-ymean)/ystd, dtype=torch.float32, device=self.device)
-        if len(xtr) < 16 or len(xva) < 16 or epochs < 1 or patience < 1 or batch_size < 1:
-            raise ValueError('Insufficient model fitting rows or epochs')
-        scores = []
-        for net, opt in zip(nets, optimizers):
-            # Independent bootstrap gives members different empirical data distributions.
-            boot = self.rng.integers(len(xtr), size=len(xtr))
-            best_score, best_state, best_opt, stale = float('inf'), None, None, 0
-            for _epoch in range(int(epochs)):
-                net.train()
-                order = boot[self.rng.permutation(len(boot))]
-                for begin in range(0, len(order), int(batch_size)):
-                    ix = torch.as_tensor(order[begin:begin+int(batch_size)],
-                                         dtype=torch.long, device=self.device)
-                    mu, ls = net(xtr[ix])
-                    loss = gaussian_nll(mu, ls, ytr[ix])
-                    opt.zero_grad(set_to_none=True)
-                    loss.backward()
-                    nn.utils.clip_grad_norm_(net.parameters(), 10.0)
-                    opt.step()
-                net.eval()
-                with torch.no_grad():
-                    mu, ls = net(xva)
-                    score = float(gaussian_nll(mu, ls, yva).item())
-                if not math.isfinite(score):
-                    raise FloatingPointError('Non-finite dynamics selection NLL')
-                if score < best_score - 1e-5:
-                    best_score, stale = score, 0
-                    best_state = copy.deepcopy(net.state_dict())
-                    best_opt = copy.deepcopy(opt.state_dict())
-                else:
-                    stale += 1
-                    if stale >= int(patience):
-                        break
-            if best_state is None:
-                raise RuntimeError('Model fit did not produce a valid epoch')
-            net.load_state_dict(best_state)
-            opt.load_state_dict(best_opt)
-            net.eval()
-            scores.append(best_score)
-        return list(np.argsort(scores)[:self.num_elites].astype(int)), scores
+        return fit_group(self, nets, optimizers, xtrain, ytrain, xvalid, yvalid, xmean, xstd, ymean, ystd, epochs, patience, batch_size)
 
     @torch.no_grad()
     def _members(self, nets, elite, inputs, xmean, xstd, ymean, ystd):
@@ -174,7 +131,7 @@ class DynamicsEnsemble:
             raise ValueError('Dynamics expects finite geometry10 states and bounded (N,2) actions')
         return states, actions
 
-    def fit(self, replay, *, holdout_fraction=0.2, max_samples=6000,
+    def _fit_base(self, replay, *, holdout_fraction=0.2, max_samples=6000,
             epochs=12, patience=4, batch_size=256):
         if len(replay) < 2*int(batch_size):
             raise ValueError('Insufficient real transitions')
@@ -247,6 +204,10 @@ class DynamicsEnsemble:
         self.fit_count += 1  # Do not advance on unsuccessful split or model fitting.
         self.fitted = True
         return dict(self.last_metrics)
+
+    @wraps(_fit_base)
+    def fit(self, replay, **kwargs):
+        return fit_with_calibration(self, replay, **kwargs)
 
     @torch.no_grad()
     def predict_distribution(self, states, actions):
@@ -328,7 +289,7 @@ class DynamicsEnsemble:
                           + (pmu.std(0)[:,0]/self.power_ystd[0])**2)/3.0)
         return np.concatenate((dw, dp), axis=1).astype(np.float32), score.astype(np.float32)
 
-    def state_dict(self):
+    def _state_dict_base(self):
         return {
             'schema': DYNAMICS_SCHEMA, 'action_semantics': ACTION_SEMANTICS,
             'state_dim': STATE_DIM, 'num_models': self.num_models,
@@ -346,7 +307,14 @@ class DynamicsEnsemble:
             'fit_count': self.fit_count, 'last_metrics': self.last_metrics,
         }
 
-    def load_state_dict(self, data):
+    def state_dict(self):
+        data = self._state_dict_base()
+        data['model_backend'] = 'torch_gaussian_ensemble_v1'
+        data['gjs_quantile'] = getattr(self, 'gjs_quantile', None)
+        data['gjs_threshold'] = getattr(self, 'gjs_threshold', None)
+        return data
+
+    def _load_state_dict_base(self, data):
         if data.get('action_semantics') != ACTION_SEMANTICS:
             raise ValueError('Dynamics checkpoint uses incompatible action semantics')
         if data.get('schema') != DYNAMICS_SCHEMA or data.get('state_dim') != STATE_DIM:
@@ -380,6 +348,19 @@ class DynamicsEnsemble:
         self.fitted, self.fit_count = bool(data['fitted']), int(data['fit_count'])
         self.last_metrics = dict(data['last_metrics'])
 
+    def load_state_dict(self, data):
+        if data.get('model_backend') != 'torch_gaussian_ensemble_v1':
+            raise ValueError('Incompatible dynamics backend; start a fresh run')
+        if hasattr(self, 'gjs_quantile') and self.gjs_quantile != data.get('gjs_quantile'):
+            raise ValueError('GJS calibration configuration changed')
+        self._load_state_dict_base(data)
+        self.gjs_quantile = data.get('gjs_quantile')
+        self.gjs_threshold = data.get('gjs_threshold')
+        if self.gjs_quantile is not None and not 0 < float(self.gjs_quantile) < 1:
+            raise ValueError('Invalid GJS checkpoint quantile')
+        if self.gjs_threshold is not None and (not math.isfinite(float(self.gjs_threshold)) or self.gjs_threshold < 0):
+            raise ValueError('Invalid GJS checkpoint threshold')
+
 
 class StructuredFakeEnv:
     """Reconstruct exact finite-horizon pose transitions and net-energy reward."""
@@ -404,7 +385,7 @@ class StructuredFakeEnv:
             self.movement_cost_mode, self.movement_penalty, self.actuator_power_w,
             self.slew_rate_tilt_deg_s, self.slew_rate_azimuth_deg_s, self.interval_hours)
 
-    def step(self, states, actions, max_std=None, stochastic=True, *, scenario_ids=None,
+    def _step_base(self, states, actions, max_std=None, stochastic=True, *, scenario_ids=None,
              project_to_bounds=True):
         """One-step synthetic transition.
 
@@ -490,3 +471,7 @@ class StructuredFakeEnv:
         nxt[~mask] = np.nan
         reward[~mask] = np.nan
         return nxt, reward, done, uncertainty, mask
+
+    @wraps(_step_base)
+    def step(self, states, actions, *args, **kwargs):
+        return apply_gjs_gate(self, states, actions, self._step_base(states, actions, *args, **kwargs))

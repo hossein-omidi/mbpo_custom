@@ -70,7 +70,7 @@ class SACTrainer:
                                   gamma=cfg.algo['gamma'], tau=cfg.algo['tau'],
                                   reward_scale=cfg.algo['reward_scale'], alpha_init=cfg.algo['alpha_init'],
                                   target_entropy=cfg.algo['target_entropy'], min_alpha=cfg.algo['min_alpha'],
-                                  device=device)
+                                  device=device, env=self.env)
             self.buffer = ReplayBuffer(cfg.algo['replay_size'], seed=seed)
             self.scenario_protocol = build_scenario_protocol(cfg.manifest, cfg.protocol)
             persist_scenario_protocol(self.outdir, self.scenario_protocol, resume=resume is not None)

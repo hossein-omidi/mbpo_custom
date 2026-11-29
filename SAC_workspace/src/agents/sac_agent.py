@@ -74,7 +74,7 @@ class TwinCritic(nn.Module):
         return self.q1(x), self.q2(x)
 
 
-class SACAgent:
+class LegacySACAgent:
     def __init__(self, state_dim=STATE_DIM, action_dim=ACTION_DIM, hidden_sizes=(64,64),
                  lr=3e-4, gamma=1., tau=.005, reward_scale=100.,
                  alpha_init=1., target_entropy=-2., min_alpha=0.001, device='cpu'):
@@ -210,3 +210,6 @@ class SACAgent:
         self.alpha_opt.load_state_dict(state['alpha_opt'])
         self._project_alpha_floor()
         self.updates = int(state['updates'])
+
+# PV_SB3_REMASTER_V1: all managed new learning uses native SB3.
+from SAC_workspace.src.agents.sb3_backend import SB3SACAgent as SACAgent

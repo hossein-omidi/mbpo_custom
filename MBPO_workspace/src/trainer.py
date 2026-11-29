@@ -23,6 +23,7 @@ from SAC_workspace.src.training.trainer import seed_all
 from MBPO_workspace.src.config import MBPOConfig, config_digest
 from MBPO_workspace.src.dynamics import DynamicsEnsemble,StructuredFakeEnv
 from MBPO_workspace.src.replay import ScenarioReplayBuffer,mix_batches
+from MBPO_workspace.src.ensemble_tools import calibration_ready
 from SAC_workspace.src.training.experiment_protocol import (
     PeriodicEvaluator, build_scenario_protocol, persist_scenario_protocol,
     prepare_run_metadata, finish_run_metadata, canonical_json_sha256,
@@ -89,12 +90,13 @@ class MBPOTrainer:
                 hidden_sizes=a['hidden_sizes'], lr=a['lr'], gamma=a['gamma'],
                 tau=a['tau'], reward_scale=a['reward_scale'], alpha_init=a['alpha_init'],
                 target_entropy=a['target_entropy'], min_alpha=a['min_alpha'], device=device,
-            )
+            env=self.env)
             m = cfg.model
             self.dynamics = DynamicsEnsemble(
                 num_models=m.num_models, num_elites=m.num_elites,
                 hidden_dim=m.hidden_dim, lr=m.model_lr, device=device, seed=seed + 100,
             )
+            self.dynamics.gjs_quantile = m.gjs_quantile
             self.fake_env = StructuredFakeEnv(self.dynamics, self.env)
             self.real_pool = ScenarioReplayBuffer(
                 capacity=a['replay_size'], seed=seed + 1,
@@ -157,7 +159,8 @@ class MBPOTrainer:
         m = self.cfg.model
         holdout_scenarios = int(self.real_pool.active_holdout_scenario_count)
         train_scenarios = int(self.real_pool.active_train_scenario_count)
-        if holdout_scenarios < m.min_holdout_scenarios or train_scenarios < m.min_holdout_scenarios:
+        if (holdout_scenarios < m.min_holdout_scenarios or train_scenarios < m.min_holdout_scenarios
+                or (m.gjs_quantile is not None and not calibration_ready(self.real_pool, m.model_holdout_fraction))):
             self.model_pool = ReplayBuffer(capacity=self.model_pool.capacity,
                                            seed=self.seed + 2 + self.dynamics.fit_count)
             self.latest_model_metrics = {
@@ -193,6 +196,8 @@ class MBPOTrainer:
             return 0, 0, float('nan')
 
         self.latest_model_metrics['model_skill_pass'] = 1
+        self.latest_model_metrics['model_expired_transitions'] = self.model_pool.prune_before_generation(
+            self.dynamics.fit_count - m.model_retain_epochs + 1)
         states, scenario_ids = self.real_pool.rollout_states(m.rollout_batch_size, with_scenarios=True)
         if not len(states):
             self.latest_model_metrics.update({
@@ -211,7 +216,7 @@ class MBPOTrainer:
             scenario_ids=scenario_ids, project_to_bounds=False)
         accepted = 0
         for j in np.flatnonzero(mask):
-            self.model_pool.add(states[j], actions[j], float(rew[j]), ns[j], bool(dones[j]))
+            self.model_pool.add(states[j], actions[j], float(rew[j]), ns[j], bool(dones[j]), generation=self.dynamics.fit_count)
             accepted += 1
         if accepted and not np.isfinite(uncertainty[mask]).all():
             raise FloatingPointError('Nonfinite model ensemble uncertainty')
@@ -322,6 +327,10 @@ class MBPOTrainer:
                      'model_val_power_rmse_norm', 'model_mean_epistemic_std_norm',
                      'model_persistence_power_rmse_norm', 'model_skill_power_vs_persistence',
                      'model_skill_all_channels_vs_persistence', 'model_holdout_scenarios', 'model_train_scenarios'):
+            row[name] = float(self.latest_model_metrics.get(name, float('nan')))
+        for name in ('gjs_threshold', 'gjs_calibration_days', 'gjs_calibration_rows',
+                     'gjs_calibration_acceptance', 'gjs_calibration_power_rmse',
+                     'gjs_calibration_accepted_power_rmse', 'gjs_rejected', 'model_expired_transitions'):
             row[name] = float(self.latest_model_metrics.get(name, float('nan')))
         with self.history_path.open('a', newline='', encoding='utf-8') as f:
             writer = csv.DictWriter(f, fieldnames=list(row))

@@ -1,0 +1,17 @@
+AUTHORING-RUNTIME VERIFICATION
+
+.........                                                                [100%]
+9 passed in 2.69s
+
+Python source compilation: PASS (installer, payload, tests, local verification script).
+Reference SB3 v2.7.1 SAC.train, ReplayBufferSamples, policy builder and logger inspected through source.
+Reference MACURA Gaussian disagreement formula cross-checked numerically by tests.
+Source pins extracted from latest supplied standard_v2 200-episode pilot training_identity.json.
+
+NOT EXECUTED / RELEASE BLOCKERS
+- Actual source checkout of that locally patched pilot is not mounted here. Installer transformations tested on structural fixtures, not the exact target bytes. Actual target dry-run must pass before applying.
+- stable_baselines3, gymnasium, gym and pvlib are not installed here. Package retrieval attempt was unavailable. No native SB3 runtime tests executed.
+- NSRDB source CSVs and simulator not available for real physical parity or end-to-end learning/representation test.
+- No performance, speed or sample-complexity improvement established.
+
+Run README acceptance gates on the real repo before using results. No test claim is inferred from source inspection alone.

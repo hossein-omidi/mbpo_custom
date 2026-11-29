@@ -32,7 +32,11 @@ class ModelConfig:
     min_holdout_scenarios:int=8
     uncertainty_max_std:float|None=None
 
+    gjs_quantile:float|None=None
+
     def validate(self):
+        if self.gjs_quantile is not None and not 0 < self.gjs_quantile < 1:
+            raise ValueError("Invalid GJS calibration quantile")
         if not 0.<self.real_ratio<1.:
             raise ValueError('Model-based training requires real_ratio strictly between 0 and 1')
         if not 2<=self.num_elites<=self.num_models:
