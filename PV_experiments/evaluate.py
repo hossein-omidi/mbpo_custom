@@ -66,7 +66,7 @@ def _require_matching_provenance(out,expected):
 def _verify_model_validation_summary(path,cfg,seed,realization_id,protocol_sha,root):
     d=read_json(path)
     checkpoint=str(run_path(cfg,'mbpo',seed,root)/'latest.pt')
-    if d.get('validation_schema')!=2: raise ValueError('Model diagnostic schema differs')
+    if d.get('validation_schema')!=3: raise ValueError('Model diagnostic schema differs')
     if (d.get('seed')!=seed or d.get('validation_realization_id')!=int(realization_id)
         or d.get('scenario_protocol_sha256')!=protocol_sha
         or Path(d.get('checkpoint','')).resolve()!=Path(checkpoint).resolve()):

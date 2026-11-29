@@ -98,7 +98,7 @@ def render_model(cfg,seeds,root,out,realization=0):
         control_rows.append(dict(seed=seed,**d['counterfactual_action_test'],**{'train_'+k:v for k,v in d['training_synthetic_data_accounting'].items() if isinstance(v,(int,float)) or v is None}))
         if set(d['validation_scenario_ids'])!=set(read_json(run_path(cfg,'mbpo',seed,root)/'scenario_split.json')['validation_ids']):raise ValueError('Model diagnostics do not cover the frozen validation partition')
         if set(f.scenario_id.astype(str))!=set(d['validation_scenario_ids']) or f.duplicated(['scenario_id','step']).any() or not (f.groupby('scenario_id').step.apply(lambda x:set(x)==set(range(195)))).all():raise ValueError('Incomplete model validation trajectories')
-        for ch in ('dni_norm','dhi_norm','power_norm'):
+        for ch in ('dni_norm','dhi_norm','power_norm','interval_mean_power_norm'):
             a=finite(f[f'actual_delta_{ch}']); b=finite(f[f'predicted_delta_{ch}']);rmse=float(np.sqrt(np.mean((b-a)**2)));base=float(np.sqrt(np.mean(a*a))); m=d['external_on_policy_one_step'][ch];check_close([rmse,base],[m['rmse'],m['persistence_rmse']],'Model prediction RMSE')
             rows.append(dict(seed=seed,channel=ch,rmse=rmse,persistence_rmse=base,bias=m['bias'],coverage90=m['coverage_90'],coverage95=m['coverage_95']))
         p2=path/'counterfactual_predictions.csv';ff=pd.read_csv(p2);
@@ -110,10 +110,10 @@ def render_model(cfg,seeds,root,out,realization=0):
         figs.finish();return sources
     table=pd.DataFrame(rows);save_csv(out,'model_quality_by_seed.csv',table);cf=pd.concat(cf);save_csv(out,'counterfactual_results.csv',cf)
     save_csv(out,'model_control_diagnostics_by_seed.csv',control_rows)
-    fig,axes=plt.subplots(1,2,figsize=(10,4.5)); channels=['dni_norm','dhi_norm','power_norm'];x=np.arange(3)
+    fig,axes=plt.subplots(1,2,figsize=(10,4.5)); channels=['dni_norm','dhi_norm','power_norm','interval_mean_power_norm'];x=np.arange(len(channels))
     for field,off,label in [('rmse',-.15,'Ensemble'),('persistence_rmse',.15,'Persistence')]:
         t=table.groupby('channel')[field].agg(['mean','std']).loc[channels];axes[0].bar(x+off,t['mean'],.28,label=label); 
         if len(table.seed.unique())>1:axes[0].errorbar(x+off,t['mean'],yerr=t['std'],fmt='none',color='k',capsize=3)
-    axes[0].set(xticks=x,xticklabels=['DNI','DHI','Power'],ylabel='Mean per-fitted-seed delta RMSE (normalized)' );axes[0].legend();axes[0].set_title(f'Fitted models: {table.seed.nunique()}/{len(seeds)} selected seeds' + ('; ± seed SD' if table.seed.nunique()>1 else '; no seed SD'));
+    axes[0].set(xticks=x,xticklabels=['DNI','DHI','Endpoint P','Mean P'],ylabel='Mean per-fitted-seed delta RMSE (normalized)' );axes[0].legend();axes[0].set_title(f'Fitted models: {table.seed.nunique()}/{len(seeds)} selected seeds' + ('; ± seed SD' if table.seed.nunique()>1 else '; no seed SD'));
     for seed,g in cf.groupby('seed'):axes[1].scatter(g.normalized_epistemic_disagreement,np.abs(g.reward_error_kwh),s=5,alpha=.22,label=f'Seed {seed}')
     axes[1].set(xlabel='Normalized ensemble disagreement',ylabel='Absolute counterfactual reward error (kWh)');axes[1].legend(fontsize=7);style(axes[0]);style(axes[1]);figs.save(fig,'M01_model_skill_and_counterfactual_error','Does the learned model outperform persistence and predict alternative action effects?','One fixed validation weather realization per historical day; seed SD for RMSE, counterfactual scatter descriptive.','model validation CSVs and JSON');figs.finish();return sources

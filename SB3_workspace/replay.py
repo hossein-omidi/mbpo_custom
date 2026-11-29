@@ -5,7 +5,7 @@ from stable_baselines3.common.buffers import ReplayBuffer as NativeReplay
 from stable_baselines3.common.type_aliases import ReplayBufferSamples
 from SAC_workspace.src.training.replay_buffer import ReplayBuffer as ModelStorage
 from MBPO_workspace.src.replay import ScenarioReplayBuffer
-from mbpo.geometry10 import TAU
+from mbpo.geometry10 import TAU, POWER_NORM
 
 
 class ScenarioView(ScenarioReplayBuffer):
@@ -23,6 +23,7 @@ class ScenarioView(ScenarioReplayBuffer):
         self.actions = parent.actions[:, 0, :]
         self.dones = parent.dones
         self.generations = parent.real_generations
+        self.interval_mean_power_norm = parent.interval_mean_power_norm
         self.scenario_ids = parent.scenario_ids
         self.scenario_names = parent.scenario_names
         self._scenario_index = parent._scenario_index
@@ -67,6 +68,7 @@ class MixedReplay(NativeReplay):
         self.origin_rng = np.random.default_rng(scenario_seed)
         self.scenario_ids = np.full(self.buffer_size, -1, dtype=np.int32)
         self.real_generations = np.full(self.buffer_size, -1, dtype=np.int64)
+        self.interval_mean_power_norm = np.full(self.buffer_size, np.nan, dtype=np.float64)
         self.scenario_names = []
         self._scenario_index = {}
         self._validation_roles = {}
@@ -84,6 +86,8 @@ class MixedReplay(NativeReplay):
     def __setstate__(self, state):
         pool_state = state.pop('_model_pool_state')
         self.__dict__.update(state)
+        if 'interval_mean_power_norm' not in state:
+            raise ValueError('Endpoint replay cannot resume multirate training')
         self.model_pool = ModelStorage(pool_state['capacity'])
         self.model_pool.load_state_dict(pool_state)
 
@@ -99,6 +103,12 @@ class MixedReplay(NativeReplay):
         if bool(done[0]) != bool(np.isclose(next_obs[0, TAU], 0., atol=1e-7)) or obs[0, TAU] <= 0:
             raise ValueError('Native collector stored wrong terminal observation')
         raw = float(infos[0]['physical_reward_kwh'])
+        from mbpo.env.simulation_clock import CLOCK
+        mean = float(infos[0]['interval_mean_power_w']) / POWER_NORM
+        gross = float(infos[0]['energy_kwh'])
+        cost = float(infos[0]['movement_cost'])
+        if not np.isfinite([mean,gross,cost]).all() or not 0 <= mean <= 1 or cost < 0 or not np.isclose(gross, mean*POWER_NORM*CLOCK.kwh_per_w, rtol=0, atol=1e-10) or not np.isclose(raw,gross-cost,rtol=0,atol=1e-9):
+            raise ValueError('Real interval energy label or reward mismatch')
         if not np.isclose(float(reward[0]), self.reward_scale*raw, rtol=2e-6, atol=1e-7):
             raise ValueError('Real replay reward scale mismatch')
         if sid not in self._scenario_index:
@@ -108,6 +118,7 @@ class MixedReplay(NativeReplay):
         slot = self.pos
         super().add(obs, next_obs, action, reward, done, infos)
         self.scenario_ids[slot] = self._scenario_index[sid]
+        self.interval_mean_power_norm[slot] = mean
 
     def sample(self, batch_size, env=None):
         if env is not None:

@@ -2,10 +2,11 @@
 from __future__ import annotations
 import numpy as np
 import pandas as pd
+from mbpo.env.simulation_clock import CLOCK
 
 METHODS=('fixed_no_motion','sun_tracking','sac','mbpo')
 ORACLE='poa_instant_ideal'
-LABELS=dict(fixed_no_motion='Fixed (30° south)',sun_tracking='Astronomical (instantaneous)',sac='SAC',mbpo='MBPO',poa_instant_ideal='Instantaneous DC upper reference')
+LABELS=dict(fixed_no_motion='Fixed (30° south)',sun_tracking='Astronomical (finite-rate)',sac='SAC',mbpo='MBPO',poa_instant_ideal='Instantaneous DC upper reference')
 COLORS=dict(fixed_no_motion='#666666',sun_tracking='#D55E00',sac='#0072B2',mbpo='#009E73',poa_instant_ideal='#555555')
 LABELS.update(mbpo_minus_sac='MBPO − SAC',mbpo_minus_sun_tracking='MBPO − astronomical')
 COLORS.update(mbpo_minus_sac='#009E73',mbpo_minus_sun_tracking='#D55E00')
@@ -62,8 +63,8 @@ def season(month):
     return ('DJF' if month in (12,1,2) else 'MAM' if month in (3,4,5) else 'JJA' if month in (6,7,8) else 'SON')
 
 
-def clock_grid(sid,start='08:45',horizon=195):
-    return pd.date_range(f'{pd.Timestamp(sid).date()} {start}',periods=horizon+1,freq='5min',tz='UTC')[1:]
+def clock_grid(sid,start=CLOCK.episode_start_utc,horizon=CLOCK.horizon):
+    return pd.date_range(f'{pd.Timestamp(sid).date()} {start}',periods=horizon+1,freq=CLOCK.freq,tz='UTC')[1:]
 
 
 def check_close(a,b,what,atol=1e-8,rtol=1e-8):
@@ -90,14 +91,14 @@ def daily_spread(x):
                 rms_weather_draw_sd=float(np.sqrt(np.mean(x.var(axis=2,ddof=1)))))
 
 
-def trajectory_clock(quantity,horizon=195):
+def trajectory_clock(quantity,horizon=CLOCK.horizon):
     """Unwrapped UTC hours. Commands at decision time; resulting quantities at response time."""
     decision=quantity in ('action_tilt','action_azimuth','abs_action_tilt','abs_action_azimuth')
-    return 8.75+(np.arange(horizon)+(0 if decision else 1))/12., ('decision' if decision else 'response')
+    return 8.75+(np.arange(horizon)+(0 if decision else 1))*CLOCK.control_dt_h, ('decision' if decision else 'response')
 
 
 def cumulative_plot_series(clock,mean,sd):
     """Prepend deterministic zero ONLY for rendering integrated quantities."""
     clock,mean,sd=finite(clock),finite(mean),finite(sd)
     if clock.ndim!=1 or clock.shape!=mean.shape or clock.shape!=sd.shape:raise ValueError('Cumulative plot shape mismatch')
-    return np.r_[clock[0]-1/12.,clock],np.r_[0.,mean],np.r_[0.,sd]
+    return np.r_[clock[0]-CLOCK.control_dt_h,clock],np.r_[0.,mean],np.r_[0.,sd]

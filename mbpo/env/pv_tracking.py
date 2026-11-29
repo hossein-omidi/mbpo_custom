@@ -858,6 +858,7 @@ class PVTrackingEnv(gym.Env):
     def reset(self, date=None, scenario_id=None):
         self.step_index = 0
         self._episode_obs_noise = None
+        self._interval_grid = None  # a new realized weather day
         if self.weather_source == 'nsrdb_multiyear':
             if scenario_id is not None:
                 if scenario_id not in self._nsrdb_by_id:
@@ -927,12 +928,18 @@ class PVTrackingEnv(gym.Env):
         return self._maybe_noise_observation(obs)
 
     def step(self, action):
+        interval_result = None
         if self.observation_mode == 'geometry10':
             from mbpo.geometry10 import ACTION_SEMANTICS, target_orientation_from_action
             if np.shape(action) != (2,):
                 raise ValueError("Expected one two-dimensional PV action")
-            self.tilt, self.azimuth, executed_delta_tilt, executed_delta_azimuth = (
+            target_tilt, target_azimuth, executed_delta_tilt, executed_delta_azimuth = (
                 target_orientation_from_action(self.tilt, self.azimuth, action))
+            if getattr(self, 'multirate_enabled', False):
+                from mbpo.env.interval_physics import integrate_control_interval
+                interval_result = integrate_control_interval(self, self.tilt, self.azimuth,
+                    executed_delta_tilt, executed_delta_azimuth)
+            self.tilt, self.azimuth = target_tilt, target_azimuth
             delta_tilt, delta_azimuth = executed_delta_tilt, executed_delta_azimuth
             action_semantics = ACTION_SEMANTICS
         else:
@@ -961,7 +968,8 @@ class PVTrackingEnv(gym.Env):
             self.azimuth,
         )
 
-        energy_kwh = power * self.interval_hours / 1000.0
+        energy_kwh = (interval_result.gross_energy_kwh if interval_result is not None
+                      else power * self.interval_hours / 1000.0)
         if self.movement_penalty <= 0.0:
             movement_cost = 0.0
         elif self.movement_cost_mode == 'geometry':
@@ -1083,6 +1091,15 @@ class PVTrackingEnv(gym.Env):
                 int(self._rollout_seed)
                 if self._rollout_seed is not None else None),
         }
+        info['boundary_power_w'] = float(power)
+        info['interval_mean_power_w'] = (interval_result.mean_power_w if interval_result is not None else float(power))
+        if interval_result is not None:
+            from mbpo.env.simulation_clock import CLOCK
+            info.update(integration_dt_s=CLOCK.integration_dt_s, control_dt_s=CLOCK.control_dt_s,
+                decision_timestamp_utc=self.times[self.step_index-1].isoformat(),
+                response_timestamp_utc=self.current_time.isoformat(),
+                movement_seconds=interval_result.movement_seconds,
+                integration_weather_nodes=interval_result.nodes.tolist())
         info.update(time_meta)
         info['irradiance_perturbation_std'] = float(self.irradiance_perturbation_std)
         info['observation_noise_std'] = float(self.observation_noise_std)

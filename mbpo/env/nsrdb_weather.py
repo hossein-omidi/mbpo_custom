@@ -312,7 +312,11 @@ def resample_weather_to_episode_times(weather_utc, times):
     """
     times = pd.DatetimeIndex(times).tz_convert('UTC')
     if len(times) >= 2:
-        step_min = times.to_series().diff().dropna().median().total_seconds() / 60.0
+        from mbpo.env.simulation_clock import CLOCK
+        intervals=times.to_series().diff().dropna().dt.total_seconds().to_numpy()
+        step_min=float(np.median(intervals))/60.
+        if not np.all(intervals==CLOCK.weather_dt_s):
+            raise ValueError('Nonuniform native NSRDB time grid')
         if abs(step_min - 5.0) > 0.01:
             raise ValueError(
                 'NSRDB native path requires 5-min episode grid; got {:.2f} min spacing'.format(

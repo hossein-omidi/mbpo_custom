@@ -109,8 +109,8 @@ def score_and_mean(owner,states,actions):
     wmu,wsd=owner._members(owner.weather_nets,owner.weather_elites,owner._weather_features(states),owner.weather_xmean,owner.weather_xstd,owner.weather_ymean,owner.weather_ystd)
     weather=np.clip(states[:,:2]+wmu.mean(0),0.,1.)
     pmu,psd=owner._members(owner.power_nets,owner.power_elites,owner._power_features(states,actions,weather),owner.power_xmean,owner.power_xstd,owner.power_ymean,owner.power_ystd)
-    score=(geometric_js(wmu,wsd)+geometric_js(pmu,psd))/3.
-    prediction=np.column_stack((weather,np.clip(states[:,2]+pmu.mean(0)[:,0],0.,1.)))
+    score=(geometric_js(wmu,wsd)+geometric_js(pmu,psd))/4.
+    prediction=np.column_stack((weather,np.clip(states[:,2]+pmu.mean(0)[:,0],0.,1.),np.clip(pmu.mean(0)[:,1],0.,1.)))
     if not np.isfinite(score).all(): raise FloatingPointError('Nonfinite GJS score')
     return score,prediction
 
@@ -140,9 +140,12 @@ def fit_with_calibration(owner,replay,**kwargs):
     owner.gjs_threshold=weighted_day_quantile(scores,ids,q)
     accepted=scores<=owner.gjs_threshold
     error=pred[:,2]-replay.next_states[cal,2]
+    interval_error=pred[:,3]-replay.interval_mean_power_norm[cal]
     stats.update(gjs_threshold=owner.gjs_threshold,gjs_calibration_days=int(len(np.unique(ids))),
                  gjs_calibration_rows=int(len(cal)),gjs_calibration_acceptance=float(accepted.mean()),
                  gjs_calibration_power_rmse=float(np.sqrt(np.mean(error**2))),
+                 gjs_calibration_interval_rmse=float(np.sqrt(np.mean(interval_error**2))),
+                 gjs_calibration_accepted_interval_rmse=float(np.sqrt(np.mean(interval_error[accepted]**2))),
                  gjs_calibration_accepted_power_rmse=float(np.sqrt(np.mean(error[accepted]**2))))
     owner.last_metrics.update(stats)
     return stats

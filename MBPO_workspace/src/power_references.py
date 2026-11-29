@@ -45,7 +45,7 @@ def selected_instantaneous_dual_axis(cfg, fixed_path, env=None):
             albedo = info.get('surface_albedo')
             albedo_source = info.get('albedo_source')
             if getattr(u, 'weather_source', None) == 'nsrdb_multiyear':
-                if albedo is None or albedo_source != 'nsrdb_recorded':
+                if albedo is None or albedo_source not in ('nsrdb_recorded','nsrdb_recorded_with_assumed_uncertainty'):
                     raise ValueError(
                         'NSRDB dual-axis reference requires recorded per-step surface albedo'
                     )
@@ -67,7 +67,11 @@ def selected_instantaneous_dual_axis(cfg, fixed_path, env=None):
             power = float(result.power_w)
             if not np.isfinite(power) or power < 0:
                 raise FloatingPointError('Invalid dual-axis reference DC power')
-            energy = power * float(u.interval_hours) / 1000.0
+            from mbpo.env.interval_physics import reference_interval
+            if getattr(u,'multirate_enabled',False) and 'integration_weather_nodes' not in info:
+                raise ValueError('Paired multirate weather nodes missing')
+            mean=reference_interval(u,info,oracle=False) if 'integration_weather_nodes' in info else power
+            energy = mean * float(u.interval_hours) / 1000.0
 
             p['power'].append(power)
             p['energy'].append(energy)
@@ -81,7 +85,7 @@ def selected_instantaneous_dual_axis(cfg, fixed_path, env=None):
 
             physical = dict(info)
             physical.update(
-                power=power, power_dc_w=power,
+                power=power, power_dc_w=power, boundary_power_w=power, interval_mean_power_w=mean, energy_kwh=energy,
                 poa_global=float(result.poa_global_wm2),
                 effective_irradiance_wm2=float(result.effective_irradiance_wm2),
                 cell_temperature_c=result.cell_temperature_c,

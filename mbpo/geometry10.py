@@ -154,7 +154,7 @@ def angular_rmse_deg(a,b):
 
 
 def pose_transition(states, actions, horizon):
-    # Exact instantaneous target-pose and finite-horizon transition.
+    # Exact boundary target pose after finite-rate travel within the control interval.
     x = check_batch(states)
     a = np.asarray(actions, dtype=np.float32)
     if (x.ndim != 2 or a.shape != (len(x), ACTION_DIM)

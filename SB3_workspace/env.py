@@ -9,7 +9,9 @@ def rng_state(rng):
     return deepcopy(rng.get_state() if hasattr(rng, 'get_state') else rng.bit_generator.state)
 
 
-def validate_reference_grid(physical, *, horizon=195, interval_seconds=300):
+from mbpo.env.simulation_clock import CLOCK
+
+def validate_reference_grid(physical, *, horizon=CLOCK.horizon, interval_seconds=CLOCK.control_dt_s):
     """Enforce the audited 195 x 300-second PV control grid.
 
     The interval is used for gross-energy integration and actuator feasibility.

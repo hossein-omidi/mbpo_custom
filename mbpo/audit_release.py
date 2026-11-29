@@ -95,7 +95,7 @@ def replay_at_confirmation(replay, rows):
 
 
 def equivalent_pose_metrics(rows, pose_tolerance=1e-5):
-    """Power agreement for action aliases: same executed orientation, same weather."""
+    """Endpoint-power agreement only: equal final pose does not imply equal path energy."""
     groups={}
     for r in rows:groups.setdefault((r['scenario_id'],r['step']),[]).append(r)
     diff=[]; actual=[]
@@ -106,7 +106,15 @@ def equivalent_pose_metrics(rows, pose_tolerance=1e-5):
                 if np.max(np.abs(a-b))<=pose_tolerance:
                     diff.append((r['predicted_next_power_norm']-q['predicted_next_power_norm'])*2000.)
                     actual.append((r['actual_next_power_norm']-q['actual_next_power_norm'])*2000.)
-    return {'n_equivalent_pose_pairs':len(diff),'alias_predicted_power_rmse_w':float(np.sqrt(np.mean(np.square(diff)))) if diff else None,
+    contrast=[]; actual_contrast=[]
+    for block in groups.values():
+        by_name={r.get('action_type'):r for r in block}
+        a=by_name.get('azimuth_halfturn_positive'); b=by_name.get('azimuth_halfturn_negative')
+        if a is not None and b is not None:
+            actual_gap=a['actual_reward_kwh']-b['actual_reward_kwh']
+            predicted_gap=a['predicted_reward_kwh']-b['predicted_reward_kwh']
+            contrast.append(predicted_gap-actual_gap); actual_contrast.append(actual_gap)
+    return {'halfturn_pair_count':len(contrast),'halfturn_reward_contrast_rmse_kwh':float(np.sqrt(np.mean(np.square(contrast)))) if contrast else None,'halfturn_mean_absolute_actual_reward_gap_kwh':float(np.mean(np.abs(actual_contrast))) if contrast else None,'n_equivalent_pose_pairs':len(diff),'alias_predicted_power_rmse_w':float(np.sqrt(np.mean(np.square(diff)))) if diff else None,
             'alias_actual_power_max_abs_difference_w':float(np.max(np.abs(actual))) if actual else None,'pose_tolerance_normalized':pose_tolerance}
 
 
@@ -170,7 +178,7 @@ def check_final_checkpoint(run_dir, meta):
 def stratified_coverage(actual, quantiles, next_states, metadata):
     """Descriptive empirical coverage per historical day and next-observation irradiance regime."""
     y=np.asarray(actual); q=np.asarray(quantiles); x=np.asarray(next_states)
-    if q.shape!=(4,len(y),3) or len(metadata)!=len(y) or len(x)!=len(y):raise ValueError('Invalid stratified diagnostic arrays')
+    if y.ndim!=2 or y.shape[1] not in (3,4) or q.shape!=(4,len(y),y.shape[1]) or len(metadata)!=len(y) or len(x)!=len(y):raise ValueError('Invalid stratified diagnostic arrays')
     # DNI+DHI is a transparent proxy, not horizontal irradiance. Defined in advance.
     proxy=(x[:,0]+x[:,1])*2000.
     ids=np.asarray([r['scenario_id'] for r in metadata]); groups={}
@@ -180,4 +188,4 @@ def stratified_coverage(actual, quantiles, next_states, metadata):
     for label,mask in groups.items():
         if not np.any(mask):continue
         out[label]={'n':int(mask.sum()),'coverage90':np.mean((y[mask]>=q[1,mask])&(y[mask]<=q[2,mask]),axis=0).tolist(),'coverage95':np.mean((y[mask]>=q[0,mask])&(y[mask]<=q[3,mask]),axis=0).tolist()}
-    return {'channels':['dni_norm','dhi_norm','power_norm'],'groups':out,'scope':'fixed held-out realization; irradiance proxy DNI+DHI W/m2; descriptive, not independent transitions'}
+    return {'channels':['dni_norm','dhi_norm','power_norm']+(['interval_mean_power_norm'] if y.shape[1]==4 else []),'groups':out,'scope':'fixed held-out realization; irradiance proxy DNI+DHI W/m2; descriptive, not independent transitions'}

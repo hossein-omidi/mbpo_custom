@@ -1,0 +1,9 @@
+Executed here:
+- GitHub connector: branch head and pinned commit tree inspected. All 36 audited path/blob SHA-1 fingerprints compared with the tree; principal strict replacement anchors checked against source.
+- Python compileall: package Python source compiles.
+- pytest tests/test_math_offline.py: 6 passed. Tests execute actual pure-math payload: clock, quadrature, signed half-turn/different toy path energy, finite-rate sequence/wrap, immutable weather reconstruction, guarded local producer adaptation.
+
+Not executed here:
+- Full checkout transformation/dry-run or installation: network DNS failed in the local execution container; GitHub connector supplies source for audit but not a local clone. Complete transformed file compilation occurs in the installer's dry-run.
+- Actual local-only SAC evaluator, PVLib vector/scalar parity, SB3/Gymnasium native runtime, real NSRDB numerical convergence, complete model fitting and checkpoint continuation, managed evaluation or representation. Dependencies and local dataset unavailable.
+- Performance, policy stability and sample-complexity improvement have not been established.

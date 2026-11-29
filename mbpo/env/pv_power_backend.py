@@ -15,7 +15,8 @@ from pvlib import atmosphere, irradiance, pvsystem, temperature
 from mbpo.env.pvlib_physics import compute_poa_global, clip_panel_orientation
 
 DEFAULT_ALBEDO = 0.25  # Explicit pvlib historic/default assumption; non-NSRDB only
-PHYSICS_REVISION = 'stageA_nsrdb_recorded_albedo_v1'
+PHYSICS_REVISION = 'stageA_nsrdb_multirate_midpoint_v1'
+from mbpo.env.pv_power_batch import compute_pv_power_batch
 
 
 @dataclass(frozen=True)

@@ -57,7 +57,7 @@ def one_episode(env,sid,rid):
         P=float(info['power_dc_w']); E=float(info['energy_kwh']); C=float(info['movement_cost'])
         if not all(np.isfinite(v) for v in (P,E,C,float(reward))):
             raise AssertionError('Nonfinite power/energy/reward')
-        if not np.isclose(E,P*u.interval_hours/1000.,rtol=0,atol=1e-10):
+        if not np.isclose(E,float(info['interval_mean_power_w'])*u.interval_hours/1000.,rtol=0,atol=1e-10):
             raise AssertionError('Power-to-energy conversion incorrect')
         if not np.isclose(float(reward),E-C,rtol=0,atol=1e-10):
             raise AssertionError('Net-energy reward identity failed')

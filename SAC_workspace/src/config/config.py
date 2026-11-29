@@ -224,7 +224,7 @@ def load_config(require_data: bool = True, *, power_model='pvwatts_sapm',
             'hidden_sizes': tuple(policy['hidden_layer_sizes']), 'batch_size': 256,
             'replay_size': int(replay.get('kwargs', {}).get('max_size', 50000)),
             'lr': 3e-4, 'alpha_init': 1.0, 'target_entropy': -2.0,
-            'min_alpha': None, 'training_backend': 'geometry10_sb3_native_learn_v4',
+            'min_alpha': None, 'training_backend': 'geometry10_sb3_native_multirate_v1',
             'eval_interval': 50, 'checkpoint_interval': 50}
     protocol = {
         'version': 'pv_nsrdb_month_stratified_v1',
@@ -243,6 +243,9 @@ def load_config(require_data: bool = True, *, power_model='pvwatts_sapm',
     expected_periods = int(_constant(_BASE, 'EPISODE_PERIODS'))
     expected_freq = str(_constant(_BASE, 'EPISODE_FREQ'))
     expected_tz = str(_constant(_BASE, 'EPISODE_TZ'))
+    from mbpo.env.simulation_clock import CLOCK
+    if (expected_start,expected_periods,expected_freq,expected_tz)!=(CLOCK.episode_start_utc,CLOCK.periods,CLOCK.freq,'UTC'):
+        raise ValueError('Literal NSRDB reference disagrees with the shared clock')
     for env_name, env in (('training', nsrdb), ('evaluation', eval_env)):
         if (int(env['periods']) != expected_periods
                 or env['start_time'] != expected_start

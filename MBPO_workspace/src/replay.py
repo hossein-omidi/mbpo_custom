@@ -21,6 +21,7 @@ class ScenarioReplayBuffer(ReplayBuffer):
         if not 0.0 < self.validation_fraction < 0.5:
             raise ValueError('validation_fraction must lie in (0, 0.5)')
         self.scenario_ids=np.empty(self.capacity,dtype=np.int32)
+        self.interval_mean_power_norm=np.full(self.capacity,np.nan,dtype=np.float64)
         self.scenario_names=[]
         self._scenario_index={}
         self.validation_seed=int(seed)
@@ -39,7 +40,7 @@ class ScenarioReplayBuffer(ReplayBuffer):
             role='holdout' if u<float(fraction) else 'train'
         self._validation_roles[sid]=role
 
-    def add(self,state,action,reward,next_state,done,scenario_id):
+    def add(self,state,action,reward,next_state,done,scenario_id,*,interval_mean_power_norm=None):
         if not scenario_id:raise ValueError('Real transitions require an NSRDB scenario ID')
         sid=str(scenario_id)
         if sid not in self._scenario_index:
@@ -49,6 +50,7 @@ class ScenarioReplayBuffer(ReplayBuffer):
         slot=self.head
         super().add(state,action,reward,next_state,done)
         self.scenario_ids[slot]=self._scenario_index[sid]
+        self.interval_mean_power_norm[slot]=np.nan if interval_mean_power_norm is None else float(interval_mean_power_norm)
 
     @property
     def active_holdout_scenario_count(self):
@@ -108,6 +110,7 @@ class ScenarioReplayBuffer(ReplayBuffer):
     def state_dict(self):
         state=super().state_dict()
         state['scenario_ids']=self.scenario_ids[:self.count].copy()
+        state['interval_mean_power_norm']=self.interval_mean_power_norm[:self.count].copy()
         state['scenario_names']=list(self.scenario_names)
         state['validation_seed']=self.validation_seed
         state['validation_roles']=dict(self._validation_roles)
@@ -123,6 +126,13 @@ class ScenarioReplayBuffer(ReplayBuffer):
         if ids.shape!=(self.count,) or np.any(ids<0) or np.any(ids>=len(self.scenario_names)):
             raise ValueError('Corrupt scenario-ID metadata in replay checkpoint')
         self.scenario_ids[:self.count]=ids
+        if 'interval_mean_power_norm' in data:
+            labels=np.asarray(data['interval_mean_power_norm'],float)
+            if labels.shape!=(self.count,) or np.isinf(labels).any() or ((labels<0)|(labels>1)).any():
+                raise ValueError('Corrupt interval mean power labels')
+            self.interval_mean_power_norm[:self.count]=labels
+        else:
+            self.interval_mean_power_norm[:self.count]=np.nan
         if data.get('validation_contract')!='sticky_day_assignment_v3_train_only_rollouts':
             raise ValueError('Existing MBPO replay lacks stable validation contract; '
                              'train a new Stage A model rather than resuming old replay')

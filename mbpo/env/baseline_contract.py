@@ -163,16 +163,19 @@ def validate_paired_reference_group(group, *, require_oracle=False):
                 if not equal:
                     raise ValueError(
                         f'Unpaired weather/physics {field}: {name}, step {t}')
-            if is_nsrdb and observed.get('albedo_source') != 'nsrdb_recorded':
+            if is_nsrdb and observed.get('albedo_source') not in ('nsrdb_recorded','nsrdb_recorded_with_assumed_uncertainty'):
                 raise ValueError(f'NSRDB albedo is not recorded data: {name}, step {t}')
 
+            if 'integration_weather_nodes' in ref:
+                if 'interval_mean_power_w' not in observed or not np.array_equal(np.asarray(observed.get('integration_weather_nodes')),np.asarray(ref['integration_weather_nodes'])):
+                    raise ValueError('Unpaired multirate physical reference')
             power = float(path['power'][t])
             energy = float(path['energy'][t])
             if not math.isfinite(power) or power < 0 or not math.isfinite(energy):
                 raise ValueError(f'Invalid power or energy: {name}, step {t}')
             interval = float(ref.get('control_interval_minutes', 5.)) / 60.
             if not math.isclose(
-                    energy, power * interval / 1000., rel_tol=1e-7, abs_tol=1e-8):
+                    energy, float(observed.get('interval_mean_power_w',power)) * interval / 1000., rel_tol=1e-7, abs_tol=1e-8):
                 raise ValueError(f'Power/energy mismatch: {name}, step {t}')
             diagnostic = observed.get('power_dc_w')
             if diagnostic is None or not math.isclose(
@@ -194,8 +197,8 @@ def validate_paired_reference_group(group, *, require_oracle=False):
         for name, path in group.items():
             if name == 'poa_instant_ideal':
                 continue
-            for t, (upper, actual) in enumerate(zip(ideal['power'], path['power'])):
-                tol = max(1e-5, 1e-7 * abs(float(actual)))
+            for t, (upper, actual) in enumerate(zip(ideal['energy'], path['energy'])):
+                tol = max(1e-9, 1e-7 * abs(float(actual)))
                 if float(upper) + tol < float(actual):
                     raise ValueError(
                         f'Gross DC oracle underestimates {name} at step {t}')

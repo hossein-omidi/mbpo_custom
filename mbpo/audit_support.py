@@ -45,7 +45,7 @@ def runtime_identity(root=ROOT, kind='training'):
     root = Path(root)
     physics = ['mbpo/geometry10.py', 'SAC_workspace/src/environment/environment.py',
                'SAC_workspace/src/representation/representation.py']
-    physics += ['mbpo/env/'+name+'.py' for name in ('__init__','baseline_contract','historical_weather','nsrdb_iotools','nsrdb_weather','pv_power_backend','pv_tracking','pvlib_physics','stage_a_data_contract','stage_a_pv_tracking','trajectory_uncertainty')]
+    physics += ['mbpo/env/'+name+'.py' for name in ('__init__','baseline_contract','historical_weather','nsrdb_iotools','nsrdb_weather','pv_power_backend','pv_power_batch','simulation_clock','interval_physics','pv_tracking','pvlib_physics','stage_a_data_contract','stage_a_pv_tracking','trajectory_uncertainty')]
     policy = physics + ['SB3_workspace/'+name+'.py' for name in ('__init__','env','replay','policy','workflow')] + ['SAC_workspace/src/agents/sac_agent.py', 'SAC_workspace/src/evaluation/evaluation.py', 'MBPO_workspace/src/evaluation.py', 'MBPO_workspace/src/ensemble_tools.py']
     config = ['SAC_workspace/src/config/config.py','MBPO_workspace/src/config.py']
     config += ['examples/config/pv_tracking/'+name for name in ('0.py','_nsrdb_base.py','conf_geometry10.py')]
@@ -241,7 +241,7 @@ def counterfactual_metrics(rows, tolerance_kwh=1e-7):
 
 
 def hierarchical(ensemble, states, actions, *, seed, samples=128, chunk=32,
-                 envelope_template=None, env=None, envelope_totals=None):
+                 envelope_template=None, env=None, envelope_totals=None, include_interval=False):
     """Marginal clipped delta moments/quantiles using independent diagnostic RNG.
     Fixed seed and identical shape give common weather and member/noise draws across actions.
     """
@@ -250,13 +250,18 @@ def hierarchical(ensemble, states, actions, *, seed, samples=128, chunk=32,
     rng=np.random.default_rng(seed); means=[]; sds=[]; quantiles=[]
     for i in range(0,len(states),chunk):
         x=states[i:i+chunk]; a=actions[i:i+chunk]; n=len(x)
-        d,_=ensemble.predict_delta(np.tile(x,(samples,1)),np.tile(a,(samples,1)),stochastic=True,rng=rng,record=False)
-        d=np.asarray(d,dtype=float).reshape(samples,n,3)
+        method=ensemble.predict_outcome if include_interval else ensemble.predict_delta
+        d,_=method(np.tile(x,(samples,1)),np.tile(a,(samples,1)),stochastic=True,rng=rng,record=False)
+        d=np.asarray(d,dtype=float).reshape(samples,n,4 if include_interval else 3)
+        if include_interval:
+            # Diagnostic fourth channel is mean power minus initial boundary power,
+            # so a zero delta is the declared persistence reference.
+            d[:,:,3]-=x[None,:,2]
         if not np.isfinite(d).all(): raise FloatingPointError('Nonfinite diagnostic predictions')
         if envelope_totals is not None:
             if env is None or envelope_template is None: raise ValueError('Envelope diagnostics need next geometry and physics')
             nexts=np.tile(envelope_template[i:i+chunk],(samples,1))
-            nexts[:,:3]=np.tile(x[:,:3],(samples,1))+d.reshape(-1,3)
+            nexts[:,:3]=np.tile(x[:,:3],(samples,1))+d[:,:,:3].reshape(-1,3)
             for k,v in envelope_counts(nexts,env).items(): envelope_totals[k]=envelope_totals.get(k,0)+v
         means.append(d.mean(axis=0)); sds.append(d.std(axis=0,ddof=1)); quantiles.append(np.quantile(d,[.025,.05,.95,.975],axis=0))
     return np.concatenate(means),np.concatenate(sds),np.concatenate(quantiles,axis=1)

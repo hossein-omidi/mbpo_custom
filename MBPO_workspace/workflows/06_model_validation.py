@@ -24,7 +24,7 @@ from SB3_workspace.policy import NativePolicy as SACAgent
 from SAC_workspace.src.environment.environment import SACEnvironment
 from SAC_workspace.src.training.experiment_protocol import canonical_json_sha256
 
-CHANNELS = ("dni_norm", "dhi_norm", "power_norm")
+CHANNELS = ("dni_norm", "dhi_norm", "power_norm", "interval_mean_power_norm")
 
 
 def _csv(path, rows):
@@ -45,8 +45,8 @@ def _channel_metrics(actual, predicted, total_std=None, quantiles=None):
     actual = np.asarray(actual, dtype=float)
     predicted = np.asarray(predicted, dtype=float)
     residual = predicted - actual
-    if actual.ndim != 2 or actual.shape[1] != 3 or predicted.shape != actual.shape:
-        raise ValueError("Model-validation arrays must have shape [n, 3]")
+    if actual.ndim != 2 or actual.shape[1] != len(CHANNELS) or predicted.shape != actual.shape:
+        raise ValueError("Model-validation arrays must have shape [n, 4]")
     out = {"n_transitions": int(len(actual))}
     for j, name in enumerate(CHANNELS):
         y = actual[:, j]
@@ -68,7 +68,7 @@ def _channel_metrics(actual, predicted, total_std=None, quantiles=None):
             out[name]["rmse_to_mean_predictive_sd"] = float(rmse / max(float(np.mean(sd)), 1e-12))
             if quantiles is None: raise ValueError('Empirical intervals required with diagnostic SD')
             q=np.asarray(quantiles)
-            if q.shape!=(4,len(actual),3) or not np.isfinite(q).all(): raise ValueError('Invalid predictive quantiles')
+            if q.shape!=(4,len(actual),len(CHANNELS)) or not np.isfinite(q).all(): raise ValueError('Invalid predictive quantiles')
             out[name]["coverage_90"] = float(np.mean((y>=q[1,:,j])&(y<=q[2,:,j])))
             out[name]["coverage_95"] = float(np.mean((y>=q[0,:,j])&(y<=q[3,:,j])))
     return out
@@ -134,7 +134,7 @@ def _load_training_stats(path: Path) -> dict:
 
 def _run_policy_trajectory(env, agent, scenario_id, realization_id=0):
     obs = env.reset(scenario_id=scenario_id, realization_id=realization_id)
-    states, actions, next_states, rewards = [], [], [], []
+    states, actions, next_states, rewards, interval_power = [], [], [], [], []
     for _ in range(env.horizon):
         action = agent.act(obs, deterministic=True)
         nxt, reward, done, _info = env.step(action)
@@ -142,13 +142,14 @@ def _run_policy_trajectory(env, agent, scenario_id, realization_id=0):
         actions.append(np.asarray(action, dtype=np.float32).copy())
         next_states.append(np.asarray(nxt, dtype=np.float32).copy())
         rewards.append(float(reward))
+        interval_power.append(float(_info["interval_mean_power_w"])/2000.)
         obs = nxt
         if done:
             break
     if len(states) != env.horizon:
         raise RuntimeError(f"Incomplete policy trajectory for {scenario_id}")
     return (np.asarray(states), np.asarray(actions), np.asarray(next_states),
-            np.asarray(rewards, dtype=np.float64))
+            np.asarray(rewards, dtype=np.float64),np.asarray(interval_power,dtype=np.float64))
 
 
 def _counterfactual_actions(policy_action, state):
@@ -163,6 +164,8 @@ def _counterfactual_actions(policy_action, state):
         ("azimuth_negative", np.asarray([hold[0], -0.5], dtype=np.float32)),
         ("diagonal_positive", np.asarray([1.0, 0.5], dtype=np.float32)),
         ("diagonal_negative", np.asarray([-1.0, -0.5], dtype=np.float32)),
+        ("azimuth_halfturn_positive", np.asarray([hold[0], 1.0],dtype=np.float32)),
+        ("azimuth_halfturn_negative", np.asarray([hold[0],-1.0],dtype=np.float32)),
     ]
 
 
@@ -236,7 +239,7 @@ def run_validation(args):
             accounting=_load_training_stats(run_dir / "episodes.csv")
             if accounting.get('synthetic_samples_used')!=0:
                 raise ValueError('Unfitted ensemble has nonzero or missing synthetic exposure')
-            summary=dict(validation_schema=2,model_status='unfitted',states_per_scenario=int(args.states_per_scenario),
+            summary=dict(validation_schema=3,model_status='unfitted',states_per_scenario=int(args.states_per_scenario),
                 checkpoint=str(checkpoint_path),loaded_policies={'mbpo':{'sha256':loaded_sha,'seed':seed,'epoch':int(ckpt['epoch'])}},
                 seed=seed,scenario_protocol_sha256=split['protocol_sha256'],validation_scenario_ids=scenario_ids,
                 validation_realization_id=int(args.realization_id),weather_uncertainty=uncertainty_spec,
@@ -255,9 +258,10 @@ def run_validation(args):
         holdout_actions = real_pool.actions[holdout_idx]
         holdout_actual_delta = (real_pool.next_states[holdout_idx, :3]
                                 - holdout_states[:, :3])
+        holdout_actual_delta=np.column_stack((holdout_actual_delta,real_pool.interval_mean_power_norm[holdout_idx]-holdout_states[:,2]))
         from mbpo.audit_support import hierarchical, diagnostic_seed, conditional_power_rmse, counterfactual_metrics as action_metrics, envelope_counts
         _m, _a, _e, _t, holdout_score = ensemble.predict_distribution(holdout_states, holdout_actions)
-        holdout_mean,holdout_total,holdout_quantiles=hierarchical(ensemble,holdout_states,holdout_actions,seed=diagnostic_seed(seed,'internal'))
+        holdout_mean,holdout_total,holdout_quantiles=hierarchical(ensemble,holdout_states,holdout_actions,seed=diagnostic_seed(seed,'internal'),include_interval=True)
         internal_metrics = _channel_metrics(holdout_actual_delta, holdout_mean, holdout_total, holdout_quantiles)
         internal_meta = [{"scenario_id": real_pool.scenario_names[int(real_pool.scenario_ids[i])],
                           "transition_index": int(i)} for i in holdout_idx]
@@ -268,11 +272,12 @@ def run_validation(args):
         external_states, external_actions, external_next, external_rewards = [], [], [], []
         external_pred_next, external_pred_rewards, external_total_std = [], [], []
         external_meta = []
+        external_interval=[]; external_pred_interval=[]
         counterfactual_rows = []
         external_means=[]; external_quantiles=[]; external_disagreement=[]
         external_sample_envelope={}
         for sid in scenario_ids:
-            states, actions, next_states, rewards = _run_policy_trajectory(
+            states, actions, next_states, rewards, interval_power = _run_policy_trajectory(
                 env, agent, sid, realization_id=args.realization_id)
             pred_next, pred_rewards, _done, disagreement, _mask = fake_env.step(
                 states, actions, max_std=None, stochastic=False, scenario_ids=[sid]*len(states))
@@ -281,10 +286,13 @@ def run_validation(args):
             if not np.array_equal(_done, next_states[:, TAU] <= 1e-7):
                 raise RuntimeError('Synthetic and physical terminal signals differ')
             mean_delta,total_std,quantiles=hierarchical(ensemble,states,actions,seed=diagnostic_seed(seed,sid,'external',args.realization_id),
-                envelope_template=pred_next,env=env.unwrapped,envelope_totals=external_sample_envelope)
+                envelope_template=pred_next,env=env.unwrapped,envelope_totals=external_sample_envelope,include_interval=True)
             # Exact reward is affine in clipped power, with fixed movement cost.
-            mean_next=states[:,:3]+mean_delta
-            pred_rewards=pred_rewards+(mean_next[:,2]-pred_next[:,2])*fake_env.power_norm*fake_env.interval_hours/1000.
+            mean_next=states[:,:3]+mean_delta[:,:3]
+            mean_interval=states[:,2]+mean_delta[:,3]
+            pred_rewards=mean_interval.astype(np.float64)*fake_env.power_norm*fake_env.interval_hours/1000.-fake_env.last_movement_kwh
+            external_interval.append(interval_power)
+            external_pred_interval.append(mean_interval)
             pred_next[:,:3]=mean_next
             external_means.append(mean_delta); external_quantiles.append(quantiles); external_disagreement.append(disagreement)
             actual_delta = next_states[:, :3] - states[:, :3]
@@ -316,9 +324,10 @@ def run_validation(args):
                         raise RuntimeError('Invalid synthetic counterfactual or terminal mismatch')
                     # Same diagnostic seed and identical shape for each action at this state.
                     cf_mean,_,_=hierarchical(ensemble,replay_obs[None,:],candidate[None,:],
-                        seed=diagnostic_seed(seed,sid,int(t),args.realization_id,'counterfactual'))
-                    mean_next=replay_obs[:3]+cf_mean[0]
-                    pred_reward=pred_reward+(mean_next[2]-pred_nxt[0,2])*fake_env.power_norm*fake_env.interval_hours/1000.
+                        seed=diagnostic_seed(seed,sid,int(t),args.realization_id,'counterfactual'),include_interval=True)
+                    mean_next=replay_obs[:3]+cf_mean[0,:3]
+                    cf_interval=float(replay_obs[2]+cf_mean[0,3])
+                    pred_reward=cf_interval*fake_env.power_norm*fake_env.interval_hours/1000.-fake_env.last_movement_kwh
                     pred_nxt[0,:3]=mean_next
                     pnext = pred_nxt[0]
                     # Compute residuals from the exact float64 operands exported to CSV.
@@ -334,6 +343,8 @@ def run_validation(args):
                         "next_tilt_norm":float(actual_nxt[3]),
                         "next_azimuth_sin":float(actual_nxt[4]),
                         "next_azimuth_cos":float(actual_nxt[5]),
+                        "actual_interval_mean_power_norm": float(_info['interval_mean_power_w'])/2000.,
+                        "predicted_interval_mean_power_norm": cf_interval,
                         "actual_next_power_norm": float(actual_nxt[2]),
                         "predicted_next_power_norm": float(pnext[2]),
                         "power_error_norm": float(pnext[2]) - float(actual_nxt[2]),
@@ -353,6 +364,9 @@ def run_validation(args):
         pred_rewards = np.concatenate(external_pred_rewards, axis=0)
         total_std = np.concatenate(external_total_std, axis=0)
         actual_delta = next_states[:, :3] - states[:, :3]
+        interval_power=np.concatenate(external_interval)
+        pred_interval=np.concatenate(external_pred_interval)
+        actual_delta=np.column_stack((actual_delta,interval_power-states[:,2]))
         predicted_delta=np.concatenate(external_means,axis=0)
         quantiles=np.concatenate(external_quantiles,axis=1)
         disagreement=np.concatenate(external_disagreement,axis=0)
@@ -404,10 +418,10 @@ def run_validation(args):
             [{"scenario_id": m["scenario_id"], "step": m["step"]}
              for m in external_meta], quantiles, total_std)
         for i,row in enumerate(external_rows):
-            row.update(actual_next_power_norm=float(next_states[i,2]),actual_reward_kwh=float(rewards[i]),predicted_reward_kwh=float(pred_rewards[i]))
+            row.update(actual_next_power_norm=float(next_states[i,2]),actual_interval_mean_power_norm=float(interval_power[i]),predicted_interval_mean_power_norm=float(pred_interval[i]),actual_reward_kwh=float(rewards[i]),predicted_reward_kwh=float(pred_rewards[i]))
         _csv(outdir / "external_on_policy_predictions.csv", external_rows)
         summary = {
-            "validation_schema": 2,
+            "validation_schema": 3,
             "model_status":"fitted",
             "states_per_scenario":int(args.states_per_scenario),
             "hierarchical_diagnostic_samples":128,
@@ -431,7 +445,7 @@ def run_validation(args):
                 "Internal holdout metrics use whole NSRDB days reserved by ScenarioReplayBuffer and never used for ensemble fitting.",
                 "External on-policy metrics use the separate policy-validation scenario partition.",
                 "Counterfactual tests replay the same policy prefix under an identical fixed weather realization, then execute alternative actions in the real simulator.",
-                "The model predicts normalized DNI, DHI, and PV-power deltas; orientation, solar ephemeris and remaining horizon are reconstructed by the structured fake environment.",
+                "The model predicts normalized DNI, DHI, and boundary PV-power deltas plus interval-average power; orientation, solar ephemeris and remaining horizon are reconstructed by the structured fake environment.",
                 "Predictive coverage uses empirical quantiles of hierarchical clipped weather and power samples; total SD is not epistemic uncertainty. Ensemble disagreement remains the deterministic plug-in diagnostic.",
                 "This validates one-step prediction and action-conditioned reward reconstruction, not long-horizon free-running model accuracy.",
             ],
@@ -451,7 +465,8 @@ def _render_plots(outdir: Path, external_rows: list[dict], counterfactual_rows: 
     for channel, actual_key, predicted_key, label in (
         ("dni", "actual_delta_dni_norm", "predicted_delta_dni_norm", "DNI normalized delta"),
         ("dhi", "actual_delta_dhi_norm", "predicted_delta_dhi_norm", "DHI normalized delta"),
-        ("power", "actual_delta_power_norm", "predicted_delta_power_norm", "Power normalized delta"),
+        ("power", "actual_delta_power_norm", "predicted_delta_power_norm", "Boundary power normalized delta"),
+        ("interval_power", "actual_delta_interval_mean_power_norm", "predicted_delta_interval_mean_power_norm", "Interval mean power minus initial power (normalized)"),
     ):
         actual = np.asarray([float(r[actual_key]) for r in external_rows])
         predicted = np.asarray([float(r[predicted_key]) for r in external_rows])

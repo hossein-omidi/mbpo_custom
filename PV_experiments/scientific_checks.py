@@ -1,4 +1,6 @@
 """Shared numerical release checks. No training or simulator changes."""
+from mbpo.env.simulation_clock import CLOCK
+from mbpo.geometry10 import POWER_NORM
 from pathlib import Path
 import hashlib
 import json
@@ -7,8 +9,8 @@ import pandas as pd
 
 METHODS=('fixed_no_motion','sun_tracking','sac','mbpo')
 FIELDS=('gross_kwh','movement_kwh','net_kwh')
-ACTIONS=('policy','hold','tilt_positive','tilt_negative','azimuth_positive','azimuth_negative','diagonal_positive','diagonal_negative')
-CHANNELS=('dni_norm','dhi_norm','power_norm')
+ACTIONS=('policy','hold','tilt_positive','tilt_negative','azimuth_positive','azimuth_negative','diagonal_positive','diagonal_negative','azimuth_halfturn_positive','azimuth_halfturn_negative')
+CHANNELS=('dni_norm','dhi_norm','power_norm','interval_mean_power_norm')
 
 
 def same(a,b,what,atol=1e-9,rtol=1e-8):
@@ -59,7 +61,7 @@ def validate_mc_tables(directory,days,draws,*,run_dirs=None,epoch=None):
         for j in range(4):
             actual=pd.to_datetime(times[i,j],utc=False)
             if any(t.utcoffset().total_seconds()!=0 for t in actual) or not pd.DatetimeIndex(actual).equals(expected):raise ValueError('Invalid power UTC grid')
-    same(v[...,0].sum(axis=2)/12000,x[...,0].mean(axis=1),'Mean power integral versus gross energy')
+    same(v[...,0].sum(axis=2)*CLOCK.kwh_per_w,x[...,0].mean(axis=1),'Mean power integral versus gross energy')
     expected=pd.DataFrame(aggregate_mc_power_profiles(p.reset_index().to_dict('records'),draws))
     keys=['method','step']; levels=[METHODS,range(1,196)]
     a=grid(expected,keys,levels); b=grid(read_csv(directory/'mc_pooled_power_mean_sd_by_utc_step.csv'),keys,levels)
@@ -195,7 +197,7 @@ def validate_model_tables(directory,summary,days):
     cf=grid(cf,['scenario_id','step','action_type'],[days,steps,ACTIONS]).reset_index()
     r=cf.predicted_reward_kwh-cf.actual_reward_kwh; p=cf.predicted_next_power_norm-cf.actual_next_power_norm
     same(r,cf.reward_error_kwh,'Counterfactual reward residual');same(p,cf.power_error_norm,'Counterfactual power residual')
-    same(r,p/6,'Counterfactual reward/power error identity',atol=2e-8)
+    same(r,(cf.predicted_interval_mean_power_norm-cf.actual_interval_mean_power_norm)*POWER_NORM*CLOCK.kwh_per_w,'Counterfactual reward/interval power error identity',atol=2e-8)
     from mbpo.audit_support import counterfactual_metrics
     from mbpo.audit_release import equivalent_pose_metrics
     c=summary['counterfactual_action_test']; same([np.sqrt(np.mean(r*r)),np.sqrt(np.mean(p*p)),len(cf)],[c['reward_rmse_kwh'],c['power_rmse_norm'],c['n_counterfactual_transitions']],'Counterfactual summary')
@@ -228,7 +230,7 @@ def verify_model_accounting(summary,run_dir):
 
 def verify_model_physical_parity(predictions,run_dir,epoch,realization_id):
     """Model on-policy *physical truth*, not model predictions, must match periodic evaluation at draw zero."""
-    f=predictions.copy(); f['gross_kwh']=f.actual_next_power_norm/6
+    f=predictions.copy(); f['gross_kwh']=f.actual_interval_mean_power_norm*POWER_NORM*CLOCK.kwh_per_w
     if not np.isfinite(f[['gross_kwh','actual_reward_kwh']]).all().all() or (f.gross_kwh<0).any():raise ValueError('Invalid physical model-validation trajectory')
     if int(realization_id)!=0:return # different conditional weather realization; not the periodic target
     totals=f.groupby('scenario_id')[['gross_kwh','actual_reward_kwh']].sum()

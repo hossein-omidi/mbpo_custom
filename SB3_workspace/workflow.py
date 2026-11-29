@@ -14,8 +14,8 @@ from .env import PVEnv, validate_reference_grid
 from .policy import NativePolicy
 from .replay import MixedReplay
 
-DIAGNOSTICS = ('model_fit_attempted','model_fit_completed','model_skill_pass','envelope_checked','envelope_violations','envelope_irradiance_saturated','raw_weather_outside','raw_power_outside','model_support_rejected','model_invalid_prediction_rejected','model_uncertainty_rejected')
-MODEL_METRICS = ('model_val_nll','model_val_dni_rmse_norm','model_val_dhi_rmse_norm','model_val_power_rmse_norm','model_mean_epistemic_std_norm','model_persistence_power_rmse_norm','model_skill_power_vs_persistence','model_skill_all_channels_vs_persistence','model_holdout_scenarios','model_train_scenarios','gjs_threshold','gjs_calibration_days','gjs_calibration_rows','gjs_calibration_acceptance','gjs_calibration_power_rmse','gjs_calibration_accepted_power_rmse','gjs_rejected','model_expired_transitions')
+DIAGNOSTICS = ('model_fit_attempted','model_fit_completed','model_skill_pass','envelope_checked','envelope_violations','envelope_irradiance_saturated','raw_weather_outside','raw_power_outside','raw_interval_power_outside','model_support_rejected','model_invalid_prediction_rejected','model_uncertainty_rejected')
+MODEL_METRICS = ('model_val_nll','model_val_dni_rmse_norm','model_val_dhi_rmse_norm','model_val_power_rmse_norm','model_val_interval_mean_power_rmse_norm','model_persistence_interval_mean_power_rmse_norm','model_skill_interval_mean_power_vs_persistence','model_holdout_stochastic_acceptance','model_holdout_accepted_interval_rmse_norm','model_mean_epistemic_std_norm','model_persistence_power_rmse_norm','model_skill_power_vs_persistence','model_skill_all_channels_vs_persistence','model_holdout_scenarios','model_train_scenarios','gjs_threshold','gjs_calibration_days','gjs_calibration_rows','gjs_calibration_acceptance','gjs_calibration_power_rmse','gjs_calibration_accepted_power_rmse','gjs_calibration_interval_rmse','gjs_calibration_accepted_interval_rmse','gjs_rejected','model_expired_transitions')
 
 
 def config(owner, mbpo):
@@ -25,7 +25,7 @@ def config(owner, mbpo):
 def attach_native(owner, device, mbpo):
     a = config(owner, mbpo)
     validate_reference_grid(owner.env)
-    if a.get('training_backend') != 'geometry10_sb3_native_learn_v4' or a['min_alpha'] is not None:
+    if a.get('training_backend') != 'geometry10_sb3_native_multirate_v1' or a['min_alpha'] is not None:
         raise ValueError('Expected the native SB3 configuration')
     owner.native_env = PVEnv(owner.env, owner.scenario_protocol, owner.scenario_rng)
     kwargs = None

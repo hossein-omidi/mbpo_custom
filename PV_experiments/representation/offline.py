@@ -1,5 +1,6 @@
 """Use verified managed evaluations; never reconstruct missing paired covariance."""
 from __future__ import annotations
+from mbpo.env.simulation_clock import CLOCK
 import numpy as np
 import pandas as pd
 from .statistics import METHODS,PAIRS,LABELS,COLORS,equal_mixture,from_day_moments,clock_grid,check_close,season,finite,daily_spread
@@ -45,7 +46,7 @@ def load_mc(cfg,seeds,stage,split,root):
         if (p[['power_mean_w','power_sd_w']]<0).any().any():raise ValueError('Negative power mean or SD')
         values=p[['power_mean_w','power_sd_w']].to_numpy().reshape(len(days),len(METHODS),195,2)
         dmat=d[['gross_kwh','movement_kwh','net_kwh']].to_numpy().reshape(len(days),M,len(METHODS),3)
-        check_close(values[:,:,:,0].sum(axis=2)/12000,dmat[:,:,:,0].mean(axis=1),'Power integral versus gross energy')
+        check_close(values[:,:,:,0].sum(axis=2)*CLOCK.kwh_per_w,dmat[:,:,:,0].mean(axis=1),'Power integral versus gross energy')
         if daily:
             check_close(dmat[:,:,:2,:],daily[0][:,:,:2,:],'Deterministic baseline daily metrics across seeds')
             check_close(values[:,:2],moments[0][:,:2],'Deterministic baseline power moments across seeds')
@@ -156,7 +157,7 @@ def render_evaluation(data,out,stage):
         rows.extend(dict(method=m,step=i+1,utc_hour_unwrapped=clock[i],**{k:v[i] for k,v in st.items()}) for i in range(195))
         line(axes[0],clock,st['mean'],m,st['sd_total']);line(axes[1],clock,st['mean'],m,st['sd_seed_means'] if S>1 else None)
     for ax,title in zip(axes,('Descriptive spread over seed × day × weather','Between-training-seed SD of mean profiles' if S>1 else 'Single training seed — no seed SD')):
-        ax.set(ylabel='DC power (W)',title=title+' (mean ± 1 SD)' if S>1 or ax is axes[0] else title);style(ax)
+        ax.set(ylabel='Interval-mean DC power (W)',title=title+' (mean ± 1 SD)' if S>1 or ax is axes[0] else title);style(ax)
     axes[0].legend(ncol=2,fontsize=8);axes[1].set_xlabel('UTC hour (unwrapped; 25 = 01:00 next day)');save_csv(out,'power_moments.csv',rows)
     figset.save(fig,'E04_intraday_power','How do generation and its variability change within the day?','Two distinct bands: empirical mixture SD and sample SD of seed-level mean profiles; neither is a CI.','daily_power_mean_std_by_utc_step.csv')
     from .trajectories import representative_days
@@ -164,6 +165,6 @@ def render_evaluation(data,out,stage):
     for ax,sid in zip(axes[:,0],chosen):
         di=data['days'].index(sid)
         for mi,method in enumerate(METHODS):line(ax,clock,z[0,di,mi,:,0],method,z[0,di,mi,:,1])
-        ax.set(title=f'{sid} — seed {data["seeds"][0]}, mean ± weather-draw SD',ylabel='DC power (W)');style(ax)
+        ax.set(title=f'{sid} — seed {data["seeds"][0]}, mean ± weather-draw SD',ylabel='Interval-mean DC power (W)');style(ax)
     axes[0,0].legend(ncol=2,fontsize=7);axes[-1,0].set_xlabel('UTC hour (unwrapped)');figset.save(fig,'E05_seasonal_example_power','How variable is the response to uncertain weather on individual seasonal days?','First selected training seed; mean ± sample SD across the matched weather draws on each outcome-blind representative day.','daily_power_mean_std_by_utc_step.csv')
     figset.finish();write_json(out/'evaluation_scope.json',dict(stage=stage,days=data['days'],draws=M,seeds=data['seeds'],note='Equal-weight frozen held-out days. No annual yield extrapolation. Seed/day/draw spread is descriptive, not inferential.'))

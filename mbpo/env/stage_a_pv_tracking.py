@@ -40,6 +40,10 @@ class StageAPVTrackingEnv(PVTrackingEnv):
                     raise ValueError(f'Stage A requires zero synthetic NSRDB augmentation: {key}')
         super().__init__(*args,**kwargs)
 
+    @property
+    def multirate_enabled(self):
+        return self.observation_mode == 'geometry10' and self.weather_source == 'nsrdb_multiyear'
+
     def set_weather_realization(self, realization_id=None):
         # Explicit identity for common-random-numbers evaluation. Training
         # passes None, drawing a new episode seed from the checkpointed RNG.

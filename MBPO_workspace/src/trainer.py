@@ -174,6 +174,8 @@ class MBPOTrainer:
                                      'model_train_scenarios': train_scenarios}
         if m.require_model_skill and (
                 stats['model_skill_power_vs_persistence'] <= 0
+                or stats['model_skill_interval_mean_power_vs_persistence'] <= 0
+                or stats['model_holdout_stochastic_acceptance'] <= 0
                 or stats['model_skill_all_channels_vs_persistence'] <= 0):
             self.model_pool = ReplayBuffer(capacity=self.model_pool.capacity,
                                            seed=self.seed + 2 + self.dynamics.fit_count)
@@ -268,6 +270,8 @@ class MBPOTrainer:
         self.agent.load_state_dict(ck['agent'])
         self.dynamics.load_state_dict(ck['dynamics'])
         restore_replay(self, ck['sb3_replay'], True)
+        if not np.array_equal(self.real_pool.interval_mean_power_norm[:len(self.real_pool)],ck['real_pool']['interval_mean_power_norm']):
+            raise ValueError('Native and exported interval energy labels differ')
         if len(self.real_pool) != ck['real_pool']['count'] or len(self.model_pool) != ck['model_pool']['count']:
             raise ValueError('Native replay and scientific exports disagree')
         self.epoch = int(ck['epoch'])

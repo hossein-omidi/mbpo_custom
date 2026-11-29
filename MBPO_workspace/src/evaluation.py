@@ -29,7 +29,7 @@ PHYSICS_KEYS=('pvlib_version','gym_version','site_latitude','site_longitude','si
     'tz','start_time','periods','freq','weather_source','area','efficiency',
     'max_delta_tilt','max_delta_azimuth','movement_penalty','movement_cost_mode',
     'actuator_power_w','slew_rate_tilt_deg_s','slew_rate_azimuth_deg_s',
-    'observation_mode','horizon','albedo_model','nsrdb_albedo_contract')
+    'observation_mode','horizon','albedo_model','nsrdb_albedo_contract','interval_physics')
 PVWATTS_PHYSICS_KEYS=('power_model','wind_reference_height_m','gamma_pdc',
     'sapm_mount','wind_powerlaw_exponent','power_source_sha256',
     'pv_power_backend_sha256','pvlib_physics_sha256')

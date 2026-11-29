@@ -37,7 +37,7 @@ class Physical:
         sn=self.state.copy();sn[3]=tilt[0];sn[4:6]=az[0];sn[TAU]=tau[0]
         self.state=sn;self.i+=1
         gross=.01;cost=actuator_movement_cost_kwh(float(dt[0]), float(da[0]))
-        return sn.copy(),gross-cost,bool(done[0]),{'scenario_id':self.sid,'energy_kwh':gross,'movement_cost':cost,'dni_wm2':100.,'dhi_wm2':40.}
+        return sn.copy(),gross-cost,bool(done[0]),{'scenario_id':self.sid,'energy_kwh':gross,'interval_mean_power_w':gross*12000.,'movement_cost':cost,'dni_wm2':100.,'dhi_wm2':40.}
 
 
 def make(seed=7, start=0, batch=2, mbpo=False):
@@ -223,8 +223,11 @@ def test_ensemble_fits_only_native_real_rows_and_supplies_mixed_updates():
             tilt,az,dt,da=target_orientation_from_action(tilt,az,a)
             w+=1.5+.2*np.sin(t/20)
             sn=build(w,40+w*.1,20+w*.15,tilt,az,z-.25,sun+1,(194-t)/195)
-            r=float(sn[2])*2000./12000.-30*(abs(dt)/1.5+abs(da)/2)/3.6e6
-            rb.add(s[None],sn[None],a[None],np.array([100*r],np.float32),np.array([t==194]),[{'scenario_id':f'day{day}','physical_reward_kwh':r,'TimeLimit.truncated':False}])
+            mean=(float(s[2])+float(sn[2]))*.5
+            gross=mean*2000./12000.
+            cost=30*(abs(dt)/1.5+abs(da)/2)/3.6e6
+            r=gross-cost
+            rb.add(s[None],sn[None],a[None],np.array([100*r],np.float32),np.array([t==194]),[{'scenario_id':f'day{day}','physical_reward_kwh':r,'energy_kwh':gross,'movement_cost':cost,'interval_mean_power_w':mean*2000.,'TimeLimit.truncated':False}])
     assert rb.size()==4096 and rb.pos==5850%4096
     view=rb.real_view();tr,ho=view.scenario_split(.2,0)
     assert not set(view.scenario_ids[tr]) & set(view.scenario_ids[ho])

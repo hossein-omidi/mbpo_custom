@@ -76,7 +76,11 @@ class SACEnvironment:
                 return metadata.version(name)
             except metadata.PackageNotFoundError:
                 return None
+        from mbpo.env.simulation_clock import CLOCK
+        if self.env.multirate_enabled and (self.horizon != CLOCK.horizon or not np.isclose(self.env.interval_hours, CLOCK.control_dt_h)):
+            raise ValueError('Canonical clock mismatch')
         self.resolved_mdp = {
+            'interval_physics': CLOCK.contract() if self.env.multirate_enabled else 'legacy_endpoint_non_nsrdb', 
             'pvlib_version': library_version('pvlib'),
             'gym_version': library_version('gym'),
             'site_latitude': getattr(location, 'latitude', None),
@@ -116,9 +120,9 @@ class SACEnvironment:
         if source.power_model == 'pvwatts_sapm':
             import hashlib
             from pathlib import Path
-            from mbpo.env import pv_power_backend, pvlib_physics, pv_tracking, stage_a_pv_tracking, stage_a_data_contract, trajectory_uncertainty
+            from mbpo.env import pv_power_backend, pvlib_physics, pv_tracking, stage_a_pv_tracking, stage_a_data_contract, trajectory_uncertainty, simulation_clock, interval_physics, pv_power_batch
             digest = hashlib.sha256()
-            for module in (pv_power_backend, pvlib_physics, pv_tracking, stage_a_pv_tracking, stage_a_data_contract, trajectory_uncertainty):
+            for module in (pv_power_backend, pvlib_physics, pv_tracking, stage_a_pv_tracking, stage_a_data_contract, trajectory_uncertainty, simulation_clock, interval_physics, pv_power_batch):
                 digest.update(Path(module.__file__).read_bytes())
             self.resolved_mdp.update(
                 power_model=source.power_model,
@@ -171,7 +175,7 @@ class SACEnvironment:
         if getattr(self.env, 'power_model', 'legacy') == 'pvwatts_sapm':
             if info.get('power_model') != 'pvwatts_sapm':
                 raise RuntimeError('PVWatts transition reported wrong backend')
-            expected_energy = float(info['power_dc_w']) * float(self.env.interval_hours) / 1000.0
+            expected_energy = float(info['interval_mean_power_w']) * float(self.env.interval_hours) / 1000.0
             if not np.isclose(expected_energy, float(info['energy_kwh']), rtol=0, atol=1e-10):
                 raise RuntimeError('Power/energy identity failed for PVWatts')
             if not np.isclose(float(info['power']), float(info['power_dc_w']), rtol=0, atol=1e-10):

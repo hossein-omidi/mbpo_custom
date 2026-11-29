@@ -15,7 +15,7 @@ from torch import nn
 from MBPO_workspace.src.ensemble_tools import mlp, gaussian_nll as standard_gaussian_nll, fit_group, fit_with_calibration, apply_gjs_gate
 from functools import wraps
 
-DYNAMICS_SCHEMA = 6
+DYNAMICS_SCHEMA = 7
 
 
 class GaussianDeltaNet(nn.Module):
@@ -55,7 +55,7 @@ class DynamicsEnsemble:
             torch.random.default_generator.manual_seed(int(seed))
             self.weather_nets = [GaussianDeltaNet(hidden_dim, WEATHER_DIM, 2).to(self.device)
                                  for _ in range(self.num_models)]
-            self.power_nets = [GaussianDeltaNet(hidden_dim, POWER_DIM, 1).to(self.device)
+            self.power_nets = [GaussianDeltaNet(hidden_dim, POWER_DIM, 2).to(self.device)
                                for _ in range(self.num_models)]
         self.weather_optimizers = [torch.optim.Adam(m.parameters(), lr=lr)
                                    for m in self.weather_nets]
@@ -67,8 +67,8 @@ class DynamicsEnsemble:
         self.weather_ystd = np.ones(2, np.float32)
         self.power_xmean = np.zeros(POWER_DIM, np.float32)
         self.power_xstd = np.ones(POWER_DIM, np.float32)
-        self.power_ymean = np.zeros(1, np.float32)
-        self.power_ystd = np.ones(1, np.float32)
+        self.power_ymean = np.zeros(2, np.float32)
+        self.power_ystd = np.ones(2, np.float32)
         self.weather_elites = list(range(self.num_elites))
         self.power_elites = list(range(self.num_elites))
         self.elites = list(self.weather_elites)  # diagnostic compatibility
@@ -95,7 +95,10 @@ class DynamicsEnsemble:
         yw = (nxt[:, :2] - states[:, :2]).astype(np.float32)
         # Teacher-forced next weather is used only to fit the conditional power model.
         xp = np.concatenate((states, actions, nxt[:, :2]), axis=1).astype(np.float32)
-        yp = (nxt[:, 2:3] - states[:, 2:3]).astype(np.float32)
+        mean = np.asarray(replay.interval_mean_power_norm[indices],np.float32)
+        if mean.shape!=(len(states),) or not np.isfinite(mean).all() or ((mean<0)|(mean>1)).any():
+            raise ValueError('Missing or invalid real interval-average power labels')
+        yp = np.column_stack((nxt[:,2]-states[:,2],mean)).astype(np.float32)
         return xw, yw, xp, yp
 
     @staticmethod
@@ -178,9 +181,10 @@ class DynamicsEnsemble:
                                 self._power_features(states, actions, weather),
                                 self.power_xmean, self.power_xstd,
                                 self.power_ymean, self.power_ystd)
-        predicted = np.column_stack((weather, np.clip(states[:, 2] + mp.mean(0)[:, 0], 0., 1.)))
-        truth = next_states[:, :3]
-        persist = states[:, :3]
+        # Score raw conditional means, not clipped predictions, for the skill gate.
+        predicted = np.column_stack((states[:,:2]+mw.mean(0),states[:,2]+mp.mean(0)[:,0],mp.mean(0)[:,1]))
+        truth = np.column_stack((next_states[:,:3],ypv[:,1]))
+        persist = np.column_stack((states[:,:3],states[:,2]))
         rmse = np.sqrt(np.mean(np.square(predicted-truth), axis=0))
         persist_rmse = np.sqrt(np.mean(np.square(persist-truth), axis=0))
         # Floor only the denominator, not the persistence error in the
@@ -189,15 +193,20 @@ class DynamicsEnsemble:
         p_all, e_all = float(np.linalg.norm(persist_rmse)), float(np.linalg.norm(rmse))
         skill_power = (p_power-e_power)/max(p_power,1e-8)
         skill_all = (p_all-e_all)/max(p_all,1e-8)
+        p_interval,e_interval=float(persist_rmse[3]),float(rmse[3])
+        skill_interval=(p_interval-e_interval)/max(p_interval,1e-8)
         self.last_metrics = {
             'model_val_nll': float((np.mean([ws[i] for i in we]) / 2.0
-                                    + np.mean([ps[i] for i in pe])) / 2.0),
+                                    + np.mean([ps[i] for i in pe]) / 2.0) / 2.0),
             'model_val_dni_rmse_norm': float(rmse[0]),
             'model_val_dhi_rmse_norm': float(rmse[1]),
             'model_val_power_rmse_norm': float(rmse[2]),
             'model_persistence_power_rmse_norm': float(persist_rmse[2]),
             'model_skill_power_vs_persistence': float(skill_power),
             'model_skill_all_channels_vs_persistence': float(skill_all),
+            'model_val_interval_mean_power_rmse_norm': e_interval,
+            'model_persistence_interval_mean_power_rmse_norm': p_interval,
+            'model_skill_interval_mean_power_vs_persistence': skill_interval,
             'model_train_rows': int(len(train)), 'model_holdout_rows': int(len(holdout)),
             'model_train_scenarios': int(len(np.unique(replay.scenario_ids[train]))),
             'model_holdout_scenarios': int(len(np.unique(replay.scenario_ids[holdout]))),
@@ -209,6 +218,15 @@ class DynamicsEnsemble:
         }
         self.fit_count += 1  # Do not advance on unsuccessful split or model fitting.
         self.fitted = True
+        # Assess the raw stochastic distribution on reserved selection days.
+        # Independent diagnostic RNG: fitting/rollout stream is unaffected.
+        draws,_=self.predict_outcome(states,actions,stochastic=True,
+            rng=np.random.default_rng(12801+self.fit_count),record=False,clip_to_bounds=False)
+        samples=np.column_stack((states[:,:3]+draws[:,:3],draws[:,3]))
+        accepted=np.isfinite(samples).all(1)&((samples>=0)&(samples<=1)).all(1)
+        self.last_metrics['model_holdout_stochastic_acceptance']=float(accepted.mean())
+        if accepted.any():
+            self.last_metrics['model_holdout_accepted_interval_rmse_norm']=float(np.sqrt(np.mean((samples[accepted,3]-truth[accepted,3])**2)))
         return dict(self.last_metrics)
 
     @wraps(_fit_base)
@@ -216,7 +234,7 @@ class DynamicsEnsemble:
         return fit_with_calibration(self, replay, **kwargs)
 
     @torch.no_grad()
-    def predict_distribution(self, states, actions):
+    def predict_outcome_distribution(self, states, actions):
         """Deterministic ensemble-mixture moments (delta channels).\n
         Power variance approximates aleatoric uncertainty conditional on mean
         next weather; external coverage tests must assess its calibration.
@@ -235,8 +253,8 @@ class DynamicsEnsemble:
                                  self.power_ymean, self.power_ystd)
         # The deterministic predictive mean is clipped by the same physical
         # observation bounds as a model-generated transition.
-        mean = np.concatenate((weather-states[:, :2],
-             np.clip(states[:, 2:3]+pmu.mean(0), 0., 1.)-states[:, 2:3]), axis=1)
+        mean = np.column_stack((weather-states[:,:2],
+             np.clip(states[:,2]+pmu.mean(0)[:,0],0.,1.)-states[:,2],np.clip(pmu.mean(0)[:,1],0.,1.)))
         ale = np.concatenate((np.sqrt(np.mean(wsd**2, axis=0)),
                               np.sqrt(np.mean(psd**2, axis=0))), axis=1)
         epi = np.concatenate((wmu.std(0), pmu.std(0)), axis=1)
@@ -249,7 +267,7 @@ class DynamicsEnsemble:
                 total.astype(np.float32), score.astype(np.float32))
 
     @torch.no_grad()
-    def predict_delta(self, states, actions, stochastic=True, *, rng=None, record=True,
+    def predict_outcome(self, states, actions, stochastic=True, *, rng=None, record=True,
                       clip_to_bounds=True):
         """One-step weather first, then response; action never controls weather."""
         if not self.fitted:
@@ -281,19 +299,30 @@ class DynamicsEnsemble:
                                  self.power_ymean, self.power_ystd)
         if stochastic:
             ix = rng.integers(len(self.power_elites), size=len(states))
-            dp = pmu[ix, np.arange(len(states))] + psd[ix, np.arange(len(states))]*rng.normal(size=(len(states), 1))
+            dp = pmu[ix, np.arange(len(states))] + psd[ix, np.arange(len(states))]*rng.normal(size=(len(states), 2))
         else:
             dp = pmu.mean(0)
-        raw_power = states[:, 2:3]+dp
-        if not np.isfinite(raw_power).all(): raise FloatingPointError('Nonfinite raw power sample')
+        raw_power = states[:, 2:3]+dp[:,:1]
+        raw_mean = dp[:,1:2]
+        if not np.isfinite(raw_power).all() or not np.isfinite(raw_mean).all(): raise FloatingPointError('Nonfinite raw power sample')
         dp = (np.clip(raw_power, 0., 1.) if clip_to_bounds else raw_power) - states[:, 2:3]
         if record:
             self.last_sample_diagnostics = {
                 'raw_weather_outside':int(((raw_weather<0)|(raw_weather>1)).any(axis=1).sum()),
-                'raw_power_outside':int(((raw_power<0)|(raw_power>1)).any(axis=1).sum())}
-        score = np.sqrt((2.0*np.mean((wmu.std(0)/self.weather_ystd[None, :])**2,axis=1)
-                          + (pmu.std(0)[:,0]/self.power_ystd[0])**2)/3.0)
-        return np.concatenate((dw, dp), axis=1).astype(np.float32), score.astype(np.float32)
+                'raw_power_outside':int(((raw_power<0)|(raw_power>1)).any(axis=1).sum()),
+                'raw_interval_power_outside':int(((raw_mean<0)|(raw_mean>1)).any(axis=1).sum())}
+        score = np.sqrt(np.mean(np.column_stack((wmu.std(0)/self.weather_ystd,pmu.std(0)/self.power_ystd))**2,axis=1))
+        mean = np.clip(raw_mean,0.,1.) if clip_to_bounds else raw_mean
+        return np.concatenate((dw,dp,mean),axis=1).astype(np.float32),score.astype(np.float32)
+
+    def predict_delta(self,states,actions,stochastic=True,**kwargs):
+        # Compatibility: state delta remains strictly three-dimensional.
+        outcome,score=self.predict_outcome(states,actions,stochastic=stochastic,**kwargs)
+        return outcome[:,:3],score
+
+    def predict_distribution(self,states,actions):
+        mean,ale,epi,total,score=self.predict_outcome_distribution(states,actions)
+        return mean[:,:3],ale[:,:3],epi[:,:3],total[:,:3],score
 
     def _state_dict_base(self):
         return {
@@ -315,7 +344,7 @@ class DynamicsEnsemble:
 
     def state_dict(self):
         data = self._state_dict_base()
-        data['model_backend'] = 'torch_gaussian_ensemble_v1'
+        data['model_backend'] = 'torch_gaussian_interval_ensemble_v2'
         data['gjs_quantile'] = getattr(self, 'gjs_quantile', None)
         data['gjs_threshold'] = getattr(self, 'gjs_threshold', None)
         return data
@@ -355,7 +384,7 @@ class DynamicsEnsemble:
         self.last_metrics = dict(data['last_metrics'])
 
     def load_state_dict(self, data):
-        if data.get('model_backend') != 'torch_gaussian_ensemble_v1':
+        if data.get('model_backend') != 'torch_gaussian_interval_ensemble_v2':
             raise ValueError('Incompatible dynamics backend; start a fresh run')
         if hasattr(self, 'gjs_quantile') and self.gjs_quantile != data.get('gjs_quantile'):
             raise ValueError('GJS calibration configuration changed')
@@ -414,18 +443,20 @@ class StructuredFakeEnv:
         next_solar = self.solar_context.next(states, scenario_ids)
         new_tilt, new_az, tau, executed_tilt, executed_az, done = pose_transition(
             states, actions, self.horizon)
-        delta, uncertainty = self.ensemble.predict_delta(
+        delta, uncertainty = self.ensemble.predict_outcome(
             states, actions, stochastic=stochastic, clip_to_bounds=bool(project_to_bounds))
         delta = np.asarray(delta, dtype=np.float32)
         uncertainty = np.asarray(uncertainty, dtype=np.float32)
-        if delta.shape != (len(states), 3) or uncertainty.shape != (len(states),):
+        if delta.shape != (len(states), 4) or uncertainty.shape != (len(states),):
             raise ValueError('Invalid ensemble prediction dimensions')
 
         finite_prediction = (np.isfinite(delta).all(axis=1)
                              & np.isfinite(uncertainty) & (uncertainty >= 0))
-        raw_next = states[:, :3] + delta
+        raw_next = states[:, :3] + delta[:,:3]
+        interval_mean = delta[:,3]
         support_valid = (np.isfinite(raw_next).all(axis=1)
-                         & ((raw_next >= 0.0) & (raw_next <= 1.0)).all(axis=1))
+                         & ((raw_next >= 0.0) & (raw_next <= 1.0)).all(axis=1)
+                         & (interval_mean>=0.) & (interval_mean<=1.))
 
         nxt = np.empty_like(states)
         nxt[:, :3] = raw_next
@@ -433,10 +464,11 @@ class StructuredFakeEnv:
         nxt[:, PANEL_AZ] = new_az
         nxt[:, SOLAR] = next_solar
         nxt[:, TAU] = tau
-        gross = nxt[:, 2] * self.power_norm * self.interval_hours / 1000.0
+        self.last_interval_mean_power_norm = interval_mean.copy()
+        gross = interval_mean * self.power_norm * self.interval_hours / 1000.0
 
         if self.movement_penalty <= 0:
-            movement = np.zeros(len(states), dtype=np.float32)
+            movement = np.zeros(len(states), dtype=np.float64)
         else:
             movement = np.asarray([
                 actuator_movement_cost_kwh(
@@ -445,7 +477,8 @@ class StructuredFakeEnv:
                     slew_rate_azimuth_deg_s=self.slew_rate_azimuth_deg_s,
                     scale=self.movement_penalty)
                 for dt, da in zip(executed_tilt, executed_az)
-            ], dtype=np.float32)
+            ], dtype=np.float64)
+        self.last_movement_kwh = movement.copy()
         reward = (gross - movement).astype(np.float32)
 
         mask = (finite_prediction & support_valid
@@ -480,4 +513,7 @@ class StructuredFakeEnv:
 
     @wraps(_step_base)
     def step(self, states, actions, *args, **kwargs):
-        return apply_gjs_gate(self, states, actions, self._step_base(states, actions, *args, **kwargs))
+        result=self._step_base(states, actions, *args, **kwargs)
+        # Bounded predictions are diagnostics, not training data. The training
+        # call explicitly passes project_to_bounds=False and retains every gate.
+        return result if kwargs.get('project_to_bounds',True) else apply_gjs_gate(self,states,actions,result)

@@ -1,5 +1,6 @@
 """Replay verified physical evaluations through an observer, without changing core code."""
 from __future__ import annotations
+from mbpo.env.simulation_clock import CLOCK
 import importlib,os,tempfile
 from pathlib import Path
 import numpy as np
@@ -9,9 +10,9 @@ from .common import Figures,save_csv,write_json,atomic_json,read_json,sha,style,
 from mbpo.geometry10 import (ACTION_SEMANTICS, hold_action,
     action_for_target_orientation, target_orientation_from_action)
 
-FIELDS=('power_w','gross_kwh','movement_kwh','net_kwh','tilt_deg','azimuth_deg','action_tilt','action_azimuth','delta_tilt_deg','delta_azimuth_deg','poa_wm2','cell_temp_c')
+FIELDS=('power_w','gross_kwh','movement_kwh','net_kwh','tilt_deg','azimuth_deg','action_tilt','action_azimuth','delta_tilt_deg','delta_azimuth_deg','poa_wm2','cell_temp_c','boundary_power_w','movement_seconds')
 WEATHER=('dni_wm2','ghi_wm2','dhi_wm2','ambient_temperature_c','wind_speed_m_s','surface_albedo','solar_zenith_deg','solar_azimuth_deg')
-ORACLE_FIELDS=('power_w','gross_kwh','tilt_deg','azimuth_deg','poa_wm2')
+ORACLE_FIELDS=('power_w','gross_kwh','tilt_deg','azimuth_deg','poa_wm2','boundary_power_w')
 
 
 def shortest(a,b):return (a-b+180)%360-180
@@ -80,14 +81,14 @@ class Recorder:
         if u.movement_cost_mode!='geometry':
             raise ValueError('Nonphysical movement cost mode')
         check_close(info['movement_cost'],cost,'Actuator energy',atol=1e-10)
-        check_close(info['energy_kwh'],info['power_dc_w']*u.interval_hours/1000,
+        check_close(info['energy_kwh'],info['interval_mean_power_w']*u.interval_hours/1000,
                     'Physical power integration',atol=1e-10)
         check_close(reward,info['energy_kwh']-cost,'Net reward',atol=1e-10)
         if self.method=='fixed_no_motion':
             check_close([tilt,az,dt,da,cost],[*self.pose,0,0,0],
                         'Fixed pose and cost', atol=3e-6)
-        self.records.append([info['power_dc_w'],info['energy_kwh'],cost,reward,
-            tilt,az,a[0],a[1],dt,da,info['poa_global'],info['cell_temperature_c']])
+        self.records.append([info['interval_mean_power_w'],info['energy_kwh'],cost,reward,
+            tilt,az,a[0],a[1],dt,da,info['poa_global'],info['cell_temperature_c'],info['power_dc_w'],seconds])
         self.info.append(dict(info))
         return obs,reward,done,info
 
@@ -109,7 +110,9 @@ def oracle_from_weather(u,infos):
         res=compute_pv_power(tilt,az,z,az,dn,gh,dh,area=u.area,efficiency=u.efficiency,power_model=u.power_model,temp_air_c=info['ambient_temperature_c'],wind_speed_ms=info['wind_speed_m_s'],wind_reference_height_m=u.wind_reference_height_m,gamma_pdc=u.gamma_pdc,sapm_mount=u.sapm_mount,wind_powerlaw_exponent=u.wind_powerlaw_exponent,surface_albedo=rho)
         if u.power_model!='pvwatts_sapm':raise ValueError('Expected PVWatts/SAPM model')
         certify_pvwatts_monotonicity(res,info['ambient_temperature_c'],u.gamma_pdc)
-        rows.append([res.power_w,res.power_w*u.interval_hours/1000,tilt,az,res.poa_global_wm2])
+        from mbpo.env.interval_physics import reference_interval
+        mean=reference_interval(u,info)
+        rows.append([mean,mean*u.interval_hours/1000,tilt,az,res.poa_global_wm2,res.power_w])
     return finite(rows)
 
 
@@ -126,7 +129,7 @@ def collect(cfg,split,data,stage,scope,root,out):
     mc=importlib.import_module('MBPO_workspace.workflows.09_monte_carlo_evaluate')
     if tuple(mc.METHODS)!=METHODS:raise ValueError('Current evaluation registry differs from audited representation contract')
     phys=load_physics_config(cfg,root); days=data['days'] if scope=='full' else representative_days(data['days']);M=data['draws'];
-    plan=dict(schema=1,stage=stage,scope=scope,days=days,draws=M,seeds=data['seeds'],fields=list(FIELDS),weather_fields=list(WEATHER),oracle_fields=list(ORACLE_FIELDS),methods=list(METHODS),action_semantics=ACTION_SEMANTICS,sources=data['sources'],collector_sha256=sha(Path(__file__)))
+    plan=dict(schema=2,stage=stage,scope=scope,days=days,draws=M,seeds=data['seeds'],fields=list(FIELDS),weather_fields=list(WEATHER),oracle_fields=list(ORACLE_FIELDS),methods=list(METHODS),action_semantics=ACTION_SEMANTICS,sources=data['sources'],collector_sha256=sha(Path(__file__)))
     planfile=out/'collection_plan.json';progress=out/'collection_progress.json'
     if planfile.exists():
         if read_json(planfile)!=plan:raise ValueError('Existing collection inputs or code changed; select a new trajectory tag')
@@ -186,7 +189,7 @@ def collect(cfg,split,data,stage,scope,root,out):
     if set(files)!=expected:raise ValueError('Incomplete rich trajectory collection')
     audits=[v['audit'] for v in files.values()]
     if any(a['actuator_parameters']!=audits[0]['actuator_parameters'] for a in audits):raise ValueError('Actuator parameters changed across collection')
-    atomic_json(out/'baseline_audit.json',dict(scope=scope,stage=stage,days=days,seeds=data['seeds'],draws=M,checked_feasible_steps=sum(a['checked_feasible_steps'] for a in audits),min_oracle_margin_w=min(a['min_oracle_margin_w'] for a in audits),max_actuator_seconds=max(a['max_actuator_seconds'] for a in audits),max_fixed_movement_kwh=max(a['max_fixed_movement_kwh'] for a in audits),fixed_pose_deg=[30,180],action_semantics=ACTION_SEMANTICS,actuator_parameters=audits[0]['actuator_parameters'],oracle='isotropic POA maximizer, DC monotonicity certified for each exact perturbed weather row; no movement or net energy',astronomical='current decision-time sun position, instantaneous dual-axis target, darkness holds; no future-weather access',cost='executed angular movement, sequential motors; excludes overnight reset, holding/idle and other losses'))
+    atomic_json(out/'baseline_audit.json',dict(scope=scope,stage=stage,days=days,seeds=data['seeds'],draws=M,checked_feasible_steps=sum(a['checked_feasible_steps'] for a in audits),min_oracle_margin_w=min(a['min_oracle_margin_w'] for a in audits),max_actuator_seconds=max(a['max_actuator_seconds'] for a in audits),max_fixed_movement_kwh=max(a['max_fixed_movement_kwh'] for a in audits),fixed_pose_deg=[30,180],action_semantics=ACTION_SEMANTICS,actuator_parameters=audits[0]['actuator_parameters'],oracle='isotropic POA maximizer, DC monotonicity certified for each exact perturbed weather row; no movement or net energy',astronomical='current decision-time sun position, finite-rate tilt-first target execution, darkness holds; no future-weather access',cost='executed angular movement, sequential motors; excludes overnight reset, holding/idle and other losses'))
     atomic_json(out/'trajectory_manifest.json',dict(**plan,files={k:v['sha256'] for k,v in files.items()},note='Full paired physical replay on selected days; oracle is gross only and unconstrained. No simulated net oracle.'))
 
 
@@ -203,8 +206,8 @@ def load_rich_day(directory,manifest,data,sid):
         check_close(raw[:,:,:,1:4].sum(axis=2),data['daily'][si,di],'Stored rich replay energy totals');check_close(raw[:,:,:,1]-raw[:,:,:,2],raw[:,:,:,3],'Rich net accounting')
         check_close(raw[:,:,:,0].mean(axis=0),data['moments'][si,di,:,:,0],'Stored rich power mean',atol=1e-5)
         check_close(raw[:,:,:,0].std(axis=0,ddof=1),data['moments'][si,di,:,:,1],'Stored rich power SD',atol=1e-5)
-        check_close(raw[:,:,:,0]/12000,raw[:,:,:,1],'Rich per-step power to gross energy')
-        check_close(o[:,:,0]/12000,o[:,:,1],'Oracle per-step power to gross energy')
+        check_close(raw[:,:,:,0]*CLOCK.kwh_per_w,raw[:,:,:,1],'Rich per-step power to gross energy')
+        check_close(o[:,:,0]*CLOCK.kwh_per_w,o[:,:,1],'Oracle per-step power to gross energy')
         if (o[:,None,:,0]+np.maximum(1e-5,1e-7*np.abs(raw[:,:,:,0]))<raw[:,:,:,0]).any():raise ValueError('Oracle below feasible generation')
         if weather is None:weather=w;oracle=o
         else:
@@ -215,7 +218,7 @@ def load_rich_day(directory,manifest,data,sid):
 
 def render_rich(directory,data,stage,scope,out):
     directory=Path(directory);m=read_json(directory/'trajectory_manifest.json');days=data['days'] if scope=='full' else representative_days(data['days']);M=data['draws'];S=len(data['seeds']);
-    required={'schema':1,'stage':stage,'scope':scope,'days':days,'draws':M,'seeds':data['seeds'],'fields':list(FIELDS),'weather_fields':list(WEATHER),'oracle_fields':list(ORACLE_FIELDS),'methods':list(METHODS),'action_semantics':ACTION_SEMANTICS,'sources':data['sources']}
+    required={'schema':2,'stage':stage,'scope':scope,'days':days,'draws':M,'seeds':data['seeds'],'fields':list(FIELDS),'weather_fields':list(WEATHER),'oracle_fields':list(ORACLE_FIELDS),'methods':list(METHODS),'action_semantics':ACTION_SEMANTICS,'sources':data['sources']}
     if any(m.get(k)!=v for k,v in required.items()):raise ValueError('Rich collection is stale or not the requested scope')
     if set(m['files'])!={f'seed{s}/{d}.npz' for s in data['seeds'] for d in days}:raise ValueError('Rich collection coverage mismatch')
     figs=Figures(out); moments={}; effort=[]; occupancy={method:np.zeros((18,36),dtype=float) for method in METHODS}; circ=[]; gap_heat=[]; selected=set(representative_days(days)); clock=8.75+np.arange(1,196)/12
@@ -227,7 +230,10 @@ def render_rich(directory,data,stage,scope,out):
             p=raw[:,:,mi];vals={'power_w':p[:,:, :,0],'cumulative_gross_kwh':np.cumsum(p[:,:,:,1],axis=-1),'cumulative_net_kwh':np.cumsum(p[:,:,:,3],axis=-1),'cumulative_actuator_kwh':np.cumsum(p[:,:,:,2],axis=-1),'tilt_deg':p[:,:,:,4],'action_tilt':p[:,:,:,6],'action_azimuth':p[:,:,:,7],'abs_action_tilt':np.abs(p[:,:,:,6]),'abs_action_azimuth':np.abs(p[:,:,:,7]),'abs_delta_tilt_deg':np.abs(p[:,:,:,8]),'abs_delta_azimuth_deg':np.abs(p[:,:,:,9])}
             for key,a in vals.items():moments.setdefault((method,key),[]).append((a.mean(axis=1),a.std(axis=1,ddof=1)))
             az,r=circular_stats(p[:,:,:,5],axis=(0,1));circ.extend(dict(scenario_id=sid,method=method,step=i+1,circular_mean_azimuth_deg=v,resultant_length=r[i]) for i,v in enumerate(az))
-            hist,_,_=np.histogram2d(p[:,:,:,4].ravel(),p[:,:,:,5].ravel(),bins=(np.linspace(0,90,19),np.linspace(0,360,37)));occupancy[method]+=hist
+            from mbpo.env.interval_physics import recorded_midpoint_poses
+            actuator=read_json(directory/'baseline_audit.json')['actuator_parameters']
+            tilt_nodes,az_nodes=recorded_midpoint_poses(p[:,:,:,4],p[:,:,:,5],p[:,:,:,8],p[:,:,:,9],actuator['tilt_rate_deg_s'],actuator['azimuth_rate_deg_s'])
+            hist,_,_=np.histogram2d(tilt_nodes.ravel(),az_nodes.ravel(),bins=(np.linspace(0,90,19),np.linspace(0,360,37)));occupancy[method]+=hist
             for si,seed in enumerate(data['seeds']):
                 for draw in range(M):effort.append(dict(seed=seed,scenario_id=sid,draw=draw,method=method,tilt_travel_deg=np.abs(p[si,draw,:,8]).sum(),azimuth_travel_deg=np.abs(p[si,draw,:,9]).sum(),movement_kwh=p[si,draw,:,2].sum(),gross_kwh=p[si,draw,:,1].sum(),net_kwh=p[si,draw,:,3].sum(),diffuse_fraction=w[draw,:,2].sum()/w[draw,:,1].sum() if w[draw,:,1].sum()>0 else np.nan,oracle_gross_kwh=oracle[draw,:,1].sum()))
         for name,a in [('power_w',oracle[:,:,0]),('cumulative_gross_kwh',np.cumsum(oracle[:,:,1],axis=-1))]:
@@ -242,9 +248,17 @@ def render_rich(directory,data,stage,scope,out):
             fig,axes=plt.subplots(3,1,figsize=(10,9),sharex=True)
             for mi,method in enumerate(METHODS):
                 p=raw[0,0,mi];line(axes[0],clock,p[:,0],method);line(axes[1],clock,p[:,4],method);axes[2].scatter(clock,p[:,5],s=6,color=COLORS[method],label=LABELS[method])
-            line(axes[0],clock,oracle[0,:,0],ORACLE);axes[1].plot(clock,w[0,:,6],color='k',ls=':',label='Solar zenith');axes[2].scatter(clock,w[0,:,7],s=5,color='black',label='Sun azimuth');axes[0].set_ylabel('DC power (W)');axes[1].set_ylabel('Tilt (deg)');axes[2].set(ylabel='Azimuth (deg)',xlabel='UTC hour (unwrapped)',ylim=(0,360));axes[0].legend(ncol=2,fontsize=7);axes[1].legend(fontsize=7);axes[2].legend(ncol=2,fontsize=7)
+            line(axes[0],clock,oracle[0,:,0],ORACLE);axes[1].plot(clock,w[0,:,6],color='k',ls=':',label='Solar zenith');axes[2].scatter(clock,w[0,:,7],s=5,color='black',label='Sun azimuth');axes[0].set_ylabel('Interval-mean DC power (W)');axes[1].set_ylabel('Tilt (deg)');axes[2].set(ylabel='Azimuth (deg)',xlabel='UTC hour (unwrapped)',ylim=(0,360));axes[0].legend(ncol=2,fontsize=7);axes[1].legend(fontsize=7);axes[2].legend(ncol=2,fontsize=7)
             for ax in axes:style(ax)
-            fig.suptitle(f'{sid} — seed {data["seeds"][0]}, draw 0 (actual trajectory)');figs.save(fig,f'R01_daily_trajectory_{sid}','How does the policy move under the same realized weather?','Actual physical path, first selected training seed, draw 0; outcome-blind seasonal selection. Azimuth shown as points to avoid wrap artifacts.',f'{sid}.npz')
+            fig.suptitle(f'{sid} — seed {data["seeds"][0]}, draw 0 (actual trajectory)');figs.save(fig,f'R01_daily_trajectory_{sid}','How does the policy move under the same realized weather?','Interval-mean power and response-boundary orientations; first selected seed/draw. Azimuth shown as points to avoid wrap artifacts.',f'{sid}.npz')
+            fig,axes=plt.subplots(2,1,figsize=(10,6),sharex=True)
+            subclock=8.75+(np.arange(CLOCK.horizon*CLOCK.substeps)+.5)*CLOCK.integration_dt_s/3600.
+            for mi,method in enumerate(METHODS):
+                path=raw[0,0,mi]; b,g=recorded_midpoint_poses(path[:,4],path[:,5],path[:,8],path[:,9],actuator['tilt_rate_deg_s'],actuator['azimuth_rate_deg_s'])
+                line(axes[0],subclock,b.ravel(),method); axes[1].scatter(subclock,g.ravel(),s=2,color=COLORS[method],label=LABELS[method])
+            axes[0].set_ylabel('Physical tilt (deg)');axes[1].set(ylabel='Physical azimuth (deg)',xlabel='UTC hour (unwrapped)',ylim=(0,360));axes[0].legend(ncol=2,fontsize=7)
+            for ax in axes:style(ax)
+            figs.save(fig,f'R11_substep_motion_{sid}','How does the tracker physically slew and hold between decisions?','Signed analytic tilt-first trajectory at common quadrature midpoints; same selected seed and draw as R01.',f'{sid}.npz')
             fig,axes=plt.subplots(2,1,figsize=(9,6),sharex=True)
             for mi,method in enumerate(METHODS):
                 p=raw[:,:,mi]
@@ -283,7 +297,7 @@ def render_rich(directory,data,stage,scope,out):
     fig,axes=plt.subplots(2,2,figsize=(10,7),sharex=True,sharey=True)
     for ax,method in zip(axes.flat,METHODS):
         h=occupancy[method];h=h/h.sum();im=ax.imshow(h,origin='lower',aspect='auto',interpolation='nearest',extent=[0,360,0,90],vmin=0,vmax=max((a/a.sum()).max() for a in occupancy.values()),cmap='viridis');ax.set_title(LABELS[method]);ax.set(xlabel='Azimuth (deg)',ylabel='Tilt (deg)');save_csv(out,f'occupancy_{method}.csv',pd.DataFrame(h))
-    fig.subplots_adjust(right=.87,wspace=.25,hspace=.3);cax=fig.add_axes([.89,.17,.025,.66]);fig.colorbar(im,cax=cax,label='Fraction of recorded control intervals');fig._pv_layout_done=True;figs.save(fig,'R06_orientation_occupancy','Which physical orientations are used?','Equal 5-min interval occupancy across collected paired paths; includes dark intervals; azimuth is circular.', 'stored rich trajectories')
+    fig.subplots_adjust(right=.87,wspace=.25,hspace=.3);cax=fig.add_axes([.89,.17,.025,.66]);fig.colorbar(im,cax=cax,label='Fraction of simulated time (midpoint quadrature)');fig._pv_layout_done=True;figs.save(fig,'R06_orientation_occupancy','Which physical orientations are used?','Time-weighted midpoint approximation of physical orientation occupancy; includes dark intervals.', 'stored rich trajectories')
     # Paired gains by actual perturbed diffuse fraction, with each day/draw matched across methods.
     p=eff.pivot(index=['seed','scenario_id','draw','diffuse_fraction'],columns='method',values='net_kwh').reset_index();p['regime']=pd.cut(p.diffuse_fraction,[-np.inf,.35,.7,np.inf],labels=['<0.35','0.35–<0.70','≥0.70'],right=False);p['gain']=p.mbpo-p.sac
     reg=p.groupby(['seed','regime'],observed=True).gain.agg(['mean','count']).reset_index();save_csv(out,'diffuse_regime_paired_gain.csv',reg)
@@ -299,7 +313,7 @@ def render_rich(directory,data,stage,scope,out):
         for method,g in travel.groupby('method'):
             t=g.groupby('month')[field].agg(['mean','std']);ax.errorbar(t.index.to_numpy()+(METHODS.index(method)-1.5)*.10,t['mean'].to_numpy(),yerr=t['std'].to_numpy() if S>1 else None,fmt='o',capsize=2,color=COLORS[method],label=LABELS[method])
         ax.set_ylabel(field.replace('_',' '));style(ax)
-    axes[0].legend(ncol=2,fontsize=7);axes[1].set_xlabel('Calendar month (collected days only)');axes[1].set_xticks(sorted(travel.month.unique()));figs.save(fig,'R08_angular_travel','How much actual angular movement is used by each controller?','Mean total absolute applied angular increments per day; sample SD of seed means; azimuth uses shortest wrapped movement.','monthly_travel_by_seed.csv')
+    axes[0].legend(ncol=2,fontsize=7);axes[1].set_xlabel('Calendar month (collected days only)');axes[1].set_xticks(sorted(travel.month.unique()));figs.save(fig,'R08_angular_travel','How much actual angular movement is used by each controller?','Mean total absolute applied angular increments per day; sample SD of seed means; azimuth uses signed commanded travel.','monthly_travel_by_seed.csv')
     matrix=np.asarray(gap_heat);order=np.argsort(days);matrix=matrix[order];ordered=[days[i] for i in order];bound=max(float(np.abs(matrix).max()),1e-10)
     fig,ax=plt.subplots(figsize=(9,5));im=ax.imshow(matrix,aspect='auto',origin='lower',interpolation='nearest',cmap='RdBu_r',vmin=-bound,vmax=bound,extent=[clock[0]-1/24,clock[-1]+1/24,-.5,len(days)-.5]);ticks=np.unique(np.linspace(0,len(days)-1,min(12,len(days)),dtype=int));ax.set(yticks=ticks,yticklabels=[ordered[i] for i in ticks],xlabel='UTC hour (unwrapped)',ylabel='Historical scenario');fig.colorbar(im,ax=ax,label='Paired MBPO − SAC power (W)');save_csv(out,'paired_power_day_time_heatmap.csv',pd.DataFrame(matrix,columns=[f'step_{i+1}' for i in range(195)]).assign(scenario_id=ordered));figs.save(fig,'R09_paired_power_heatmap','When and on which days does MBPO improve generation?','Mean of matched seed/draw power differences for each collected day and UTC interval. Symmetric color scale about zero.','paired_power_day_time_heatmap.csv')
     figs.finish();write_json(out/'rich_scope.json',dict(stage=stage,scope=scope,n_days=len(days),days=days,draws=M,seeds=data['seeds'],note='Representative scope is not full partition. Oracle is only instantaneous gross DC bound.'))

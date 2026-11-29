@@ -65,7 +65,7 @@ def ideal_instantaneous_poa(cfg, fixed_path, env=None):
                         'dhi_wm2','surface_albedo'):
                 if info.get(key) is None:
                     raise ValueError(f'Paired NSRDB reference input missing: {key}')
-            if u.weather_source=='nsrdb_multiyear' and info.get('albedo_source')!='nsrdb_recorded':
+            if u.weather_source=='nsrdb_multiyear' and info.get('albedo_source') not in ('nsrdb_recorded','nsrdb_recorded_with_assumed_uncertainty'):
                 raise ValueError('Cannot certify NSRDB oracle with synthetic/fixed albedo')
             zenith=float(info['solar_zenith_deg']);solaraz=float(info['solar_azimuth_deg'])
             tilt=isotropic_max_tilt_with_albedo(
@@ -91,14 +91,18 @@ def ideal_instantaneous_poa(cfg, fixed_path, env=None):
             reference=float(fixed_path['power'][len(p['power'])])
             if power+max(1e-5,1e-7*abs(reference))<reference:
                 raise RuntimeError('Albedo-aware oracle fell below fixed DC power')
-            energy=power*hours/1000.
+            from mbpo.env.interval_physics import reference_interval
+            if getattr(u,'multirate_enabled',False) and 'integration_weather_nodes' not in info:
+                raise ValueError('Paired multirate weather nodes missing')
+            mean=reference_interval(u,info) if 'integration_weather_nodes' in info else power
+            energy=mean*hours/1000.
             p['power'].append(power);p['energy'].append(energy)
             p['reward'].append(energy);p['cost'].append(0.)
             p['tilt'].append(tilt);p['azimuth'].append(az)
             for key in ('action_tilt','action_azimuth','delta_tilt_deg','delta_azimuth_deg'):
                 p[key].append(float('nan'))
             metadata=dict(info)
-            metadata.update(power=power,power_dc_w=power,
+            metadata.update(power=power,power_dc_w=power,boundary_power_w=power,interval_mean_power_w=mean,energy_kwh=energy,
                 poa_global=result.poa_global_wm2,
                 effective_irradiance_wm2=result.effective_irradiance_wm2,
                 cell_temperature_c=result.cell_temperature_c,

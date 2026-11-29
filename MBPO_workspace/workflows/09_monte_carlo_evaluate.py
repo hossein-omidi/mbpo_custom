@@ -12,6 +12,7 @@ assumptions and branch source code. Model-generated MBPO experience is never
 used in this evaluation; it is always the original PV physical simulator.
 """
 from __future__ import annotations
+from mbpo.env.simulation_clock import CLOCK
 import argparse,csv,json,math,hashlib
 from collections import defaultdict
 from datetime import datetime
@@ -44,7 +45,7 @@ def run_one(env,method,sid,draw,policy=None):
     profile_sha=u._weather_profile_sha256
     if not profile_sha:raise RuntimeError('Missing controlled weather realization fingerprint')
     totals={'gross_kwh':0.,'movement_kwh':0.,'net_kwh':0.}
-    times=[];power=[];weather=[];rewards=[]
+    times=[];power=[];boundary_power=[];weather=[];rewards=[]
     for t in range(env.horizon):
         a=action_for(method,env,obs,policy)
         obs,rew,done,info=env.step(a)
@@ -57,10 +58,11 @@ def run_one(env,method,sid,draw,policy=None):
             raise RuntimeError('Expected zero UTC offset')
         if utc!=u.times[t+1]:
             raise RuntimeError('Recorded UTC timestamp does not match exact configured episode grid')
-        if times and (utc-times[-1]).total_seconds()!=300:
+        if times and (utc-times[-1]).total_seconds()!=CLOCK.control_dt_s:
             raise RuntimeError('Non-chronological 5-minute power trajectory')
         times.append(utc)
-        power.append(float(info['power_dc_w']))
+        power.append(float(info['interval_mean_power_w']))
+        boundary_power.append(float(info['power_dc_w']))
         weather.append((float(info['dni_wm2']),float(info['dhi_wm2']),
                         float(info['ghi_wm2']),float(info['ambient_temperature_c']),
                         float(info['wind_speed_m_s']),float(info['surface_albedo'])))
@@ -73,7 +75,7 @@ def run_one(env,method,sid,draw,policy=None):
         raise RuntimeError('Physical energy and reward accounting disagree')
     return {**totals,'pose':first_pose,'profile_sha256':profile_sha,
             'timestamps_utc':[s.isoformat() for s in times],
-            'power_w':np.asarray(power),'weather':np.asarray(weather),
+            'power_w':np.asarray(power),'boundary_power_w':np.asarray(boundary_power),'weather':np.asarray(weather),
             'step_reward_kwh':np.asarray(rewards),
             'realization_seed':int(u._weather_realization_seed)}
 
@@ -283,7 +285,7 @@ def plot_diagnostics(out, rows, clock_rows, paired):
         ax.fill_between(times,mean-sd,mean+sd,alpha=.12)
     ax.xaxis.set_major_formatter(mdates.DateFormatter('%d %b\n%H:%M UTC'))
     ax.set_title('One held-out day: mean ± descriptive SD across weather draws')
-    ax.set_ylabel('PV DC power (W)');ax.grid(alpha=.2);ax.legend()
+    ax.set_ylabel('Interval-mean PV DC power (W)');ax.grid(alpha=.2);ax.legend()
     fig.tight_layout();fig.savefig(out/'mc_first_day_power_mean_sd.png',dpi=190);plt.close(fig)
 
     fig,ax=plt.subplots(figsize=(10,5))
@@ -397,13 +399,13 @@ def main(argv=None):
             'n_irradiance_or_albedo_projections':total_projection_count,
             'max_baseline_irradiance_closure_residual_wm2':baseline_closure,
             'max_post_irradiance_closure_residual_wm2':worst_closure},
-        'power_output':'daily_power_mean_std_by_utc_step.csv (every selected historical day)',
+        'power_output':'daily_power_mean_std_by_utc_step.csv (interval-mean W, response timestamps; every selected historical day)',
         'pooled_power_output':'mc_pooled_power_mean_sd_by_utc_step.csv (equal day and draw weights)',
         'pooled_power_sd_interpretation':(
             'Descriptive SD over tested historical day × assumed weather draw mixture; '
             'not a standard error or a confidence interval and not training-seed SD'),
         'note':'Descriptive uncertainty under assumed weather-error distribution; no field-data calibration claimed.',
-        'evaluation_model':'Original pvlib Stage A physical environment; no MBPO fake rollouts',
+        'evaluation_model':'Multirate pvlib Stage A physical environment; no MBPO fake rollouts',
         'common_random_numbers':'Same uncertainty realization_id and weather profile SHA across paired controllers',
     }
     (out/'mc_summary.json').write_text(json.dumps(report,indent=2,allow_nan=False),encoding='utf-8')
