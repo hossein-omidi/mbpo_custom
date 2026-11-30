@@ -451,7 +451,7 @@ def run_validation(args):
             "counterfactual_action_test": counterfactual_metrics,
             "training_synthetic_data_accounting": training_generation,
             "interpretation": [
-                "Internal whole-day holdout rows are used for early stopping and elite selection (and optional GJS calibration); they are model-selection/calibration data, not an untouched final test.",
+                "Internal whole-day holdout combines model-selection and reward-acceptance (or optional GJS calibration) days; it is an adaptive development diagnostic, not an untouched final test.",
                 "External on-policy metrics use the separate policy-validation day partition and are the primary independent one-step generalization check; final test days remain reserved for final policy evaluation.",
                 "Counterfactual tests replay the same policy prefix under an identical fixed weather realization, then execute alternative actions in the real simulator.",
                 "The model predicts normalized DNI, DHI, and boundary PV-power deltas plus interval-average power; orientation, solar ephemeris and remaining horizon are reconstructed by the structured fake environment.",

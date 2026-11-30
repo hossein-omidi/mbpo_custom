@@ -86,6 +86,9 @@ def day_balanced_indices(replay, indices, max_per_day=32):
     selected=[]
     for sid in np.unique(ids):
         rows=np.sort(idx[ids==sid])
+        # In a full circular replay, the oldest active row is at head.
+        if getattr(replay, 'count', 0) == getattr(replay, 'capacity', -1):
+            rows=rows[np.argsort((rows-int(replay.head)) % int(replay.capacity), kind='stable')]
         if len(rows)>int(max_per_day):
             rows=rows[np.linspace(0,len(rows)-1,num=int(max_per_day),dtype=int)]
         selected.append(rows)
@@ -110,7 +113,11 @@ def stochastic_reward_metrics(
             or ids.shape != (len(s),)):
         raise ValueError("Invalid stochastic reward validation inputs")
     if (pred.ndim != 2 or pred.shape[1] != len(s) or mask.shape != pred.shape
-            or not np.isfinite(y).all()):
+            or not len(s) or not len(pred) or not np.isfinite(y).all()
+            or np.any((y < 0) | (y > 1)) or not np.isfinite(s[:, 2]).all()
+            or np.any((s[:, 2] < 0) | (s[:, 2] > 1))
+            or not np.isfinite(pred[mask]).all()
+            or np.any((pred[mask] < 0) | (pred[mask] > 1))):
         raise ValueError("Invalid stochastic draw/support arrays")
     factor = float(power_norm) * float(kwh_per_w)
     if not np.isfinite(factor) or factor <= 0:
@@ -196,44 +203,111 @@ def stochastic_reward_metrics(
             int(min(accepted_per_day)) if accepted_per_day else 0),
     }
 
-def calibration_indices(replay, fraction):
-    """Deterministic, balanced, whole-day split inside the model holdout.
+def model_acceptance_passes(stats, min_days, min_acceptance_fraction):
+    """Fail closed: only a complete, finite, independently scored fit passes."""
+    positive = (
+        'model_skill_power_vs_persistence',
+        'model_skill_interval_mean_power_vs_persistence',
+        'model_skill_all_channels_vs_persistence',
+        'model_holdout_stochastic_reward_skill_vs_persistence',
+        'model_holdout_stochastic_reward_skill_bootstrap_lcb',
+    )
+    try:
+        if not all(np.isfinite(float(stats[k])) and float(stats[k]) > 0 for k in positive):
+            return False
+        selection, acceptance, accepted, boot, minimum_draws = (
+            float(stats[k]) for k in ('model_selection_scenarios', 'model_acceptance_scenarios',
+                'model_holdout_accepted_days', 'model_holdout_bootstrap_days',
+                'model_holdout_min_accepted_draws_per_day'))
+        counts = (selection, acceptance, accepted, boot, minimum_draws)
+        if not all(np.isfinite(x) and x >= 0 and x.is_integer() for x in counts):
+            return False
+        fractions = tuple(float(stats[k]) for k in (
+            'model_holdout_stochastic_acceptance', 'model_holdout_min_acceptance_fraction',
+            'model_holdout_acceptance_day_fraction'))
+        if not all(np.isfinite(x) and 0 <= x <= 1 for x in fractions):
+            return False
+        required = max(8, int(min_days))
+        threshold = float(min_acceptance_fraction)
+        return bool(
+            stats.get('model_acceptance_split_enabled') == 1
+            and np.isfinite(threshold) and 0 < threshold <= 1
+            and selection >= required and acceptance >= required
+            and accepted == acceptance == boot and minimum_draws >= 8
+            and fractions[0] >= threshold and fractions[1] >= threshold
+            and fractions[2] == 1.0)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
 
-    Days are assigned within calendar seasons, then alternated after a stable
-    hash ordering. This avoids the imbalance of independent hash-parity labels.
+
+def calibration_indices(replay, fraction):
+    """Persistent inner holdout roles, derived from append-only scenario history.
+
+    Global historical balance is primary; season balance is a secondary tie
+    breaker. Never reassign a previously encountered day, even after eviction.
+    Actual active counts may be unequal; readiness uses those actual counts.
     """
     import hashlib
-    train, holdout = replay.scenario_split(fraction, seed=0)
-    by_season = {}
-    by_sid = {}
-    for idx in holdout:
-        sid = int(replay.scenario_ids[int(idx)])
-        by_sid.setdefault(sid, []).append(int(idx))
-    for sid, rows in by_sid.items():
-        name = str(replay.scenario_names[sid])
-        try:
-            month = int(name[5:7])
-            if month in (12, 1, 2):
-                season_id = 0
-            elif month in (3, 4, 5):
-                season_id = 1
-            elif month in (6, 7, 8):
-                season_id = 2
-            else:
-                season_id = 3
-        except Exception:
-            season_id = 0
-        key = hashlib.sha256(("pv-model-split-v2|" + name).encode()).digest()
-        by_season.setdefault(season_id, []).append((key, sid, rows))
+    from datetime import date
 
-    selection, acceptance = [], []
-    for season_id in sorted(by_season):
-        ordered = sorted(by_season[season_id], key=lambda item: item[0])
-        for j, (_, _, rows) in enumerate(ordered):
-            (selection if j % 2 == 0 else acceptance).extend(rows)
-    return (np.asarray(train, dtype=np.int64),
-            np.asarray(selection, dtype=np.int64),
-            np.asarray(acceptance, dtype=np.int64))
+    train, holdout = replay.scenario_split(fraction, seed=0)
+    train = np.asarray(train, dtype=np.int64)
+    holdout = np.asarray(holdout, dtype=np.int64)
+    ids = np.asarray(replay.scenario_ids)
+    names = list(replay.scenario_names)
+    if len(set(names)) != len(names):
+        raise RuntimeError('Duplicate scenario names in model replay history')
+    for rows in (train, holdout):
+        if (rows.ndim != 1 or np.any(rows < 0) or np.any(rows >= len(ids))
+                or len(np.unique(rows)) != len(rows)):
+            raise RuntimeError('Invalid model replay split indices')
+    train_ids = set(map(int, ids[train]))
+    holdout_ids = set(map(int, ids[holdout]))
+    if train_ids & holdout_ids or not (train_ids | holdout_ids) <= set(range(len(names))):
+        raise RuntimeError('Invalid or overlapping outer scenario roles')
+
+    # Native ScenarioView and exported ScenarioReplayBuffer already retain
+    # the complete first-encounter order and sticky outer roles in checkpoints.
+    roles = getattr(replay, '_validation_roles', None)
+    if roles is None:
+        # Generic complete-history numerical fixtures can implement just the
+        # split API. Never infer roles for missing/evicted historical days.
+        if train_ids | holdout_ids != set(range(len(names))):
+            raise RuntimeError('Persistent scenario roles required for incomplete replay history')
+        roles = {name: ('holdout' if i in holdout_ids else 'train')
+                 for i, name in enumerate(names)}
+    if (set(roles) != set(names) or not set(roles.values()) <= {'train', 'holdout'}
+            or any(roles[names[i]] != 'train' for i in train_ids)
+            or any(roles[names[i]] != 'holdout' for i in holdout_ids)):
+        raise RuntimeError('Inconsistent persisted scenario roles')
+
+    totals = [0, 0]  # 0 = selection; 1 = acceptance
+    seasons = {}
+    role_by_id = np.full(len(names), -1, dtype=np.int8)
+    for sid, name in enumerate(names):
+        if roles[name] != 'holdout':
+            continue
+        try:
+            month = date.fromisoformat(str(name)).month
+            season_id = (month % 12) // 3
+        except ValueError:
+            # Non-calendar IDs are allowed by the generic replay API; treat
+            # them as unstratified rather than misreading arbitrary substrings.
+            season_id = 4
+        local = seasons.setdefault(season_id, [0, 0])
+        if totals[0] != totals[1]:
+            role = int(totals[1] < totals[0])
+        elif local[0] != local[1]:
+            role = int(local[1] < local[0])
+        else:
+            role = hashlib.sha256(('pv-model-inner-v3|' + str(name)).encode()).digest()[0] & 1
+        role_by_id[sid] = role
+        totals[role] += 1
+        local[role] += 1
+    active_roles = role_by_id[ids[holdout].astype(np.int64)]
+    if np.any(active_roles < 0):
+        raise RuntimeError('Unassigned inner holdout role')
+    return train, holdout[active_roles == 0], holdout[active_roles == 1]
 
 def calibration_counts(replay, fraction):
     try:
@@ -306,7 +380,6 @@ def fit_with_calibration(owner, replay, **kwargs):
         stats = owner._fit_base(replay, **kwargs)
         stats.update(
             model_acceptance_split_enabled=0,
-            model_selection_rows=0, model_selection_scenarios=0,
             model_acceptance_rows=0, model_acceptance_scenarios=0,
             model_acceptance_min_required_days=0,
             gjs_selection_days=0, gjs_selection_rows=0,
@@ -331,13 +404,10 @@ def fit_with_calibration(owner, replay, **kwargs):
             selection_replay,
             stochastic_validation_indices=acceptance,
             **kwargs)
-        selection_days = int(len(np.unique(replay.scenario_ids[selection])))
         acceptance_days = int(len(np.unique(replay.scenario_ids[acceptance])))
         holdout_days = int(len(np.unique(
             replay.scenario_ids[np.concatenate((selection, acceptance))])))
         stats.update(
-            model_selection_rows=int(len(selection)),
-            model_selection_scenarios=selection_days,
             model_acceptance_rows=int(len(acceptance)),
             model_acceptance_scenarios=acceptance_days,
             model_holdout_rows=int(len(selection) + len(acceptance)),
@@ -363,8 +433,6 @@ def fit_with_calibration(owner, replay, **kwargs):
     error = pred[:, 2] - replay.next_states[acceptance, 2]
     interval_error = pred[:, 3] - replay.interval_mean_power_norm[acceptance]
     stats.update(
-        model_selection_rows=int(len(selection)),
-        model_selection_scenarios=int(len(np.unique(replay.scenario_ids[selection]))),
         model_holdout_rows=int(len(selection) + len(acceptance)),
         model_holdout_scenarios=int(len(np.unique(
             replay.scenario_ids[np.concatenate((selection, acceptance))]))),

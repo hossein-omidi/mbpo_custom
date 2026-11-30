@@ -146,7 +146,11 @@ class DynamicsEnsemble:
     def _fit_base(self, replay, *, holdout_fraction=0.2, max_samples=6000,
             epochs=12, patience=4, batch_size=256,
             stochastic_validation_indices=None, min_acceptance_fraction=0.25,
-            acceptance_bootstrap_replicates=1000, acceptance_confidence=0.95):
+            acceptance_bootstrap_replicates=1000, acceptance_confidence=0.95,
+            acceptance_max_std=None):
+        if acceptance_max_std is not None and (not math.isfinite(float(acceptance_max_std))
+                                               or float(acceptance_max_std) <= 0):
+            raise ValueError('Invalid acceptance epistemic cutoff')
         if len(replay) < 2*int(batch_size):
             raise ValueError('Insufficient real transitions')
         train, holdout = replay.scenario_split(holdout_fraction,
@@ -156,7 +160,11 @@ class DynamicsEnsemble:
         if len(train) > max_samples:
             train = self.rng.choice(train, int(max_samples), replace=False)
         if len(holdout) > max_samples:
-            holdout = self.rng.choice(holdout, int(max_samples), replace=False)
+            # Keep every selected day represented in early stopping/elite selection.
+            n_days = len(np.unique(replay.scenario_ids[holdout]))
+            if int(max_samples) < n_days:
+                raise ValueError('Model selection sample cap cannot represent every day')
+            holdout = day_balanced_indices(replay, holdout, max_per_day=int(max_samples)//n_days)
         xwt, ywt, xpt, ypt = self.make_xy(replay, train)
         xwv, ywv, xpv, ypv = self.make_xy(replay, holdout)
         if self.fit_count == 0:
@@ -221,7 +229,8 @@ class DynamicsEnsemble:
             'model_elites_power': list(map(int, pe)),
             # Selection days are reused for early stopping: do NOT treat these
             # numbers as an independent final model generalization estimate.
-            'model_metrics_role': 'selection_diagnostics_plus_independent_acceptance_gate',
+            'model_metrics_role': ('selection_diagnostics_plus_independent_acceptance_gate'
+                if stochastic_validation_indices is not None else 'selection_diagnostics_only'),
         }
         self.fit_count += 1  # Do not advance on unsuccessful split or model fitting.
         self.fitted = True
@@ -238,12 +247,19 @@ class DynamicsEnsemble:
         stoch_actions=np.asarray(replay.actions[stoch_idx],np.float32)
         sampled=[]; support=[]
         for draw_id in range(4):
-            outcome,_=self.predict_outcome(stoch_states,stoch_actions,stochastic=True,
+            outcome,uncertainty=self.predict_outcome(stoch_states,stoch_actions,stochastic=True,
                 rng=np.random.default_rng(12801+self.fit_count*100+draw_id),
                 record=False,clip_to_bounds=False)
             raw=np.column_stack((stoch_states[:,:3]+outcome[:,:3],outcome[:,3]))
+            # Same learned-output support and epistemic filter as StructuredFakeEnv.
+            # Geometry, clock and analytic actuator reward remain in that environment.
+            valid=(np.isfinite(outcome).all(1)&np.isfinite(raw).all(1)
+                   &((raw>=0.)&(raw<=1.)).all(1)
+                   &np.isfinite(uncertainty)&(uncertainty>=0))
+            if acceptance_max_std is not None:
+                valid &= uncertainty <= float(acceptance_max_std)
             sampled.append(outcome[:,3])
-            support.append(np.isfinite(raw).all(1)&((raw>=0.)&(raw<=1.)).all(1))
+            support.append(valid)
         self.last_metrics.update(stochastic_reward_metrics(
             stoch_states,
             np.asarray(replay.interval_mean_power_norm[stoch_idx],float),
@@ -254,6 +270,8 @@ class DynamicsEnsemble:
             bootstrap_replicates=acceptance_bootstrap_replicates,
             confidence=acceptance_confidence,
             seed=12801+self.fit_count*1009))
+        if stochastic_validation_indices is None:
+            self.last_metrics['model_holdout_bootstrap_role'] = 'selection_only; stability diagnostic only'
         return dict(self.last_metrics)
 
     @wraps(_fit_base)

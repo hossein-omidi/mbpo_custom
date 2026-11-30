@@ -18,6 +18,12 @@ DIAGNOSTICS = ('model_fit_attempted','model_fit_completed','model_skill_pass','e
 MODEL_METRICS = ('model_val_nll','model_val_dni_rmse_norm','model_val_dhi_rmse_norm','model_val_power_rmse_norm','model_val_interval_mean_power_rmse_norm','model_persistence_interval_mean_power_rmse_norm','model_skill_interval_mean_power_vs_persistence','model_holdout_stochastic_acceptance','model_holdout_accepted_interval_rmse_norm','model_holdout_stochastic_reward_rmse_kwh','model_holdout_persistence_reward_rmse_kwh','model_holdout_stochastic_reward_skill_vs_persistence','model_holdout_min_acceptance_fraction','model_holdout_acceptance_day_fraction','model_holdout_stochastic_reward_skill_bootstrap_lcb','model_holdout_stochastic_reward_skill_bootstrap_ucb','model_holdout_bootstrap_days','model_holdout_bootstrap_replicates','model_holdout_bootstrap_confidence','model_holdout_bootstrap_role','model_selection_rows','model_selection_scenarios','model_acceptance_rows','model_acceptance_scenarios','model_acceptance_split_enabled','model_acceptance_min_required_days','model_sample_draws_per_pool_item','model_reuse_cap_per_episode','model_holdout_stochastic_draws','model_holdout_stochastic_rows','model_holdout_accepted_draws','model_holdout_accepted_days','model_holdout_min_accepted_draws_per_day','model_selection_rows','model_selection_scenarios','model_holdout_rows','model_mean_epistemic_std_norm','model_persistence_power_rmse_norm','model_skill_power_vs_persistence','model_skill_all_channels_vs_persistence','model_holdout_scenarios','model_train_scenarios','gjs_threshold','gjs_selection_days','gjs_selection_rows','gjs_calibration_days','gjs_calibration_rows','gjs_min_required_days','gjs_calibration_acceptance','gjs_calibration_power_rmse','gjs_calibration_accepted_power_rmse','gjs_calibration_interval_rmse','gjs_calibration_accepted_interval_rmse','gjs_rejected','model_expired_transitions')
 
 
+def _model_history_fields(metrics):
+    """Numeric diagnostics plus the explicitly textual bootstrap role."""
+    return {k: (str(metrics.get(k, '')) if k == 'model_holdout_bootstrap_role'
+                else float(metrics.get(k, float('nan')))) for k in MODEL_METRICS}
+
+
 def config(owner, mbpo):
     return owner.cfg.sac.algo if mbpo else owner.cfg.algo
 
@@ -189,8 +195,10 @@ def run_native_episode(owner, mbpo):
     for k in ('entropy','q_mean','target_mean','critic_grad_norm','actor_grad_norm'):
         row[k] = float('nan')
     if mbpo:
-        for k in MODEL_METRICS:
-            row[k] = float(owner.latest_model_metrics.get(k,float('nan')))
+        for k, value in _model_history_fields(owner.latest_model_metrics).items():
+            # Keep direct episode-level reuse counters rather than replacing
+            # them with missing fit metrics.
+            row.setdefault(k, value)
         rb.batch_counts.clear()
     path = owner.history_path if mbpo else owner._episode_path
     with path.open('a',newline='',encoding='utf-8') as f:

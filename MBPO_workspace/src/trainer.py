@@ -22,7 +22,7 @@ from SAC_workspace.src.training.replay_buffer import ReplayBuffer
 from SAC_workspace.src.training.trainer import seed_all
 from MBPO_workspace.src.config import MBPOConfig, config_digest
 from MBPO_workspace.src.dynamics import DynamicsEnsemble,StructuredFakeEnv
-from MBPO_workspace.src.ensemble_tools import calibration_ready, calibration_counts
+from MBPO_workspace.src.ensemble_tools import calibration_ready, calibration_counts, model_acceptance_passes
 from SAC_workspace.src.training.experiment_protocol import (
     PeriodicEvaluator, build_scenario_protocol, persist_scenario_protocol,
     prepare_run_metadata, finish_run_metadata, canonical_json_sha256,
@@ -171,7 +171,12 @@ class MBPOTrainer:
                     f'required_each={m.min_holdout_scenarios if (m.require_model_skill or m.gjs_quantile is not None) else 0}'),
                 'model_train_scenarios': train_scenarios,
                 'model_holdout_scenarios': holdout_scenarios,
-                **gjs_counts,
+                **(gjs_counts if m.gjs_quantile is not None else dict.fromkeys(gjs_counts, 0)),
+                'model_selection_scenarios': gjs_counts['gjs_selection_days'],
+                'model_selection_rows': gjs_counts['gjs_selection_rows'],
+                'model_acceptance_scenarios': gjs_counts['gjs_calibration_days'] if m.require_model_skill else 0,
+                'model_acceptance_rows': gjs_counts['gjs_calibration_rows'] if m.require_model_skill else 0,
+                'model_acceptance_split_enabled': 0,  # no fit performed
                 'gjs_min_required_days': int(m.min_holdout_scenarios) if m.gjs_quantile is not None else 0,
                 'model_acceptance_min_required_days': int(m.min_holdout_scenarios) if m.require_model_skill else 0,
                 'model_fit_seconds': 0.0, 'model_rollout_seconds': 0.0,
@@ -186,24 +191,15 @@ class MBPOTrainer:
             patience=m.model_patience, batch_size=m.model_batch_size,
             min_acceptance_fraction=m.model_min_acceptance_fraction,
             acceptance_bootstrap_replicates=m.model_acceptance_bootstrap_replicates,
-            acceptance_confidence=m.model_acceptance_confidence)
+            acceptance_confidence=m.model_acceptance_confidence,
+            acceptance_max_std=m.uncertainty_max_std)
         fit_seconds = time.perf_counter() - fit_started
         self.latest_model_metrics = {**stats, 'model_fit_seconds': fit_seconds,
                                      'model_fit_completed': 1, 'model_skill_pass': 0,
                                      'model_holdout_scenarios': holdout_scenarios,
                                      'model_train_scenarios': train_scenarios}
-        if m.require_model_skill and (
-                stats['model_skill_power_vs_persistence'] <= 0
-                or stats['model_skill_interval_mean_power_vs_persistence'] <= 0
-                or stats['model_holdout_stochastic_acceptance'] <= 0
-                or stats['model_skill_all_channels_vs_persistence'] <= 0
-                or not np.isfinite(stats.get('model_holdout_stochastic_reward_skill_vs_persistence',np.nan))
-                or stats['model_holdout_stochastic_reward_skill_vs_persistence'] <= 0
-                or not np.isfinite(stats.get('model_holdout_stochastic_reward_skill_bootstrap_lcb',np.nan))
-                or stats.get('model_holdout_stochastic_reward_skill_bootstrap_lcb',-np.inf) <= 0
-                or float(stats.get('model_holdout_min_acceptance_fraction',0.0)) < m.model_min_acceptance_fraction
-                or int(stats.get('model_holdout_accepted_days',0)) < int(stats.get('model_acceptance_scenarios',0))
-                or int(stats.get('model_holdout_min_accepted_draws_per_day',0)) < 8):
+        if m.require_model_skill and not model_acceptance_passes(
+                stats, m.min_holdout_scenarios, m.model_min_acceptance_fraction):
             self.model_pool = ReplayBuffer(capacity=self.model_pool.capacity,
                                            seed=self.seed + 2 + self.dynamics.fit_count)
             self.latest_model_metrics.update({
