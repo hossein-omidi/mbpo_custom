@@ -124,3 +124,6 @@ __pycache__/
 !.env.example
 .ruff_cache/
 
+
+# Local source-contract patch backups
+.patch_backups/

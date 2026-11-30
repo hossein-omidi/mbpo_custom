@@ -52,15 +52,21 @@ class _WholeDayReplay:
 
 
 def _calibration_role_map(replay):
-    _train,selection,acceptance=calibration_indices(replay,.2)
-    roles={}
-    for idx in selection:
-        roles[int(replay.scenario_ids[idx])]="selection"
-    for idx in acceptance:
-        sid=int(replay.scenario_ids[idx])
-        assert sid not in roles
-        roles[sid]="acceptance"
+    _train, selection, acceptance = calibration_indices(replay, .2)
+
+    # calibration_indices returns transition-row indices, not one index per day.
+    # Reduce to unique scenario IDs before checking day-level disjointness.
+    selection_days = set(map(int, np.unique(replay.scenario_ids[selection])))
+    acceptance_days = set(map(int, np.unique(replay.scenario_ids[acceptance])))
+    active_days = set(map(int, np.unique(replay.scenario_ids)))
+
+    assert selection_days.isdisjoint(acceptance_days)
+    assert selection_days | acceptance_days == active_days
+
+    roles = {sid: "selection" for sid in selection_days}
+    roles.update({sid: "acceptance" for sid in acceptance_days})
     return roles
+
 
 
 def test_gjs_calibration_requires_eight_independent_days_per_side():
