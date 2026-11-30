@@ -1,4 +1,5 @@
 # Use the existing SAC_workspace/requirements-sac.txt in a Python 3.10–3.12 environment.
 # The modern MBPO extension introduces no new third-party packages beyond the
-# standalone SAC dependencies (torch, numpy, pandas, scipy, matplotlib, pvlib, gym).
+# standalone SAC dependencies (torch, numpy, pandas, scipy, matplotlib, pvlib,
+# gym, gymnasium, stable-baselines3).
 -r ../SAC_workspace/requirements-sac.txt

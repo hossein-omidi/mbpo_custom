@@ -3,9 +3,11 @@
 clock, solar ephemeris and actuator-energy calculation. The exogenous model
 uses current solar geometry and tau, never actions or future weather."""
 from __future__ import annotations
+from mbpo.env.simulation_clock import CLOCK
 from mbpo.geometry10 import (STATE_DIM, WEATHER_DIM, POWER_DIM, TAU, PANEL_AZ, SOLAR,
     weather_features, check_batch, pose_transition, SolarContext, ACTION_SEMANTICS,
     validate_target_actuation)
+from mbpo.geometry10 import POWER_NORM
 
 import copy
 import math
@@ -441,11 +443,14 @@ class StructuredFakeEnv:
         self.slew_rate_tilt_deg_s = float(e.slew_rate_tilt_deg_s)
         self.slew_rate_azimuth_deg_s = float(e.slew_rate_azimuth_deg_s)
         self.interval_hours = float(e.interval_hours)
-        self.power_norm = float(__import__('mbpo.env.pv_tracking',fromlist=['POWER_NORM']).POWER_NORM)
+        self.power_norm = float(POWER_NORM)
         self.horizon = int(reference_env.horizon)
-        if (self.horizon <= 0 or self.horizon != int(e.num_action_steps)
-                or self.horizon != int(e.periods)-1):
-            raise ValueError('Fake and real environment finite horizons differ')
+        if (self.horizon <= 0 or self.horizon != CLOCK.horizon
+                or self.horizon != int(e.num_action_steps)
+                or self.horizon != int(e.periods)-1
+                or not np.isclose(self.interval_hours, CLOCK.control_dt_h,
+                                  rtol=0.0, atol=1e-12)):
+            raise ValueError('Fake and real environment must share the canonical Geometry10 clock')
         validate_target_actuation(
             self.movement_cost_mode, self.movement_penalty, self.actuator_power_w,
             self.slew_rate_tilt_deg_s, self.slew_rate_azimuth_deg_s, self.interval_hours)
@@ -495,7 +500,7 @@ class StructuredFakeEnv:
         nxt[:, SOLAR] = next_solar
         nxt[:, TAU] = tau
         self.last_interval_mean_power_norm = interval_mean.copy()
-        gross = interval_mean * self.power_norm * self.interval_hours / 1000.0
+        gross = interval_mean * self.power_norm * CLOCK.kwh_per_w
 
         if self.movement_penalty <= 0:
             movement = np.zeros(len(states), dtype=np.float64)

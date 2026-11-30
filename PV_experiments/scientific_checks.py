@@ -57,7 +57,7 @@ def validate_mc_tables(directory,days,draws,*,run_dirs=None,epoch=None):
     if (v[...,1]>bound+1e-8+1e-8*bound).any():raise ValueError('Impossible nonnegative power moments: sample SD exceeds sqrt(M)*mean')
     times=p.time_utc.to_numpy().reshape(len(days),4,195)
     for i,sid in enumerate(days):
-        expected=pd.date_range(f'{sid} 08:45',periods=196,freq='5min',tz='UTC')[1:]
+        expected=pd.date_range(f'{sid} {CLOCK.episode_start_utc}',periods=CLOCK.periods,freq=CLOCK.freq,tz='UTC')[1:]
         for j in range(4):
             actual=pd.to_datetime(times[i,j],utc=False)
             if any(t.utcoffset().total_seconds()!=0 for t in actual) or not pd.DatetimeIndex(actual).equals(expected):raise ValueError('Invalid power UTC grid')

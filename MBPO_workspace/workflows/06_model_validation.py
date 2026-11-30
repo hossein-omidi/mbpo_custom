@@ -7,6 +7,7 @@ several alternative actions against the real next transition.
 """
 from __future__ import annotations
 from mbpo.geometry10 import TAU, PANEL_AZ, SOLAR, angular_rmse_deg, hold_action
+from mbpo.geometry10 import POWER_NORM
 from mbpo.env.simulation_clock import CLOCK
 
 import argparse
@@ -143,7 +144,7 @@ def _run_policy_trajectory(env, agent, scenario_id, realization_id=0):
         actions.append(np.asarray(action, dtype=np.float32).copy())
         next_states.append(np.asarray(nxt, dtype=np.float32).copy())
         rewards.append(float(reward))
-        interval_power.append(float(_info["interval_mean_power_w"])/2000.)
+        interval_power.append(float(_info["interval_mean_power_w"])/POWER_NORM)
         obs = nxt
         if done:
             break
@@ -294,7 +295,7 @@ def run_validation(args):
             # Exact reward is affine in clipped power, with fixed movement cost.
             mean_next=states[:,:3]+mean_delta[:,:3]
             mean_interval=states[:,2]+mean_delta[:,3]
-            pred_rewards=mean_interval.astype(np.float64)*fake_env.power_norm*fake_env.interval_hours/1000.-fake_env.last_movement_kwh
+            pred_rewards=mean_interval.astype(np.float64)*POWER_NORM*CLOCK.kwh_per_w-fake_env.last_movement_kwh
             external_interval.append(interval_power)
             external_pred_interval.append(mean_interval)
             pred_next[:,:3]=mean_next
@@ -331,7 +332,7 @@ def run_validation(args):
                         seed=diagnostic_seed(seed,sid,int(t),args.realization_id,'counterfactual'),include_interval=True)
                     mean_next=replay_obs[:3]+cf_mean[0,:3]
                     cf_interval=float(replay_obs[2]+cf_mean[0,3])
-                    pred_reward=cf_interval*fake_env.power_norm*fake_env.interval_hours/1000.-fake_env.last_movement_kwh
+                    pred_reward=cf_interval*POWER_NORM*CLOCK.kwh_per_w-fake_env.last_movement_kwh
                     pred_nxt[0,:3]=mean_next
                     pnext = pred_nxt[0]
                     # Compute residuals from the exact float64 operands exported to CSV.
@@ -347,7 +348,7 @@ def run_validation(args):
                         "next_tilt_norm":float(actual_nxt[3]),
                         "next_azimuth_sin":float(actual_nxt[4]),
                         "next_azimuth_cos":float(actual_nxt[5]),
-                        "actual_interval_mean_power_norm": float(_info['interval_mean_power_w'])/2000.,
+                        "actual_interval_mean_power_norm": float(_info['interval_mean_power_w'])/POWER_NORM,
                         "predicted_interval_mean_power_norm": cf_interval,
                         "actual_next_power_norm": float(actual_nxt[2]),
                         "predicted_next_power_norm": float(pnext[2]),

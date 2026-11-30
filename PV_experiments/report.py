@@ -11,6 +11,7 @@ from .core import (PROJECT_ROOT,load_experiment,selected_seeds,parse_seeds,
                    verify_pair,run_path,experiment_dir,execute,read_json,
                    require_files,atomic_json)
 from .evaluate import evaluation_output
+from .representation.statistics import trajectory_clock
 
 
 def validate_mc_source(cfg,stage,seed,root=PROJECT_ROOT):
@@ -205,10 +206,11 @@ def report_mc(cfg,seeds,stage,root=PROJECT_ROOT,dry_run=False):
         seen={seed for seed,_ in values}
         if seen!=set(seeds):raise ValueError(f'Incomplete per-step MC power profiles for {key}')
     power_rows=[]
+    response_clock=trajectory_clock('power_w')[0]
     for (method,step),values in sorted(groups.items()):
         mu,sd=summary_statistics([x for _,x in values])
         power_rows.append({'method':method,'step':step,
-            'post_action_utc_unwrapped_hour':8.75+step/12,
+            'post_action_utc_unwrapped_hour':float(response_clock[step-1]),
             'n_training_seeds':len(seeds),'mean_of_seed_mean_power_w':mu,
             'sd_across_seed_mean_power_w':sd,
             'note':'Weather/day mixture averaged within seed before independent training-seed SD'})

@@ -1,6 +1,7 @@
 """Replay verified physical evaluations through an observer, without changing core code."""
 from __future__ import annotations
 from mbpo.env.simulation_clock import CLOCK
+from mbpo.env.simulation_clock import JOULES_PER_KWH
 import importlib,os,tempfile
 from pathlib import Path
 import numpy as np
@@ -75,13 +76,13 @@ class Recorder:
         # physical travel time. The maximum possible sequential travel is
         # 90/tilt_rate + 180/azimuth_rate and must fit the five-minute interval.
         seconds=abs(dt)/u.slew_rate_tilt_deg_s+abs(da)/u.slew_rate_azimuth_deg_s
-        if seconds>u.interval_hours*3600+1e-7:
+        if seconds>CLOCK.control_dt_s+1e-7:
             raise ValueError('Sequential actuator time exceeds interval')
-        cost=u.movement_penalty*u.actuator_power_w*seconds/3.6e6
+        cost=u.movement_penalty*u.actuator_power_w*seconds/JOULES_PER_KWH
         if u.movement_cost_mode!='geometry':
             raise ValueError('Nonphysical movement cost mode')
         check_close(info['movement_cost'],cost,'Actuator energy',atol=1e-10)
-        check_close(info['energy_kwh'],info['interval_mean_power_w']*u.interval_hours/1000,
+        check_close(info['energy_kwh'],info['interval_mean_power_w']*CLOCK.kwh_per_w,
                     'Physical power integration',atol=1e-10)
         check_close(reward,info['energy_kwh']-cost,'Net reward',atol=1e-10)
         if self.method=='fixed_no_motion':
@@ -112,7 +113,7 @@ def oracle_from_weather(u,infos):
         certify_pvwatts_monotonicity(res,info['ambient_temperature_c'],u.gamma_pdc)
         from mbpo.env.interval_physics import reference_interval
         mean=reference_interval(u,info)
-        rows.append([mean,mean*u.interval_hours/1000,tilt,az,res.poa_global_wm2,res.power_w])
+        rows.append([mean,mean*CLOCK.kwh_per_w,tilt,az,res.poa_global_wm2,res.power_w])
     return finite(rows)
 
 
@@ -221,7 +222,7 @@ def render_rich(directory,data,stage,scope,out):
     required={'schema':3,'stage':stage,'scope':scope,'days':days,'draws':M,'seeds':data['seeds'],'fields':list(FIELDS),'weather_fields':list(WEATHER),'oracle_fields':list(ORACLE_FIELDS),'methods':list(METHODS),'action_semantics':ACTION_SEMANTICS,'clock_contract':CLOCK.contract(),'sources':data['sources']}
     if any(m.get(k)!=v for k,v in required.items()):raise ValueError('Rich collection is stale or not the requested scope')
     if set(m['files'])!={f'seed{s}/{d}.npz' for s in data['seeds'] for d in days}:raise ValueError('Rich collection coverage mismatch')
-    figs=Figures(out); moments={}; effort=[]; occupancy={method:np.zeros((18,36),dtype=float) for method in METHODS}; circ=[]; gap_heat=[]; selected=set(representative_days(days)); clock=8.75+np.arange(1,196)/12
+    figs=Figures(out); moments={}; effort=[]; occupancy={method:np.zeros((18,36),dtype=float) for method in METHODS}; circ=[]; gap_heat=[]; selected=set(representative_days(days)); clock=trajectory_clock('power_w')[0]
     for sid in days:
         raw,w,oracle=load_rich_day(directory,m,data,sid) # seed × draw × method × time × field
         gap_heat.append((raw[:,:,METHODS.index('mbpo'),:,0]-raw[:,:,METHODS.index('sac'),:,0]).mean(axis=(0,1)))
@@ -252,7 +253,7 @@ def render_rich(directory,data,stage,scope,out):
             for ax in axes:style(ax)
             fig.suptitle(f'{sid} — seed {data["seeds"][0]}, draw 0 (actual trajectory)');figs.save(fig,f'R01_daily_trajectory_{sid}','How does the policy move under the same realized weather?','Interval-mean power and response-boundary orientations; first selected seed/draw. Azimuth shown as points to avoid wrap artifacts.',f'{sid}.npz')
             fig,axes=plt.subplots(2,1,figsize=(10,6),sharex=True)
-            subclock=8.75+(np.arange(CLOCK.horizon*CLOCK.substeps)+.5)*CLOCK.integration_dt_s/3600.
+            subclock=trajectory_clock('action_tilt')[0][0]+(np.arange(CLOCK.horizon*CLOCK.substeps)+.5)*CLOCK.integration_dt_s/3600.
             for mi,method in enumerate(METHODS):
                 path=raw[0,0,mi]; b,g=recorded_midpoint_poses(path[:,4],path[:,5],path[:,8],path[:,9],actuator['tilt_rate_deg_s'],actuator['azimuth_rate_deg_s'])
                 line(axes[0],subclock,b.ravel(),method); axes[1].scatter(subclock,g.ravel(),s=2,color=COLORS[method],label=LABELS[method])
@@ -315,5 +316,5 @@ def render_rich(directory,data,stage,scope,out):
         ax.set_ylabel(field.replace('_',' '));style(ax)
     axes[0].legend(ncol=2,fontsize=7);axes[1].set_xlabel('Calendar month (collected days only)');axes[1].set_xticks(sorted(travel.month.unique()));figs.save(fig,'R08_angular_travel','How much actual angular movement is used by each controller?','Mean total absolute applied angular increments per day; sample SD of seed means; azimuth uses signed commanded travel.','monthly_travel_by_seed.csv')
     matrix=np.asarray(gap_heat);order=np.argsort(days);matrix=matrix[order];ordered=[days[i] for i in order];bound=max(float(np.abs(matrix).max()),1e-10)
-    fig,ax=plt.subplots(figsize=(9,5));im=ax.imshow(matrix,aspect='auto',origin='lower',interpolation='nearest',cmap='RdBu_r',vmin=-bound,vmax=bound,extent=[clock[0]-1/24,clock[-1]+1/24,-.5,len(days)-.5]);ticks=np.unique(np.linspace(0,len(days)-1,min(12,len(days)),dtype=int));ax.set(yticks=ticks,yticklabels=[ordered[i] for i in ticks],xlabel='UTC hour (unwrapped)',ylabel='Historical scenario');fig.colorbar(im,ax=ax,label='Paired MBPO − SAC power (W)');save_csv(out,'paired_power_day_time_heatmap.csv',pd.DataFrame(matrix,columns=[f'step_{i+1}' for i in range(195)]).assign(scenario_id=ordered));figs.save(fig,'R09_paired_power_heatmap','When and on which days does MBPO improve generation?','Mean of matched seed/draw power differences for each collected day and UTC interval. Symmetric color scale about zero.','paired_power_day_time_heatmap.csv')
+    fig,ax=plt.subplots(figsize=(9,5));im=ax.imshow(matrix,aspect='auto',origin='lower',interpolation='nearest',cmap='RdBu_r',vmin=-bound,vmax=bound,extent=[clock[0]-CLOCK.control_dt_h/2,clock[-1]+CLOCK.control_dt_h/2,-.5,len(days)-.5]);ticks=np.unique(np.linspace(0,len(days)-1,min(12,len(days)),dtype=int));ax.set(yticks=ticks,yticklabels=[ordered[i] for i in ticks],xlabel='UTC hour (unwrapped)',ylabel='Historical scenario');fig.colorbar(im,ax=ax,label='Paired MBPO − SAC power (W)');save_csv(out,'paired_power_day_time_heatmap.csv',pd.DataFrame(matrix,columns=[f'step_{i+1}' for i in range(195)]).assign(scenario_id=ordered));figs.save(fig,'R09_paired_power_heatmap','When and on which days does MBPO improve generation?','Mean of matched seed/draw power differences for each collected day and UTC interval. Symmetric color scale about zero.','paired_power_day_time_heatmap.csv')
     figs.finish();write_json(out/'rich_scope.json',dict(stage=stage,scope=scope,n_days=len(days),days=days,draws=M,seeds=data['seeds'],note='Representative scope is not full partition. Oracle is only instantaneous gross DC bound.'))

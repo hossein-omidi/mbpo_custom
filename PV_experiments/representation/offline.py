@@ -3,7 +3,7 @@ from __future__ import annotations
 from mbpo.env.simulation_clock import CLOCK
 import numpy as np
 import pandas as pd
-from .statistics import METHODS,PAIRS,LABELS,COLORS,equal_mixture,from_day_moments,clock_grid,check_close,season,finite,daily_spread
+from .statistics import METHODS,PAIRS,LABELS,COLORS,equal_mixture,from_day_moments,clock_grid,check_close,season,finite,daily_spread,trajectory_clock
 from .common import Figures,style,line,save_csv,sha,read_json,write_json,plt
 
 
@@ -151,7 +151,7 @@ def render_evaluation(data,out,stage):
             for seed,v,w in zip(data['seeds'],av,bv):gains.append(dict(seed=seed,comparison=f'{a}_minus_{b}',quantity=field,absolute_kwh=v-w,relative_percent=100*(v-w)/w if w>1e-12 else np.nan))
     save_csv(out,'relative_gain_by_seed.csv',gains)
     # Exact marginal power mixture from conditional moments, not fabricated paired SD.
-    z=data['moments']; clock=8.75+np.arange(1,196)/12; rows=[];fig,axes=plt.subplots(2,1,figsize=(9,7),sharex=True)
+    z=data['moments']; clock=trajectory_clock('power_w')[0]; rows=[];fig,axes=plt.subplots(2,1,figsize=(9,7),sharex=True)
     for mi,m in enumerate(METHODS):
         st=from_day_moments(z[:,:,mi,:,0],z[:,:,mi,:,1],M)
         rows.extend(dict(method=m,step=i+1,utc_hour_unwrapped=clock[i],**{k:v[i] for k,v in st.items()}) for i in range(195))

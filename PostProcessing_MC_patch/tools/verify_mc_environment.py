@@ -20,6 +20,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0,str(REPO_ROOT))
 
 from mbpo.geometry10 import MODE, STATE_DIM
+from mbpo.env.simulation_clock import CLOCK
 from datetime import timedelta
 import numpy as np
 
@@ -62,7 +63,7 @@ def one_episode(env,sid,rid):
         actual=pd.Timestamp(info['timestamp_utc_iso'])
         if expected!=actual or actual.utcoffset().total_seconds()!=0:
             raise AssertionError('UTC timestamp differs from configured 5-minute profile')
-        if t and (actual-clock[-1]).total_seconds()!=300:
+        if t and (actual-clock[-1]).total_seconds()!=CLOCK.control_dt_s:
             raise AssertionError('Wrong five-minute interval')
         if bool(done)!=(t==env.horizon-1):raise AssertionError('Wrong terminal signal')
         if info['weather_profile_sha256']!=signature:
@@ -70,7 +71,7 @@ def one_episode(env,sid,rid):
         P=float(info['power_dc_w']); E=float(info['energy_kwh']); C=float(info['movement_cost'])
         if not all(np.isfinite(v) for v in (P,E,C,float(reward))):
             raise AssertionError('Nonfinite power/energy/reward')
-        if not np.isclose(E,float(info['interval_mean_power_w'])*u.interval_hours/1000.,rtol=0,atol=1e-10):
+        if not np.isclose(E,float(info['interval_mean_power_w'])*CLOCK.kwh_per_w,rtol=0,atol=1e-10):
             raise AssertionError('Power-to-energy conversion incorrect')
         if not np.isclose(float(reward),E-C,rtol=0,atol=1e-10):
             raise AssertionError('Net-energy reward identity failed')
