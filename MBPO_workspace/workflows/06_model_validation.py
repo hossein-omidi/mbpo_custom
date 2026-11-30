@@ -101,7 +101,7 @@ def _load_training_stats(path: Path) -> dict:
     result = {"available": bool(rows), "episodes": len(rows)}
     for key in ("model_fit_seconds", "model_rollout_seconds", "synthetic_attempted",
                 "synthetic_accepted", "synthetic_rejected", "synthetic_samples_used",
-                "real_samples_used", "model_fit_attempted", "model_fit_completed", "model_skill_pass", "envelope_checked", "envelope_violations", "envelope_irradiance_saturated", "raw_weather_outside", "raw_power_outside", "real_envelope_checked", "real_envelope_violations", "real_irradiance_saturated"):
+                "real_samples_used", "synthetic_updates", "model_fit_attempted", "model_fit_completed", "model_skill_pass", "envelope_checked", "envelope_violations", "envelope_irradiance_saturated", "raw_weather_outside", "raw_power_outside", "real_envelope_checked", "real_envelope_violations", "real_irradiance_saturated"):
         vals = []
         for row in rows:
             try:
@@ -241,7 +241,7 @@ def run_validation(args):
             accounting=_load_training_stats(run_dir / "episodes.csv")
             if accounting.get('synthetic_samples_used')!=0:
                 raise ValueError('Unfitted ensemble has nonzero or missing synthetic exposure')
-            summary=dict(validation_schema=4,clock_contract=CLOCK.contract(),model_status='unfitted',states_per_scenario=int(args.states_per_scenario),
+            summary=dict(validation_schema=5,clock_contract=CLOCK.contract(),model_status='unfitted',states_per_scenario=int(args.states_per_scenario),
                 checkpoint=str(checkpoint_path),loaded_policies={'mbpo':{'sha256':loaded_sha,'seed':seed,'epoch':int(ckpt['epoch'])}},
                 seed=seed,scenario_protocol_sha256=split['protocol_sha256'],validation_scenario_ids=scenario_ids,
                 validation_realization_id=int(args.realization_id),weather_uncertainty=uncertainty_spec,
@@ -261,7 +261,7 @@ def run_validation(args):
         holdout_actual_delta = (real_pool.next_states[holdout_idx, :3]
                                 - holdout_states[:, :3])
         holdout_actual_delta=np.column_stack((holdout_actual_delta,real_pool.interval_mean_power_norm[holdout_idx]-holdout_states[:,2]))
-        from mbpo.audit_support import hierarchical, diagnostic_seed, conditional_power_rmse, counterfactual_metrics as action_metrics, envelope_counts
+        from mbpo.audit_support import hierarchical, diagnostic_seed, conditional_power_rmse, counterfactual_metrics as action_metrics, envelope_counts, accepted_support_distribution
         _m, _a, _e, _t, holdout_score = ensemble.predict_distribution(holdout_states, holdout_actions)
         holdout_mean,holdout_total,holdout_quantiles=hierarchical(ensemble,holdout_states,holdout_actions,seed=diagnostic_seed(seed,'internal'),include_interval=True)
         internal_metrics = _channel_metrics(holdout_actual_delta, holdout_mean, holdout_total, holdout_quantiles)
@@ -380,6 +380,63 @@ def run_validation(args):
         from mbpo.audit_release import stratified_coverage
         external_metrics['coverage_by_day_and_irradiance']=stratified_coverage(actual_delta,quantiles,next_states,external_meta)
         external_metrics['conditional_power_rmse_norm_actual_next_weather']=conditional_power_rmse(ensemble,states,actions,next_states)
+        accepted_support = accepted_support_distribution(
+            ensemble, states, actions,
+            seed=diagnostic_seed(seed, 'external-accepted-support', args.realization_id),
+            samples=128, chunk=32, min_accepted=8,
+            max_std=m.uncertainty_max_std)
+        accepted_counts = accepted_support["accepted_counts"]
+        accepted_fraction = accepted_support["acceptance_fraction"]
+        accepted_valid = accepted_support["valid"]
+        accepted_metrics = {
+            "semantics": "raw_stochastic_draws_conditioned_on_production_support_and_uncertainty_gates",
+            "channel_error_scale": "next_minus_current_state",
+            "samples_per_transition": int(accepted_support["samples_per_transition"]),
+            "min_accepted_draws_per_transition": int(accepted_support["min_accepted_draws"]),
+            "n_transitions": int(len(states)),
+            "n_transitions_with_minimum_accepted_draws": int(accepted_valid.sum()),
+            "n_transitions_without_accepted_draws": int((accepted_counts == 0).sum()),
+            "mean_acceptance_fraction": float(np.mean(accepted_fraction)),
+            "p05_acceptance_fraction": float(np.quantile(accepted_fraction, 0.05)),
+            "conditional_channel_metrics": None,
+            "conditional_reward_metrics": None,
+        }
+        if np.any(accepted_valid):
+            actual_channels = np.column_stack((next_states[:, :3], interval_power))
+            predicted_channels = accepted_support["mean"][accepted_valid]
+            accepted_q = accepted_support["quantiles"][:, accepted_valid, :]
+            baseline_channels = np.column_stack((states[:, :3], states[:, 2]))[accepted_valid]
+            actual_channel_delta = actual_channels[accepted_valid] - baseline_channels
+            predicted_channel_delta = predicted_channels - baseline_channels
+            accepted_q_delta = accepted_q - baseline_channels[None, :, :]
+            channel_metrics = _channel_metrics(
+                actual_channel_delta, predicted_channel_delta)
+            for j, channel in enumerate(CHANNELS):
+                channel_metrics[channel]["coverage_90"] = float(np.mean(
+                    (actual_channel_delta[:, j] >= accepted_q_delta[1, :, j])
+                    & (actual_channel_delta[:, j] <= accepted_q_delta[2, :, j])))
+                channel_metrics[channel]["coverage_95"] = float(np.mean(
+                    (actual_channel_delta[:, j] >= accepted_q_delta[0, :, j])
+                    & (actual_channel_delta[:, j] <= accepted_q_delta[3, :, j])))
+            energy_factor = fake_env.power_norm * fake_env.interval_hours / 1000.0
+            actual_gross = interval_power[accepted_valid] * energy_factor
+            movement_cost = actual_gross - rewards[accepted_valid]
+            predicted_reward = predicted_channels[:, 3] * energy_factor - movement_cost
+            reward_error = predicted_reward - rewards[accepted_valid]
+            reward_quantiles = accepted_q[:, :, 3] * energy_factor - movement_cost[None, :]
+            accepted_metrics["conditional_channel_metrics"] = channel_metrics
+            accepted_metrics["conditional_reward_metrics"] = {
+                "rmse_kwh": _rmse(reward_error),
+                "mae_kwh": float(np.mean(np.abs(reward_error))),
+                "bias_kwh": float(np.mean(reward_error)),
+                "coverage_90": float(np.mean(
+                    (rewards[accepted_valid] >= reward_quantiles[1])
+                    & (rewards[accepted_valid] <= reward_quantiles[2]))),
+                "coverage_95": float(np.mean(
+                    (rewards[accepted_valid] >= reward_quantiles[0])
+                    & (rewards[accepted_valid] <= reward_quantiles[3]))),
+            }
+        external_metrics["accepted_support_stochastic_distribution"] = accepted_metrics
         external_metrics['real_operational_envelope']=envelope_counts(next_states,env.unwrapped)
         external_metrics['predicted_mean_operational_envelope']=envelope_counts(pred_next,env.unwrapped)
         external_metrics['hierarchical_sample_operational_envelope']=external_sample_envelope
@@ -428,7 +485,7 @@ def run_validation(args):
             row.update(actual_next_power_norm=float(next_states[i,2]),actual_interval_mean_power_norm=float(interval_power[i]),predicted_interval_mean_power_norm=float(pred_interval[i]),actual_reward_kwh=float(rewards[i]),predicted_reward_kwh=float(pred_rewards[i]))
         _csv(outdir / "external_on_policy_predictions.csv", external_rows)
         summary = {
-            "validation_schema": 4,
+            "validation_schema": 5,
             "clock_contract": CLOCK.contract(),
             "model_status":"fitted",
             "states_per_scenario":int(args.states_per_scenario),
@@ -454,7 +511,7 @@ def run_validation(args):
                 "External on-policy metrics use the separate policy-validation day partition and are the primary independent one-step generalization check; final test days remain reserved for final policy evaluation.",
                 "Counterfactual tests replay the same policy prefix under an identical fixed weather realization, then execute alternative actions in the real simulator.",
                 "The model predicts normalized DNI, DHI, and boundary PV-power deltas plus interval-average power; orientation, solar ephemeris and remaining horizon are reconstructed by the structured fake environment.",
-                "Predictive coverage uses empirical quantiles of hierarchical clipped weather and power samples; total SD is not epistemic uncertainty. Ensemble disagreement remains the deterministic plug-in diagnostic.",
+                "Hierarchical predictive intervals are clipped descriptive diagnostics; accepted_support_stochastic_distribution separately evaluates raw draws after the production support/uncertainty rejection rules. Neither is a formal probabilistic guarantee. Ensemble disagreement remains the deterministic plug-in diagnostic.",
                 "This validates one-step prediction and action-conditioned reward reconstruction, not long-horizon free-running model accuracy.",
             ],
         }

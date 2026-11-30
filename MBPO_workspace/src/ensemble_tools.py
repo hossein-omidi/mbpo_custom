@@ -197,40 +197,43 @@ def stochastic_reward_metrics(
     }
 
 def calibration_indices(replay, fraction):
-    """Deterministic, balanced, whole-day split inside the model holdout.
+    """Return a deterministic whole-day 80/10/10 model partition.
 
-    Days are assigned within calendar seasons, then alternated after a stable
-    hash ordering. This avoids the imbalance of independent hash-parity labels.
+    The replay's persistent train/holdout assignment supplies the first split.
+    Each holdout day is then assigned to selection or acceptance by a stable
+    hash of its scenario name (with calendar-season salting for ISO dates).
+    Membership therefore cannot change when new days enter replay, old rows
+    are evicted, or the active day order changes.
+    The fixed salt is part of the model-validation protocol; do not change it
+    within an experiment.
     """
     import hashlib
+    import re
     train, holdout = replay.scenario_split(fraction, seed=0)
-    by_season = {}
     by_sid = {}
     for idx in holdout:
         sid = int(replay.scenario_ids[int(idx)])
         by_sid.setdefault(sid, []).append(int(idx))
-    for sid, rows in by_sid.items():
-        name = str(replay.scenario_names[sid])
-        try:
-            month = int(name[5:7])
-            if month in (12, 1, 2):
-                season_id = 0
-            elif month in (3, 4, 5):
-                season_id = 1
-            elif month in (6, 7, 8):
-                season_id = 2
-            else:
-                season_id = 3
-        except Exception:
-            season_id = 0
-        key = hashlib.sha256(("pv-model-split-v2|" + name).encode()).digest()
-        by_season.setdefault(season_id, []).append((key, sid, rows))
 
     selection, acceptance = [], []
-    for season_id in sorted(by_season):
-        ordered = sorted(by_season[season_id], key=lambda item: item[0])
-        for j, (_, _, rows) in enumerate(ordered):
-            (selection if j % 2 == 0 else acceptance).extend(rows)
+    for sid in sorted(by_sid):
+        if sid < 0 or sid >= len(replay.scenario_names):
+            raise ValueError("Invalid scenario index in model-validation replay")
+        name = str(replay.scenario_names[sid])
+        date_match = re.fullmatch(r"\d{4}-(\d{2})-\d{2}", name)
+        if date_match:
+            month = int(date_match.group(1))
+            season = (0 if month in (12, 1, 2) else
+                      1 if month in (3, 4, 5) else
+                      2 if month in (6, 7, 8) else 3)
+            role_key = f"pv-gjs-cal-v1|season-{season}|{name}"
+        else:
+            # Non-ISO fixture/identifier names remain valid stable scenario keys.
+            role_key = "pv-gjs-cal-v1|" + name
+        digest = hashlib.sha256(role_key.encode("utf-8")).digest()
+        role = "acceptance" if (int.from_bytes(digest[:8], "big") & 1) else "selection"
+        (acceptance if role == "acceptance" else selection).extend(by_sid[sid])
+
     return (np.asarray(train, dtype=np.int64),
             np.asarray(selection, dtype=np.int64),
             np.asarray(acceptance, dtype=np.int64))

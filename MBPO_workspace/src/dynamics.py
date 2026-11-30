@@ -5,8 +5,9 @@ uses current solar geometry and tau, never actions or future weather."""
 from __future__ import annotations
 from mbpo.geometry10 import (STATE_DIM, WEATHER_DIM, POWER_DIM, TAU, PANEL_AZ, SOLAR,
     weather_features, check_batch, pose_transition, SolarContext, ACTION_SEMANTICS,
-    validate_target_actuation)
+    validate_target_actuation, POWER_NORM)
 
+from mbpo.env.simulation_clock import CLOCK
 import copy
 import math
 import numpy as np

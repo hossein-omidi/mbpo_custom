@@ -125,14 +125,46 @@ def test_reference_time_grid_is_strictly_five_minutes():
         def __init__(self, step_minutes=5):
             self.horizon=195
             self.unwrapped=self
+            self.multirate_enabled=True
             self.num_action_steps=195
             self.periods=196
             self.interval_hours=step_minutes/60.
             self.times=(np.datetime64('2025-01-01T00:00:00')
                         + np.arange(196)*np.timedelta64(step_minutes,'m'))
     assert validate_reference_grid(PhysicalGrid())['interval_seconds']==300
+    non_multirate=PhysicalGrid()
+    non_multirate.multirate_enabled=False
+    with pytest.raises(ValueError, match='multirate'):
+        validate_reference_grid(non_multirate)
     with pytest.raises(ValueError, match='interval_hours'):
         validate_reference_grid(PhysicalGrid(step_minutes=10))
+
+
+
+def test_model_metric_schema_separates_numeric_text_and_replay_fields():
+    from SB3_workspace.workflow import MODEL_METRICS, MODEL_TEXT_METRICS, _append_model_metrics
+
+    assert len(MODEL_METRICS) == len(set(MODEL_METRICS))
+    assert "model_holdout_bootstrap_role" not in MODEL_METRICS
+    assert "model_sample_draws_per_pool_item" not in MODEL_METRICS
+    assert "model_reuse_cap_per_episode" not in MODEL_METRICS
+    assert "model_holdout_bootstrap_role" in MODEL_TEXT_METRICS
+
+    row = {"model_sample_draws_per_pool_item": 2.5,
+           "model_reuse_cap_per_episode": 8.0}
+    _append_model_metrics(row, {
+        "model_val_nll": 0.25,
+        "model_holdout_bootstrap_role": "independent_model_acceptance_days; stability diagnostic only",
+        "model_metrics_role": "selection_diagnostics_plus_independent_acceptance_gate",
+        "model_skipped": "",
+    })
+    assert row["model_val_nll"] == 0.25
+    assert row["model_holdout_bootstrap_role"].startswith("independent_model_acceptance_days")
+    assert row["model_sample_draws_per_pool_item"] == 2.5
+    assert row["model_reuse_cap_per_episode"] == 8.0
+    assert row["model_skipped"] == ""
+    with pytest.raises(TypeError, match="must be numeric"):
+        _append_model_metrics({}, {"model_val_nll": "not-a-number"})
 
 
 class Inject(BaseCallback):

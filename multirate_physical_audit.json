@@ -1,5 +1,18 @@
 {
   "audit_identity": {
+    "clock_contract": {
+      "actuator": "sequential_tilt_first_constant_rate_signed_azimuth_v1",
+      "control_dt_s": 300,
+      "episode_duration_s": 58500,
+      "episode_start_utc": "08:45",
+      "horizon": 195,
+      "integration_dt_s": 15,
+      "periods": 196,
+      "quadrature": "common_composite_midpoint",
+      "reward": "integrated_gross_minus_analytic_motor_v1",
+      "weather_dt_s": 300,
+      "weather_reconstruction": "point_linear_closure_residual_v1"
+    },
     "dataset": {
       "nsrdb_manifest_sha256": "ca2e08174a70ab43d4a3e3baa7fa9ff03b66d6396c2b2870296c36fe27583a99",
       "nsrdb_source_contract": "local_csv_utc_native_5min_no_data_synthesis",
@@ -14,6 +27,7 @@
         "2024": "27627b82bb199dfd19e563070a078b9efb449371ceb07334080449d32403241d"
       }
     },
+    "multirate_convergence_report_sha256": "c6efb06166a23cbaf2827a931553682c9364d9929259c31f3e58edfcc062ddd4",
     "runtime": {
       "dependencies": {
         "gym": "0.26.2",
@@ -23,27 +37,27 @@
         "pvlib": "0.13.1",
         "scipy": "1.13.1",
         "stable-baselines3": "2.7.1",
-        "torch": "2.14.1"
+        "torch": "2.15.0+cpu"
       },
       "kind": "physical",
       "python": [
         3,
-        12,
-        13
+        11,
+        18
       ],
       "schema": 1,
       "sources": {
-        "MBPO_workspace/src/config.py": "ca09cd83f7560ad517e93950b250e8449a23b6d0b7ce5efa163c83521d422fe1",
-        "PostProcessing_MC_patch/tools/verify_mc_environment.py": "1db2519433f2f5b5d5008d616f37a3b618e2cc2b2e1a4866d65c78f9ae81ebd8",
+        "MBPO_workspace/src/config.py": "e045e89fe0f832f4052316a204c0fd466f67976704cb6cd6871dcc673f56c42b",
+        "PostProcessing_MC_patch/tools/verify_mc_environment.py": "ab03412876dc06a57198cd2010f89203e1a090d385486753771d85921f126aaf",
         "SAC_workspace/src/config/config.py": "7b2aed49c75bf0ab83115e99c98ec5848aeffdc317feaed3f3acb5ec0ee69b63",
         "SAC_workspace/src/environment/environment.py": "45546606feb5b3570e14d11933e816f50aaffad5087b9756d50c643f4e8b8f5a",
         "SAC_workspace/src/representation/representation.py": "9ab9f7e09ae122067e0c2fb03c3feb395184d1f38d86244bd7f58a6a215bed61",
-        "SAC_workspace/src/training/experiment_protocol.py": "ba5b0b6abf75fa9d20c6de5205f1705bc409901955a6bdb6235f5ed3fc6f814e",
+        "SAC_workspace/src/training/experiment_protocol.py": "dad51e9377d934a36aef3a986bfcc55fe4b7b91897ce23bdc0f2af9548b7045e",
         "examples/config/pv_tracking/0.py": "a84efdaa399c579e7cddee019b65c7641dab7089aaaed12a7ca570b26066ccf9",
         "examples/config/pv_tracking/_nsrdb_base.py": "41a87d8622fdbc4f004bd19cda9d719e44fd631d3cbe00862ac48c82fe44ae85",
         "examples/config/pv_tracking/conf_geometry10.py": "949eca0d3b9f27e52a0f3142237cbf2436794e03726ec616b66c37106b11d7eb",
         "mbpo/audit_release.py": "a86d234cea369811d12f75f99d35e61792b6fa83cdfc63da31b629a8909b00a9",
-        "mbpo/audit_support.py": "167040a4b3b0f063e58eb423772606230ead8cbb2a5d362222652da0400e3f96",
+        "mbpo/audit_support.py": "6d1ff3679d7fe92a8ba244be68455c841cb5b8ebc9af08cb40c162a8736b6dd5",
         "mbpo/env/__init__.py": "1f3b0acc1195633d32f08e9f4f54955a99a1678fa5d34576d121ee226c0be9cb",
         "mbpo/env/baseline_contract.py": "56cd3f878a91a80d917fead11d7990cb6d91dea6a68c11590dba47e4ccce4168",
         "mbpo/env/historical_weather.py": "3ab228f707f91bdf6ef6e326738cba5c560c70f6bdda20de15a499023f85b418",
@@ -54,7 +68,7 @@
         "mbpo/env/pv_power_batch.py": "ef062dd37b6a890213a993fafef237c37b751150daaf4a9b81451fd99a364eba",
         "mbpo/env/pv_tracking.py": "e6f9b140f8d9a63663771e7bf863f976adde5819a9c31f742e52bb7a82957876",
         "mbpo/env/pvlib_physics.py": "3c57690950d6865399f98d2ee1af009b3c7e8cf87bc0ceaf11afcf935c4e158d",
-        "mbpo/env/simulation_clock.py": "df32cb17d508ee46145bdcedacaef6f28fbdcd7ad88753670654d0b550ac6b79",
+        "mbpo/env/simulation_clock.py": "f6a326a83d7c1e28b51ad524b22f8576a519e9761fc1a2222b3f72ad1334c7d5",
         "mbpo/env/stage_a_data_contract.py": "8d9348077ed76755733d264dcaee3ae8724fe3089f1ae8de2e18f6c097ec45f0",
         "mbpo/env/stage_a_pv_tracking.py": "0329bd230a5e0b1b0b467973366863eb17f6f6ec06b6aef1d76566010ca85278",
         "mbpo/env/trajectory_uncertainty.py": "14ef096826b1d60abeac614fa73bc66140ed534e58a9e32563da810d403712cc",
@@ -62,6 +76,40 @@
       }
     },
     "uncertainty": "bdd2e6426285f180e1ed973cbfa05ddd0ec8da9e5d151a68485db994a6648eb6"
+  },
+  "clock_contract": {
+    "actuator": "sequential_tilt_first_constant_rate_signed_azimuth_v1",
+    "control_dt_s": 300,
+    "episode_duration_s": 58500,
+    "episode_start_utc": "08:45",
+    "horizon": 195,
+    "integration_dt_s": 15,
+    "periods": 196,
+    "quadrature": "common_composite_midpoint",
+    "reward": "integrated_gross_minus_analytic_motor_v1",
+    "weather_dt_s": 300,
+    "weather_reconstruction": "point_linear_closure_residual_v1"
+  },
+  "convergence_scenario_coverage": {
+    "diffuse_fraction_max": 0.9955689417416971,
+    "diffuse_fraction_min": 0.12065792365500776,
+    "diffuse_fraction_range": 0.8749110180866894,
+    "n_scenarios": 24,
+    "n_years": 6,
+    "season_counts": {
+      "0": 6,
+      "1": 6,
+      "2": 6,
+      "3": 6
+    },
+    "years": [
+      2018,
+      2019,
+      2020,
+      2022,
+      2023,
+      2024
+    ]
   },
   "distinct_uncertainty_draws": true,
   "draw_one": {
@@ -77,9 +125,9 @@
     "sample_count": 195,
     "scenario_id": "2021-07-01",
     "scripted_moving_steps": 147,
-    "total_gross_kwh": 0.524685836504002,
-    "total_move_kwh": 0.080933334355553,
-    "total_net_kwh": 0.443752502148449,
+    "total_gross_kwh": 0.5250857371826311,
+    "total_move_kwh": 0.08093333435555315,
+    "total_net_kwh": 0.4441524028270779,
     "weather_profile_sha256": "7d6abd394b3a3be7b74f30b31bc4a2ac16b8925d66408299e15932d2f92686cf",
     "weather_realization_seed": 8482765412308284281
   },
@@ -96,21 +144,23 @@
     "sample_count": 195,
     "scenario_id": "2021-07-01",
     "scripted_moving_steps": 147,
-    "total_gross_kwh": 0.4877185589093126,
-    "total_move_kwh": 0.080933334355553,
-    "total_net_kwh": 0.4067852245537596,
+    "total_gross_kwh": 0.48810511811749646,
+    "total_move_kwh": 0.08093333435555315,
+    "total_net_kwh": 0.4071717837619433,
     "weather_profile_sha256": "8ff3681c711c262936fad473b721340feeb28c4af371856253c9d71747f72532",
     "weather_realization_seed": 15904718191809849917
   },
   "fixed_draw_replay": true,
   "limitations": "This checks the physical simulator and observed trajectory wiring; not SAC/MBPO learning or field accuracy",
+  "multirate_active": true,
+  "multirate_convergence_report_sha256": "c6efb06166a23cbaf2827a931553682c9364d9929259c31f3e58edfcc062ddd4",
   "observation_mode": "geometry10",
   "scenario_id": "2021-07-01",
   "source": "real historical TRAIN day plus hypothetical uncertainty realizations",
   "state_dim": 10,
   "status": "passed",
   "unperturbed_baseline": {
-    "nominal_gross_kwh": 0.5521240503134719,
+    "nominal_gross_kwh": 0.5521226720181975,
     "nominal_input_columns": [
       "ghi",
       "dhi",

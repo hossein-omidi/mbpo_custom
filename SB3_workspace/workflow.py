@@ -15,7 +15,31 @@ from .policy import NativePolicy
 from .replay import MixedReplay
 
 DIAGNOSTICS = ('model_fit_attempted','model_fit_completed','model_skill_pass','envelope_checked','envelope_violations','envelope_irradiance_saturated','raw_weather_outside','raw_power_outside','raw_interval_power_outside','model_support_rejected','model_invalid_prediction_rejected','model_uncertainty_rejected')
-MODEL_METRICS = ('model_val_nll','model_val_dni_rmse_norm','model_val_dhi_rmse_norm','model_val_power_rmse_norm','model_val_interval_mean_power_rmse_norm','model_persistence_interval_mean_power_rmse_norm','model_skill_interval_mean_power_vs_persistence','model_holdout_stochastic_acceptance','model_holdout_accepted_interval_rmse_norm','model_holdout_stochastic_reward_rmse_kwh','model_holdout_persistence_reward_rmse_kwh','model_holdout_stochastic_reward_skill_vs_persistence','model_holdout_min_acceptance_fraction','model_holdout_acceptance_day_fraction','model_holdout_stochastic_reward_skill_bootstrap_lcb','model_holdout_stochastic_reward_skill_bootstrap_ucb','model_holdout_bootstrap_days','model_holdout_bootstrap_replicates','model_holdout_bootstrap_confidence','model_holdout_bootstrap_role','model_selection_rows','model_selection_scenarios','model_acceptance_rows','model_acceptance_scenarios','model_acceptance_split_enabled','model_acceptance_min_required_days','model_sample_draws_per_pool_item','model_reuse_cap_per_episode','model_holdout_stochastic_draws','model_holdout_stochastic_rows','model_holdout_accepted_draws','model_holdout_accepted_days','model_holdout_min_accepted_draws_per_day','model_selection_rows','model_selection_scenarios','model_holdout_rows','model_mean_epistemic_std_norm','model_persistence_power_rmse_norm','model_skill_power_vs_persistence','model_skill_all_channels_vs_persistence','model_holdout_scenarios','model_train_scenarios','gjs_threshold','gjs_selection_days','gjs_selection_rows','gjs_calibration_days','gjs_calibration_rows','gjs_min_required_days','gjs_calibration_acceptance','gjs_calibration_power_rmse','gjs_calibration_accepted_power_rmse','gjs_calibration_interval_rmse','gjs_calibration_accepted_interval_rmse','gjs_rejected','model_expired_transitions')
+MODEL_METRICS = ('model_val_nll', 'model_val_dni_rmse_norm', 'model_val_dhi_rmse_norm', 'model_val_power_rmse_norm', 'model_val_interval_mean_power_rmse_norm', 'model_persistence_interval_mean_power_rmse_norm', 'model_skill_interval_mean_power_vs_persistence', 'model_holdout_stochastic_acceptance', 'model_holdout_accepted_interval_rmse_norm', 'model_holdout_stochastic_reward_rmse_kwh', 'model_holdout_persistence_reward_rmse_kwh', 'model_holdout_stochastic_reward_skill_vs_persistence', 'model_holdout_min_acceptance_fraction', 'model_holdout_acceptance_day_fraction', 'model_holdout_stochastic_reward_skill_bootstrap_lcb', 'model_holdout_stochastic_reward_skill_bootstrap_ucb', 'model_holdout_bootstrap_days', 'model_holdout_bootstrap_replicates', 'model_holdout_bootstrap_confidence', 'model_selection_rows', 'model_selection_scenarios', 'model_acceptance_rows', 'model_acceptance_scenarios', 'model_acceptance_split_enabled', 'model_acceptance_min_required_days', 'model_holdout_stochastic_draws', 'model_holdout_stochastic_rows', 'model_holdout_accepted_draws', 'model_holdout_accepted_days', 'model_holdout_min_accepted_draws_per_day', 'model_holdout_rows', 'model_mean_epistemic_std_norm', 'model_persistence_power_rmse_norm', 'model_skill_power_vs_persistence', 'model_skill_all_channels_vs_persistence', 'model_holdout_scenarios', 'model_train_scenarios', 'gjs_threshold', 'gjs_selection_days', 'gjs_selection_rows', 'gjs_calibration_days', 'gjs_calibration_rows', 'gjs_min_required_days', 'gjs_calibration_acceptance', 'gjs_calibration_power_rmse', 'gjs_calibration_accepted_power_rmse', 'gjs_calibration_interval_rmse', 'gjs_calibration_accepted_interval_rmse', 'gjs_rejected', 'model_expired_transitions')
+
+MODEL_TEXT_METRICS = (
+    "model_holdout_bootstrap_role", "model_metrics_role", "model_skipped",
+)
+
+
+def _append_model_metrics(row, metrics):
+    """Append typed model diagnostics without overwriting replay-owned fields."""
+    for key in MODEL_METRICS:
+        value = metrics.get(key, float("nan"))
+        if value is None:
+            row[key] = float("nan")
+        elif isinstance(value, (str, bytes)) or not np.isscalar(value):
+            raise TypeError(f"Model metric {key!r} must be numeric, got {type(value).__name__}")
+        else:
+            row[key] = float(value)
+    # Keep a stable CSV schema while preserving descriptive metadata as text.
+    for key in MODEL_TEXT_METRICS:
+        value = metrics.get(key)
+        row[key] = "" if value is None else str(value)
+    return row
+
+
+
 
 
 def config(owner, mbpo):
@@ -175,7 +199,7 @@ def run_native_episode(owner, mbpo):
         e = envelope_counts(np.asarray(callback.real_states), owner.env.unwrapped) if callback.real_states else {'envelope_checked':0,'envelope_violations':0,'envelope_irradiance_saturated':0}
         row.update(real_replay_size=rb.size(),model_replay_size=len(owner.model_pool),model_fits=owner.dynamics.fit_count,
             synthetic_generated=callback.accepted,synthetic_attempted=callback.attempted,synthetic_accepted=callback.accepted,synthetic_rejected=callback.rejected,
-            synthetic_samples_used=int(sum(nm)),real_samples_used=int(sum(nr)),
+            synthetic_samples_used=int(sum(nm)),real_samples_used=int(sum(nr)),actual_synthetic_minibatch_fraction=float(sum(nm)/max(sum(nm)+sum(nr),1)),synthetic_updates=int(sum(n > 0 for n in nm)),
             model_sample_draws_per_pool_item=(float(sum(nm)/max(len(owner.model_pool),1)) if mbpo else 0.0),
             model_reuse_cap_per_episode=(float(rb.max_model_reuse_per_episode) if mbpo else 0.0),
             **callback.diagnostic_counts,
@@ -189,8 +213,7 @@ def run_native_episode(owner, mbpo):
     for k in ('entropy','q_mean','target_mean','critic_grad_norm','actor_grad_norm'):
         row[k] = float('nan')
     if mbpo:
-        for k in MODEL_METRICS:
-            row[k] = float(owner.latest_model_metrics.get(k,float('nan')))
+        _append_model_metrics(row, owner.latest_model_metrics)
         rb.batch_counts.clear()
     path = owner.history_path if mbpo else owner._episode_path
     with path.open('a',newline='',encoding='utf-8') as f:

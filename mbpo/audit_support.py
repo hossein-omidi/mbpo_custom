@@ -267,6 +267,84 @@ def hierarchical(ensemble, states, actions, *, seed, samples=128, chunk=32,
     return np.concatenate(means),np.concatenate(sds),np.concatenate(quantiles,axis=1)
 
 
+def accepted_support_distribution(ensemble, states, actions, *, seed,
+                                  samples=128, chunk=32, min_accepted=8,
+                                  max_std=None):
+    """Summarize raw stochastic predictions after the production support gate.
+
+    Unlike ``hierarchical`` (a clipped descriptive diagnostic), this samples
+    ``clip_to_bounds=False`` and rejects out-of-support draws. It mirrors the
+    learned-channel, epistemic-cutoff and optional GJS rejection rules used by
+    ``StructuredFakeEnv.step(project_to_bounds=False)``. It never projects a
+    rejected draw onto a physical boundary.
+
+    Returned means/quantiles are NaN for rows with fewer than min_accepted
+    retained draws; callers must use the returned ``valid`` mask.
+    """
+    s = np.asarray(states, dtype=np.float32)
+    a = np.asarray(actions, dtype=np.float32)
+    samples, chunk, min_accepted = int(samples), int(chunk), int(min_accepted)
+    if (s.ndim != 2 or not len(s) or a.shape != (len(s), 2)
+            or samples < 1 or chunk < 1 or min_accepted < 1
+            or min_accepted > samples):
+        raise ValueError("Invalid accepted-support prediction grid")
+    if max_std is not None and (not np.isfinite(float(max_std)) or float(max_std) <= 0):
+        raise ValueError("max_std must be finite and positive")
+
+    gjs_valid = np.ones(len(s), dtype=bool)
+    if getattr(ensemble, "gjs_quantile", None) is not None:
+        from MBPO_workspace.src.ensemble_tools import score_and_mean
+        scores, _ = score_and_mean(ensemble, s, a)
+        threshold = getattr(ensemble, "gjs_threshold", None)
+        gjs_valid = (np.zeros(len(s), dtype=bool) if threshold is None
+                     else np.asarray(scores, dtype=float) <= float(threshold))
+
+    means = np.full((len(s), 4), np.nan, dtype=np.float64)
+    quantiles = np.full((4, len(s), 4), np.nan, dtype=np.float64)
+    accepted_counts = np.zeros(len(s), dtype=np.int64)
+    rng = np.random.default_rng(int(seed))
+
+    for start in range(0, len(s), chunk):
+        stop = min(start + chunk, len(s))
+        x = s[start:stop]
+        act = a[start:stop]
+        n = len(x)
+        outcome, uncertainty = ensemble.predict_outcome(
+            np.tile(x, (samples, 1)), np.tile(act, (samples, 1)),
+            stochastic=True, rng=rng, record=False, clip_to_bounds=False)
+        outcome = np.asarray(outcome, dtype=np.float64).reshape(samples, n, 4)
+        uncertainty = np.asarray(uncertainty, dtype=np.float64).reshape(samples, n)
+        raw_next = x[None, :, :3].astype(np.float64) + outcome[:, :, :3]
+        interval_mean = outcome[:, :, 3]
+        valid = (np.isfinite(outcome).all(axis=2)
+                 & np.isfinite(uncertainty) & (uncertainty >= 0)
+                 & np.isfinite(raw_next).all(axis=2)
+                 & ((raw_next >= 0.0) & (raw_next <= 1.0)).all(axis=2)
+                 & np.isfinite(interval_mean)
+                 & (interval_mean >= 0.0) & (interval_mean <= 1.0))
+        if max_std is not None:
+            valid &= uncertainty <= float(max_std)
+        valid &= gjs_valid[start:stop][None, :]
+
+        for j in range(n):
+            values = np.column_stack((raw_next[:, j, :], interval_mean[:, j]))[valid[:, j]]
+            accepted_counts[start + j] = len(values)
+            if len(values) >= min_accepted:
+                means[start + j] = values.mean(axis=0)
+                quantiles[:, start + j, :] = np.quantile(
+                    values, [0.025, 0.05, 0.95, 0.975], axis=0)
+
+    return {
+        "mean": means,
+        "quantiles": quantiles,
+        "accepted_counts": accepted_counts,
+        "acceptance_fraction": accepted_counts.astype(np.float64) / float(samples),
+        "valid": accepted_counts >= min_accepted,
+        "samples_per_transition": samples,
+        "min_accepted_draws": min_accepted,
+    }
+
+
 def conditional_power_rmse(ensemble, states, actions, next_states):
     """Offline teacher-forced electrical-response diagnostic, never used for rollouts."""
     mu,_=ensemble._members(ensemble.power_nets,ensemble.power_elites,

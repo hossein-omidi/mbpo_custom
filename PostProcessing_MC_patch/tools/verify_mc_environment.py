@@ -20,6 +20,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0,str(REPO_ROOT))
 
 from mbpo.geometry10 import MODE, STATE_DIM
+from mbpo.env.simulation_clock import CLOCK
 from datetime import timedelta
 import numpy as np
 
