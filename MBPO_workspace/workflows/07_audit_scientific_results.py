@@ -7,6 +7,12 @@ independent training/test separation, global POA optimality, or confidence cover
 """
 from __future__ import annotations
 
+if __name__ == '__main__':
+    raise SystemExit(
+        'Legacy 117-step scientific audit is incompatible with current Geometry10 multirate reports; '
+        'use the managed PV_experiments workflow and its current scientific checks.'
+    )
+
 import argparse
 from collections import defaultdict
 import csv

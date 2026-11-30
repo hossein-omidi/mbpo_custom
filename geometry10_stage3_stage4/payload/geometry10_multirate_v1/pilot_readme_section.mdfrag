@@ -1,0 +1,53 @@
+## Managed pilot — interpret SAC and MBPO gates correctly
+
+Use a new experiment name after any source, clock, certificate or physical
+preflight change. A completed run is immutable. The manager performs the
+physical preflight automatically and will reject a stale schema-2 or
+source-mismatched convergence report.
+
+```bash
+SPEC=PostProcessing_MC_patch/examples/hypothetical_uncertainty_5pct.json
+NAME=geometry10_stage4_cpu_pilot
+
+python -m PV_experiments.train \
+  --name "$NAME" \
+  --seeds 0 \
+  --epochs 45 \
+  --device cpu \
+  --model-epochs 5 \
+  --model-max-train-samples 5000 \
+  --uncertainty-spec "$SPEC"
+```
+
+With the current 8,000-transition SAC warm-up, a 45-episode run contains
+8,775 real transitions and schedules 1,550 SAC optimizer updates (2 updates
+for each of the 775 post-warm-up real transitions). The model-fit cadence is
+reached at four episode boundaries (42–45), but these are **scheduled fit
+attempts, not guaranteed ensemble fits**.
+
+Stage 2 requires at least eight active selection days and eight active
+acceptance days within the 20% outer model holdout. That requires at least
+16 distinct active holdout days, approximately 80 distinct historical days
+under the nominal 20% split. Episodes can revisit the same weather day, so
+80 episodes are not a guarantee of 80 unique days. A 45-episode run cannot
+normally satisfy this gate; expect the ensemble to remain unfitted and the
+synthetic pool empty. This is an intentional fail-closed behavior, not proof
+that MBPO has learned or that its model is defective.
+
+Therefore:
+- treat 45 episodes as a CPU integration/SAC pilot and a check that MBPO
+  correctly refuses unsupported synthetic data;
+- inspect distinct training days, persistent selection/acceptance counts,
+  fit attempts, model fits, accepted synthetic transitions and actual
+  synthetic minibatch draws;
+- do not weaken the Stage 2 gate to force a model fit;
+- plan a longer pilot only after the physical preflight passes and enough
+  distinct days have accumulated for both holdout roles;
+- compare SAC and MBPO on matched seeds and weather realizations, reporting
+  real interactions, distinct operating days, actual synthetic batch
+  exposure, wall-clock time and paired net energy.
+
+For a one-seed pilot, use the individual training, model and physical
+evaluation representations. Do not request the complete paired learning or
+sample-complexity analysis with only one seed. Multi-seed scientific claims
+require paired seeds and a separate untouched test partition.

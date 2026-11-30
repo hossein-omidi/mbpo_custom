@@ -8,6 +8,24 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# Frozen numerical convergence acceptance protocol shared by the convergence
+# experiment and the real-data managed preflight. Change only with a documented
+# protocol revision and a newly generated certificate.
+MULTIRATE_CONVERGENCE_SCHEMA = 3
+MULTIRATE_CONVERGENCE_TOLERANCES = {
+    'daily_relative': 0.001,
+    'step_p95_wh': 0.05,
+    'min_action_gap_wh': 0.05,
+}
+MULTIRATE_CANDIDATE_RESOLUTIONS_S = (60, 30, 15, 10, 5, 1)
+MULTIRATE_REFERENCE_SECONDS = 1
+MULTIRATE_MIN_SCENARIOS = 24
+MULTIRATE_MIN_DAYS_PER_SEASON = 6
+MULTIRATE_MIN_SOURCE_YEARS = 4
+MULTIRATE_MIN_DRAWS = 2
+MULTIRATE_WEATHER_SAMPLING_SEMANTICS = 'point_sample_assumption'
+
+
 
 def sha_file(path):
     h = hashlib.sha256()
@@ -79,6 +97,26 @@ def dataset_identity(root=ROOT):
     cfg = load_config(require_data=True)
     path = Path(cfg.manifest)
     return nsrdb_dataset_fingerprint(path if path.is_absolute() else Path(root)/path)
+
+
+def physical_preflight_identity(root, uncertainty_sha256, convergence_report):
+    """Canonical identity shared by PV_experiments.train and physical preflight."""
+    from mbpo.env.simulation_clock import CLOCK
+
+    root = Path(root).resolve()
+    report = Path(convergence_report)
+    if not report.is_absolute():
+        report = root / report
+    verifier = root / 'PostProcessing_MC_patch' / 'tools' / 'verify_mc_environment.py'
+    return {
+        'runtime': runtime_identity(root, 'physical'),
+        'dataset': dataset_identity(root),
+        'uncertainty': str(uncertainty_sha256),
+        'clock_contract': CLOCK.contract(),
+        'multirate_convergence_report_sha256': sha_file(report),
+        'physical_preflight_script_sha256': sha_file(verifier),
+        'audit_support_sha256': sha_file(Path(__file__)),
+    }
 
 
 def bind_run(outdir, resume, resolved_mdp):

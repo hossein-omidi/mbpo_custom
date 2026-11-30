@@ -1,0 +1,18 @@
+def physical_preflight_identity(root, uncertainty_sha256, convergence_report):
+    """Canonical identity shared by PV_experiments.train and physical preflight."""
+    from mbpo.env.simulation_clock import CLOCK
+
+    root = Path(root).resolve()
+    report = Path(convergence_report)
+    if not report.is_absolute():
+        report = root / report
+    verifier = root / 'PostProcessing_MC_patch' / 'tools' / 'verify_mc_environment.py'
+    return {
+        'runtime': runtime_identity(root, 'physical'),
+        'dataset': dataset_identity(root),
+        'uncertainty': str(uncertainty_sha256),
+        'clock_contract': CLOCK.contract(),
+        'multirate_convergence_report_sha256': sha_file(report),
+        'physical_preflight_script_sha256': sha_file(verifier),
+        'audit_support_sha256': sha_file(Path(__file__)),
+    }

@@ -7,7 +7,7 @@ JOULES_PER_KWH = 3_600_000.0
 class SimulationClock:
     weather_dt_s: int = 300
     control_dt_s: int = 300
-    integration_dt_s: int = 30
+    integration_dt_s: int = 15
     episode_duration_s: int = 58_500
     episode_start_utc: str = '08:45'
 
@@ -40,4 +40,4 @@ class SimulationClock:
                     reward='integrated_gross_minus_analytic_motor_v1')
 
 # Change only this numerical parameter, after the convergence gate. New run required.
-CLOCK = SimulationClock(integration_dt_s=15)
+CLOCK = SimulationClock()

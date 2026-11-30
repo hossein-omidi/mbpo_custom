@@ -1,0 +1,40 @@
+{
+  "backup_dir": ".geometry10_stage3_stage4_backups/20261130T184614771911Z",
+  "backups": {
+    "MBPO_workspace/tests/test_stage4_convergence_contract.py": null,
+    "MBPO_workspace/tests/test_workflow_audit_v53.py": "MBPO_workspace/tests/test_workflow_audit_v53.py.before",
+    "MBPO_workspace/tests/test_z_mock_end_to_end.py": "MBPO_workspace/tests/test_z_mock_end_to_end.py.before",
+    "MBPO_workspace/workflows/07_audit_scientific_results.py": "MBPO_workspace/workflows/07_audit_scientific_results.py.before",
+    "PV_experiments/train.py": "PV_experiments/train.py.before",
+    "PostProcessing_MC_patch/tools/verify_mc_environment.py": "PostProcessing_MC_patch/tools/verify_mc_environment.py.before",
+    "geometry10_multirate_v1/README.md": "geometry10_multirate_v1/README.md.before",
+    "geometry10_multirate_v1/verify_convergence.py": "geometry10_multirate_v1/verify_convergence.py.before",
+    "mbpo/audit_support.py": "mbpo/audit_support.py.before",
+    "mbpo/env/simulation_clock.py": "mbpo/env/simulation_clock.py.before"
+  },
+  "created_utc": "20261130T184614771911Z",
+  "installed_hashes": {
+    "MBPO_workspace/tests/test_stage4_convergence_contract.py": "ab9be127899d1aaf9cc7c6a968d99fcf083e527648c62bb4f2f6b41ee2b1563a",
+    "MBPO_workspace/tests/test_workflow_audit_v53.py": "c78e367950ab679fc1c63af342fb2f8e3d587f6ec31279002ba5ea82803aa7b0",
+    "MBPO_workspace/tests/test_z_mock_end_to_end.py": "bf9437c09bc9823f56540f4362b7aaf66e06f5370645f6414ff68bf74dc07167",
+    "MBPO_workspace/workflows/07_audit_scientific_results.py": "a17cd2d1bac89dbe6a3c2a22a02007255ea0f543b8697bfaa4479341c1faf7f5",
+    "PV_experiments/train.py": "fa05d900a781eee582866905287c305e50e9b5fbafaa2813b519398222b8cf89",
+    "PostProcessing_MC_patch/tools/verify_mc_environment.py": "001f44bc7d66f015749c369eda95771c1f783606ac5a7353f54ea4ef976cb74c",
+    "geometry10_multirate_v1/README.md": "26b9b8ad0dc2afa2df35527ec286e92ff0a3ea95a5607d8c31a185ee21abdc55",
+    "geometry10_multirate_v1/verify_convergence.py": "926d8a9d41029fac6434b68fe815ec76a1fe765f258436dd6d70c28a609de08a",
+    "mbpo/audit_support.py": "64529e2e30cc2570bf5ff3d291ee0f5e79e4b86cb2822da556f48a923ec632ee",
+    "mbpo/env/simulation_clock.py": "cf51d5c2df6727ed77e63befcd32de2865622c39f2cda252de4e4df2ddc8d575"
+  },
+  "original_hashes": {
+    "MBPO_workspace/tests/test_workflow_audit_v53.py": "417c176e7edac0297f13f699c4a4d5142f32b2640d6ddb332cb0e41cd11577ff",
+    "MBPO_workspace/tests/test_z_mock_end_to_end.py": "7b1b5488c76b76efd867df985df4cadd50013993fb28e13f1f5e4158f1606c44",
+    "MBPO_workspace/workflows/07_audit_scientific_results.py": "7cbcdfc496f1cc2cafc91b4d94d1a9c092573b2f5f1dbccf3a0168a87a50aea0",
+    "PV_experiments/train.py": "80a2211cb0f9f8da58e9ca5d90be58a39b18b8f0cf70922bae965d7db2555c55",
+    "PostProcessing_MC_patch/tools/verify_mc_environment.py": "cd0157ed53bd11e970bbcf0baece420d7ace1018028add98d9bee832124a4728",
+    "geometry10_multirate_v1/README.md": "e355c16a2fb1c27ec2af6a7388759d37fe44034e4f8c119273ab9670eb4b1131",
+    "geometry10_multirate_v1/verify_convergence.py": "243e401a252c572d4d75517c969dc038a5b8571e8608a9b082700d19f0afe36f",
+    "mbpo/audit_support.py": "fa2864b8aa1c10922e85db2a8726db8e0ea53861ad0662ff2a6b022cb8f29e5b",
+    "mbpo/env/simulation_clock.py": "f6a326a83d7c1e28b51ad524b22f8576a519e9761fc1a2222b3f72ad1334c7d5"
+  },
+  "schema": 1
+}

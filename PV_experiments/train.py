@@ -4,7 +4,7 @@ Example: python -m PV_experiments.train --name mc_5pct --seeds 0:4 --epochs 2000
 Subsequently: python -m PV_experiments.train --name mc_5pct
 """
 from __future__ import annotations
-from mbpo.audit_support import runtime_identity, dataset_identity, exclusive_lock, sha_file
+from mbpo.audit_support import exclusive_lock, physical_preflight_identity
 from mbpo.env.simulation_clock import CLOCK
 from mbpo.geometry10 import MODE, STATE_DIM
 import argparse,sys
@@ -39,7 +39,7 @@ def _run_locked(args,root=PROJECT_ROOT):
     if not args.dry_run:
         audit=experiment_dir(cfg,root)/'preflight'/'environment_audit.json'
         verified=False
-        identity={'runtime':runtime_identity(root,'physical'),'dataset':dataset_identity(root),'uncertainty':cfg['uncertainty_sha256'],'clock_contract':CLOCK.contract(),'multirate_convergence_report_sha256':sha_file(root/'multirate_convergence.json')}
+        identity=physical_preflight_identity(root,cfg['uncertainty_sha256'],root/'multirate_convergence.json')
         if audit.exists():
             try:
                 data=read_json(audit)

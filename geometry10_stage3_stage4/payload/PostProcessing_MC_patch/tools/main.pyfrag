@@ -1,0 +1,159 @@
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--uncertainty-spec', required=True)
+    parser.add_argument('--scenario-id', default=None,
+                        help='Optional TRAIN-only historical day for the physical simulator audit')
+    parser.add_argument('--out', default='outputs/monte_carlo_environment_audit.json')
+    parser.add_argument('--convergence-report', default='multirate_convergence.json')
+    args = parser.parse_args(argv)
+
+    repo_root = Path(__file__).resolve().parents[2]
+    if not (repo_root / 'mbpo' / 'env').is_dir() or not (repo_root / 'SAC_workspace' / 'src').is_dir():
+        raise RuntimeError(f'This verifier must be placed inside a complete repository checkout: {repo_root}')
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+
+    from mbpo.env.trajectory_uncertainty import normalized_spec, spec_fingerprint
+    from mbpo.env.simulation_clock import CLOCK, SimulationClock, JOULES_PER_KWH
+    from mbpo.audit_support import (
+        runtime_identity, dataset_identity, sha_file, atomic_json,
+        physical_preflight_identity,
+    )
+    from PV_experiments.core import canonical, sha256
+    from SAC_workspace.src.config.config import load_config
+    from SAC_workspace.src.environment.environment import SACEnvironment
+    from SAC_workspace.src.training.experiment_protocol import build_scenario_protocol
+
+    spec_path = Path(args.uncertainty_spec)
+    if not spec_path.is_absolute():
+        spec_path = repo_root / spec_path
+    spec = normalized_spec(json.loads(spec_path.read_text(encoding='utf-8')))
+    if not spec['enabled']:
+        parser.error('The sensitivity assumption must enable weather uncertainty')
+
+    # Verify that the class default, singleton, environment configuration and
+    # energy conversion all describe one and the same multirate protocol.
+    if (SimulationClock().contract() != CLOCK.contract()
+            or CLOCK.weather_dt_s != CLOCK.control_dt_s
+            or CLOCK.control_dt_s % CLOCK.integration_dt_s
+            or CLOCK.periods != CLOCK.horizon + 1
+            or CLOCK.horizon * CLOCK.control_dt_s != CLOCK.episode_duration_s
+            or not np.isclose(CLOCK.kwh_per_w, CLOCK.control_dt_s / JOULES_PER_KWH,
+                              rtol=0.0, atol=1e-15)):
+        raise RuntimeError('Canonical SimulationClock/default/energy identities are inconsistent')
+
+    cfg = load_config(weather_uncertainty=spec, require_data=True)
+    for label, env_config in (('train', cfg.train_env), ('evaluation', cfg.eval_env)):
+        if (int(env_config.get('periods', -1)) != CLOCK.periods
+                or str(env_config.get('freq')) != CLOCK.freq
+                or str(env_config.get('start_time')) != CLOCK.episode_start_utc):
+            raise RuntimeError(f'{label} environment time-grid configuration differs from CLOCK')
+
+    convergence_path = Path(args.convergence_report)
+    if not convergence_path.is_absolute():
+        convergence_path = repo_root / convergence_path
+    if not convergence_path.is_file():
+        raise RuntimeError('Missing multirate convergence certificate; run geometry10_multirate_v1/verify_convergence.py first')
+    convergence = json.loads(convergence_path.read_text(encoding='utf-8'))
+
+    split = build_scenario_protocol(cfg.manifest, cfg.protocol)
+    certificate_status = validate_convergence_certificate(
+        convergence,
+        clock_contract=CLOCK.contract(),
+        train_ids=set(split['train_ids']),
+        uncertainty_spec_sha256=spec_fingerprint(spec),
+        source_identity=runtime_identity(repo_root, 'physical'),
+        dataset_identity=dataset_identity(repo_root),
+        convergence_script_sha256=sha_file(repo_root / 'geometry10_multirate_v1' / 'verify_convergence.py'),
+        audit_support_sha256=sha_file(repo_root / 'mbpo' / 'audit_support.py'),
+    )
+
+    sid = args.scenario_id or split['train_ids'][len(split['train_ids']) // 2]
+    if sid not in split['train_ids']:
+        parser.error('Use a training-only historical day for the preliminary simulator audit')
+
+    kwargs = dict(cfg.train_env)
+    kwargs.update(randomize_initial_orientation=False, randomize_scenario=False)
+    env = SACEnvironment(kwargs)
+    try:
+        first = one_episode(env, sid, 0)
+        second = one_episode(env, sid, 0)
+        other = one_episode(env, sid, 1)
+    finally:
+        env.close()
+    if first['scripted_moving_steps'] <= 0:
+        raise AssertionError('No nonzero movement exercised')
+    for field in (
+        'weather_profile_sha256', 'boundary_power_sha256',
+        'interval_mean_power_sha256', 'total_gross_kwh', 'total_net_kwh',
+        'scripted_moving_steps', 'max_direct_energy_error_kwh',
+    ):
+        if first[field] != second[field]:
+            raise AssertionError('Fixed-day fixed-draw physical replay is not deterministic: ' + field)
+    if first['weather_profile_sha256'] == other['weather_profile_sha256']:
+        raise AssertionError('Distinct Monte Carlo draw IDs generated an identical weather profile')
+
+    # Independently obtain the nominal unperturbed profile. This checks that the
+    # perturbation mechanism does not mutate or overwrite the NSRDB source.
+    nominal_kwargs = dict(cfg.train_env)
+    nominal_kwargs.pop('weather_uncertainty', None)
+    nominal_kwargs.update(randomize_initial_orientation=False, randomize_scenario=False)
+    baseline = SACEnvironment(nominal_kwargs)
+    try:
+        baseline.seed(819)
+        baseline.reset(scenario_id=sid)
+        raw = baseline.unwrapped.weather_profile.copy(deep=True)
+        physical = baseline.unwrapped
+        from mbpo.geometry10 import hold_action
+        nominal_energy = 0.0
+        for _ in range(CLOCK.horizon):
+            _obs, _reward, _done, info = baseline.step(hold_action(physical.tilt))
+            nominal_energy += float(info['energy_kwh'])
+        if not raw.equals(physical.weather_profile):
+            raise AssertionError('Unperturbed NSRDB weather changed during nominal episode')
+        baseline_profile = {
+            'nominal_gross_kwh': float(nominal_energy),
+            'nominal_input_count': len(raw),
+            'nominal_input_columns': list(raw.columns),
+        }
+    finally:
+        baseline.close()
+
+    report = {
+        'status': 'passed',
+        'observation_mode': MODE,
+        'state_dim': STATE_DIM,
+        'clock_contract': CLOCK.contract(),
+        'multirate_active': True,
+        'multirate_convergence_report_sha256': sha_file(convergence_path),
+        'convergence_certificate_sha256': convergence['certificate_sha256'],
+        'convergence_scenario_coverage': convergence['scenario_coverage'],
+        'convergence_validation': certificate_status,
+        'source': 'real historical TRAIN day plus hypothetical uncertainty realizations',
+        'unperturbed_baseline': baseline_profile,
+        'scenario_id': sid,
+        'fixed_draw_replay': True,
+        'distinct_uncertainty_draws': True,
+        'draw_zero': first,
+        'draw_one': other,
+        'limitations': (
+            'This checks physical simulator wiring and the numerical quadrature contract; '
+            'it does not establish field accuracy or SAC/MBPO learning performance. '
+            'Weather reconstruction remains conditional on the point-sample assumption.'
+        ),
+    }
+    out = Path(args.out)
+    if not out.is_absolute():
+        out = repo_root / out
+    report['audit_identity'] = physical_preflight_identity(
+        repo_root,
+        sha256(canonical(json.loads(spec_path.read_text(encoding='utf-8')))),
+        convergence_path,
+    )
+    atomic_json(out, report)
+    print(
+        f'PASS: {CLOCK.horizon} post-action transitions; {CLOCK.substeps} physical midpoint nodes per decision; '
+        'two-draw convergence certificate and physical energy reconstruction validated'
+    )
+    print('Audit:', out.resolve())
+    return 0

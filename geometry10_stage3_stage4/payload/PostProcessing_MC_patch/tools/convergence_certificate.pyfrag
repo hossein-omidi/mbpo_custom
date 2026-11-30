@@ -1,0 +1,208 @@
+def validate_convergence_certificate(
+    report, *, clock_contract, train_ids, uncertainty_spec_sha256,
+    source_identity, dataset_identity, convergence_script_sha256,
+    audit_support_sha256,
+):
+    """Validate a complete, self-consistent schema-3 numerical certificate.
+
+    This function intentionally performs no filesystem or NSRDB access. The
+    caller supplies freshly computed source/data/spec identities; this makes
+    the contract independently unit-testable and keeps all provenance checks
+    fail-closed.
+    """
+    import math
+    from datetime import date
+    from mbpo.audit_support import (
+        digest, MULTIRATE_CONVERGENCE_SCHEMA,
+        MULTIRATE_CONVERGENCE_TOLERANCES, MULTIRATE_REFERENCE_SECONDS,
+        MULTIRATE_CANDIDATE_RESOLUTIONS_S,
+        MULTIRATE_MIN_SCENARIOS, MULTIRATE_MIN_DAYS_PER_SEASON,
+        MULTIRATE_MIN_SOURCE_YEARS, MULTIRATE_MIN_DRAWS,
+        MULTIRATE_WEATHER_SAMPLING_SEMANTICS,
+    )
+
+    def fail(message):
+        raise ValueError('Invalid multirate convergence certificate: ' + message)
+
+    if not isinstance(report, dict):
+        fail('report must be a JSON object')
+    if report.get('convergence_schema') != MULTIRATE_CONVERGENCE_SCHEMA:
+        fail('unsupported convergence schema')
+    if report.get('clock') != clock_contract:
+        fail('clock differs from active production clock')
+    if report.get('weather_reconstruction') != clock_contract.get('weather_reconstruction'):
+        fail('weather reconstruction contract differs')
+    if report.get('weather_sampling_semantics') != MULTIRATE_WEATHER_SAMPLING_SEMANTICS:
+        fail('weather sampling semantics assumption differs')
+    if report.get('tolerances') != MULTIRATE_CONVERGENCE_TOLERANCES:
+        fail('tolerances differ from the frozen protocol')
+    if report.get('reference_seconds') != MULTIRATE_REFERENCE_SECONDS:
+        fail('reference resolution differs from the frozen protocol')
+    if report.get('source_identity') != source_identity:
+        fail('physical source/runtime identity is stale')
+    if report.get('dataset_identity') != dataset_identity:
+        fail('NSRDB dataset identity is stale')
+    if report.get('uncertainty_spec_sha256') != uncertainty_spec_sha256:
+        fail('uncertainty specification identity differs')
+    if report.get('convergence_script_sha256') != convergence_script_sha256:
+        fail('convergence script identity is stale')
+    if report.get('audit_support_sha256') != audit_support_sha256:
+        fail('shared audit-support source identity is stale')
+
+    claimed_digest = report.get('certificate_sha256')
+    body = {key: value for key, value in report.items() if key != 'certificate_sha256'}
+    if not isinstance(claimed_digest, str) or digest(body) != claimed_digest:
+        fail('certificate digest mismatch')
+
+    scenario_ids = report.get('scenario_ids')
+    if (not isinstance(scenario_ids, list)
+            or any(not isinstance(sid, str) for sid in scenario_ids)
+            or len(scenario_ids) < MULTIRATE_MIN_SCENARIOS
+            or len(scenario_ids) != len(set(scenario_ids))):
+        fail('scenario IDs are missing, duplicated, or insufficient')
+    try:
+        dates = [date.fromisoformat(sid) for sid in scenario_ids]
+    except Exception:
+        fail('scenario IDs must be canonical ISO dates')
+    if any(d.isoformat() != sid for d, sid in zip(dates, scenario_ids)):
+        fail('scenario IDs must use canonical YYYY-MM-DD representation')
+    if not set(scenario_ids).issubset({str(x) for x in train_ids}):
+        fail('convergence scenarios include a non-TRAIN day')
+
+    def season(month):
+        if month in (12, 1, 2):
+            return 0
+        if month in (3, 4, 5):
+            return 1
+        if month in (6, 7, 8):
+            return 2
+        return 3
+
+    season_counts = {
+        str(q): sum(season(d.month) == q for d in dates)
+        for q in range(4)
+    }
+    years = sorted({d.year for d in dates})
+    coverage = report.get('scenario_coverage')
+    if not isinstance(coverage, dict):
+        fail('scenario coverage metadata is missing')
+    if (coverage.get('n_scenarios') != len(scenario_ids)
+            or coverage.get('season_counts') != season_counts
+            or coverage.get('years') != years
+            or coverage.get('n_years') != len(years)):
+        fail('scenario coverage metadata does not match the listed dates')
+    if (len(years) < MULTIRATE_MIN_SOURCE_YEARS
+            or any(season_counts[str(q)] < MULTIRATE_MIN_DAYS_PER_SEASON for q in range(4))):
+        fail('insufficient year/season coverage')
+    diffuse_min = coverage.get('diffuse_fraction_min')
+    diffuse_max = coverage.get('diffuse_fraction_max')
+    diffuse_range = coverage.get('diffuse_fraction_range')
+    if (not all(isinstance(x, (int, float)) and math.isfinite(float(x))
+                for x in (diffuse_min, diffuse_max, diffuse_range))
+            or diffuse_min < 0 or diffuse_max > 1 + 1e-8
+            or diffuse_min > diffuse_max
+            or not math.isclose(float(diffuse_range), float(diffuse_max) - float(diffuse_min),
+                                rel_tol=0.0, abs_tol=1e-9)):
+        fail('invalid diffuse-fraction coverage summary')
+
+    draw_ids = report.get('draw_ids')
+    if (not isinstance(draw_ids, list)
+            or len(draw_ids) < MULTIRATE_MIN_DRAWS
+            or any(type(x) is not int or x < 0 for x in draw_ids)
+            or len(draw_ids) != len(set(draw_ids))):
+        fail('at least two distinct nonnegative uncertainty draws are required')
+    if coverage.get('n_draws') != len(draw_ids):
+        fail('draw coverage count differs from draw IDs')
+
+    integration_seconds = clock_contract.get('integration_dt_s')
+    if type(integration_seconds) is not int or integration_seconds <= MULTIRATE_REFERENCE_SECONDS:
+        fail('active integration resolution is not coarser than the reference')
+    rows = report.get('results')
+    if not isinstance(rows, list) or not rows:
+        fail('per-scenario convergence results are missing')
+
+    steps = set()
+    keyed = {}
+    metric_names = (
+        'cpu_seconds', 'max_daily_relative_gross_error',
+        'max_daily_net_error_wh', 'step_p95_abs_error_wh',
+        'step_max_abs_error_wh', 'action_gap_rmse_wh',
+    )
+    for row in rows:
+        if not isinstance(row, dict):
+            fail('malformed result row')
+        sid = row.get('scenario_id')
+        draw_id = row.get('draw_id')
+        h = row.get('step_seconds')
+        if sid not in scenario_ids or draw_id not in draw_ids or type(h) is not int or h <= 0:
+            fail('result row has an unknown scenario/draw/resolution')
+        if row.get('reference_seconds') != MULTIRATE_REFERENCE_SECONDS:
+            fail('result row uses a different reference resolution')
+        key = (sid, draw_id, h)
+        if key in keyed:
+            fail('duplicate scenario/draw/resolution result')
+        keyed[key] = row
+        steps.add(h)
+        for name in metric_names:
+            value = row.get(name)
+            if not isinstance(value, (int, float)) or not math.isfinite(float(value)) or float(value) < 0:
+                fail('invalid or nonfinite metric ' + name)
+        meaningful = row.get('meaningful_pairs')
+        wrong = row.get('wrong_order_pairs')
+        if (type(meaningful) is not int or type(wrong) is not int
+                or meaningful < 0 or wrong < 0 or wrong > meaningful):
+            fail('invalid action-ordering counts')
+        expected_pass = bool(
+            row['max_daily_relative_gross_error'] <= MULTIRATE_CONVERGENCE_TOLERANCES['daily_relative']
+            and row['step_p95_abs_error_wh'] <= MULTIRATE_CONVERGENCE_TOLERANCES['step_p95_wh']
+            and wrong == 0
+        )
+        if type(row.get('pass')) is not bool or row['pass'] != expected_pass:
+            fail('result pass flag does not match its numerical metrics')
+
+    expected_resolutions = set(MULTIRATE_CANDIDATE_RESOLUTIONS_S) | {integration_seconds}
+    if not expected_resolutions.issubset(steps) or MULTIRATE_REFERENCE_SECONDS not in steps:
+        fail('result grid omits a canonical candidate, reference, or active resolution')
+    control_seconds = clock_contract.get('control_dt_s')
+    if type(control_seconds) is not int or any(control_seconds % h for h in steps):
+        fail('result grid contains a resolution that does not divide the control interval')
+    expected_keys = {
+        (sid, draw_id, h)
+        for sid in scenario_ids for draw_id in draw_ids for h in steps
+    }
+    if set(keyed) != expected_keys:
+        fail('incomplete scenario × draw × resolution result grid')
+
+    # The reference is compared with itself and must have zero numerical error.
+    for sid in scenario_ids:
+        for draw_id in draw_ids:
+            reference = keyed[(sid, draw_id, MULTIRATE_REFERENCE_SECONDS)]
+            for name in ('max_daily_relative_gross_error', 'max_daily_net_error_wh',
+                         'step_p95_abs_error_wh', 'step_max_abs_error_wh',
+                         'action_gap_rmse_wh'):
+                if float(reference[name]) > 1e-12:
+                    fail('reference-resolution row is not a zero-error identity')
+            if reference['wrong_order_pairs'] != 0 or reference['pass'] is not True:
+                fail('reference-resolution row failed its identity check')
+
+    eligible = [
+        h for h in steps if h != MULTIRATE_REFERENCE_SECONDS
+        and all(keyed[(sid, draw_id, h)]['pass']
+                for sid in scenario_ids for draw_id in draw_ids)
+    ]
+    recommended = max(eligible) if eligible else None
+    if report.get('recommended_seconds') != recommended:
+        fail('recommended resolution is inconsistent with per-row results')
+    installed_pass = integration_seconds in eligible
+    if report.get('installed_resolution_pass') is not installed_pass:
+        fail('installed-resolution status is inconsistent with per-row results')
+    if not installed_pass:
+        fail('installed integration resolution failed numerical convergence')
+
+    return {
+        'scenario_count': len(scenario_ids),
+        'draw_count': len(draw_ids),
+        'resolutions_seconds': sorted(steps, reverse=True),
+        'recommended_seconds': recommended,
+        'installed_resolution_pass': installed_pass,
+    }

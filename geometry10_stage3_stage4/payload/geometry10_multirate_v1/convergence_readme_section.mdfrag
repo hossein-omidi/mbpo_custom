@@ -1,0 +1,61 @@
+## Numerical convergence gate — current Stage 4 contract
+
+The active branch clock is 15 s integration, 300 s native weather/control,
+195 decisions and 196 boundary timestamps. The class default and singleton
+must agree. The Stage 4 certificate is schema 3 and is tied to the exact
+physical source, dependencies, NSRDB dataset, uncertainty specification,
+convergence script and active clock.
+
+The managed certificate requires:
+- at least 24 distinct TRAIN days;
+- at least six dates in each meteorological season;
+- at least four source years;
+- at least two deterministic uncertainty draws (default IDs `0,1`);
+- the complete canonical candidate grid `60,30,15,10,5,1` seconds plus the
+  active integration resolution;
+- the frozen engineering tolerances: 0.1% maximum daily relative gross-energy
+  error, step-level absolute-energy p95 ≤ 0.05 Wh, and no action-reward ordering
+  reversal for meaningful gaps ≥ 0.05 Wh.
+
+Run from the repository root after installing the Stage 3/4 overlay:
+
+```bash
+SPEC=PostProcessing_MC_patch/examples/hypothetical_uncertainty_5pct.json
+
+python geometry10_multirate_v1/verify_convergence.py \
+  --uncertainty-spec "$SPEC" \
+  --draw-ids 0,1 \
+  --out multirate_convergence.json
+
+python PostProcessing_MC_patch/tools/verify_mc_environment.py \
+  --uncertainty-spec "$SPEC" \
+  --convergence-report multirate_convergence.json \
+  --out multirate_physical_audit.json
+```
+
+The convergence script selects TRAIN-only days by season. If the manifest
+cannot provide the required source-year/season coverage, supply explicit
+TRAIN-only dates with `--scenario-ids`. A nonzero exit means the installed
+resolution did not pass. Never edit `clock`, `recommended_seconds`,
+`installed_resolution_pass`, the result rows or the certificate digest by
+hand. A 1 s reference is itself a numerical approximation, not exact physics.
+The action-ordering test uses a finite set of probes and is not a global
+optimality guarantee.
+
+**Weather reconstruction remains conditional on the point-sample assumption.**
+The code linearly reconstructs internal values between the native five-minute
+boundary records and preserves the GHI closure residual. The convergence
+experiment cannot determine whether a particular NSRDB product stores point
+samples or five-minute interval averages. Confirm the semantics from the exact
+product metadata. If the records are interval averages, use an
+average-preserving reconstruction before interpreting the internal values as
+physical weather. Internal interpolation does not create actual high-frequency
+weather measurements.
+
+The managed physical preflight independently checks the exact Geometry10
+boundary features, UTC decision/response timestamps, 8-column midpoint weather
+nodes, actuator movement, endpoint power, interval-average power and integrated
+gross energy. It also runs repeated fixed-day/fixed-draw determinism checks and
+a distinct second uncertainty draw. The managed `PV_experiments.train` entrypoint
+reuses a preflight audit only when its full runtime/data/clock/spec/convergence
+identity still matches; otherwise it runs the verifier and fails closed.
