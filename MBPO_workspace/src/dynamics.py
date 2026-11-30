@@ -12,7 +12,7 @@ import math
 import numpy as np
 import torch
 from torch import nn
-from MBPO_workspace.src.ensemble_tools import mlp, gaussian_nll as standard_gaussian_nll, fit_group, fit_with_calibration, apply_gjs_gate
+from MBPO_workspace.src.ensemble_tools import (mlp, gaussian_nll as standard_gaussian_nll, fit_group, fit_with_calibration, apply_gjs_gate, day_balanced_indices, stochastic_reward_metrics)
 from functools import wraps
 
 DYNAMICS_SCHEMA = 7
@@ -76,6 +76,7 @@ class DynamicsEnsemble:
         self.fitted = False
         self.fit_count = 0
         self.last_metrics = {}
+        self.gjs_min_days = 8
 
     @staticmethod
     def make_xy(replay, indices):
@@ -210,6 +211,8 @@ class DynamicsEnsemble:
             'model_train_rows': int(len(train)), 'model_holdout_rows': int(len(holdout)),
             'model_train_scenarios': int(len(np.unique(replay.scenario_ids[train]))),
             'model_holdout_scenarios': int(len(np.unique(replay.scenario_ids[holdout]))),
+            'model_selection_scenarios': int(len(np.unique(replay.scenario_ids[holdout]))),
+            'model_selection_rows': int(len(holdout)),
             'model_elites_weather': list(map(int, we)),
             'model_elites_power': list(map(int, pe)),
             # Selection days are reused for early stopping: do NOT treat these
@@ -218,15 +221,27 @@ class DynamicsEnsemble:
         }
         self.fit_count += 1  # Do not advance on unsuccessful split or model fitting.
         self.fitted = True
-        # Assess the raw stochastic distribution on reserved selection days.
-        # Independent diagnostic RNG: fitting/rollout stream is unaffected.
-        draws,_=self.predict_outcome(states,actions,stochastic=True,
-            rng=np.random.default_rng(12801+self.fit_count),record=False,clip_to_bounds=False)
-        samples=np.column_stack((states[:,:3]+draws[:,:3],draws[:,3]))
-        accepted=np.isfinite(samples).all(1)&((samples>=0)&(samples<=1)).all(1)
-        self.last_metrics['model_holdout_stochastic_acceptance']=float(accepted.mean())
-        if accepted.any():
-            self.last_metrics['model_holdout_accepted_interval_rmse_norm']=float(np.sqrt(np.mean((samples[accepted,3]-truth[accepted,3])**2)))
+        # Evaluate the exact stochastic distribution used by MBPO. A single
+        # draw over all rows is too noisy; use four draws on <=32 chronological
+        # rows per independent selection day. This is a model-selection gate,
+        # not an independent generalization estimate.
+        stoch_idx=day_balanced_indices(replay,holdout,max_per_day=32)
+        stoch_states=np.asarray(replay.states[stoch_idx],np.float32)
+        stoch_actions=np.asarray(replay.actions[stoch_idx],np.float32)
+        sampled=[]; support=[]
+        for draw_id in range(4):
+            outcome,_=self.predict_outcome(stoch_states,stoch_actions,stochastic=True,
+                rng=np.random.default_rng(12801+self.fit_count*100+draw_id),
+                record=False,clip_to_bounds=False)
+            raw=np.column_stack((stoch_states[:,:3]+outcome[:,:3],outcome[:,3]))
+            sampled.append(outcome[:,3])
+            support.append(np.isfinite(raw).all(1)&((raw>=0.)&(raw<=1.)).all(1))
+        self.last_metrics.update(stochastic_reward_metrics(
+            stoch_states,
+            np.asarray(replay.interval_mean_power_norm[stoch_idx],float),
+            np.asarray(replay.scenario_ids[stoch_idx]),
+            np.stack(sampled),np.stack(support),
+            power_norm=POWER_NORM,kwh_per_w=CLOCK.kwh_per_w))
         return dict(self.last_metrics)
 
     @wraps(_fit_base)
@@ -347,6 +362,7 @@ class DynamicsEnsemble:
         data['model_backend'] = 'torch_gaussian_interval_ensemble_v2'
         data['gjs_quantile'] = getattr(self, 'gjs_quantile', None)
         data['gjs_threshold'] = getattr(self, 'gjs_threshold', None)
+        data['gjs_min_days'] = int(getattr(self,'gjs_min_days',8))
         return data
 
     def _load_state_dict_base(self, data):
@@ -388,7 +404,11 @@ class DynamicsEnsemble:
             raise ValueError('Incompatible dynamics backend; start a fresh run')
         if hasattr(self, 'gjs_quantile') and self.gjs_quantile != data.get('gjs_quantile'):
             raise ValueError('GJS calibration configuration changed')
+        saved_min_days=int(data.get('gjs_min_days',8))
+        if int(getattr(self,'gjs_min_days',8))!=saved_min_days:
+            raise ValueError('GJS independent-day minimum changed')
         self._load_state_dict_base(data)
+        self.gjs_min_days=saved_min_days
         self.gjs_quantile = data.get('gjs_quantile')
         self.gjs_threshold = data.get('gjs_threshold')
         if self.gjs_quantile is not None and not 0 < float(self.gjs_quantile) < 1:

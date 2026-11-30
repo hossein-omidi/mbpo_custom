@@ -12,9 +12,14 @@ Requires the local 2018–2024 NSRDB files, pvlib, Gym, PyTorch dependencies
 and existing valid Stage-A environment. Never downloads or modifies sources.
 """
 from __future__ import annotations
-from mbpo.geometry10 import MODE, STATE_DIM
-import argparse,hashlib,json
+import argparse,hashlib,json,sys
 from pathlib import Path
+
+REPO_ROOT=Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0,str(REPO_ROOT))
+
+from mbpo.geometry10 import MODE, STATE_DIM
 from datetime import timedelta
 import numpy as np
 

@@ -22,7 +22,7 @@ from SAC_workspace.src.training.replay_buffer import ReplayBuffer
 from SAC_workspace.src.training.trainer import seed_all
 from MBPO_workspace.src.config import MBPOConfig, config_digest
 from MBPO_workspace.src.dynamics import DynamicsEnsemble,StructuredFakeEnv
-from MBPO_workspace.src.ensemble_tools import calibration_ready
+from MBPO_workspace.src.ensemble_tools import calibration_ready, calibration_counts
 from SAC_workspace.src.training.experiment_protocol import (
     PeriodicEvaluator, build_scenario_protocol, persist_scenario_protocol,
     prepare_run_metadata, finish_run_metadata, canonical_json_sha256,
@@ -92,6 +92,7 @@ class MBPOTrainer:
                 hidden_dim=m.hidden_dim, lr=m.model_lr, device=device, seed=seed + 100,
             )
             self.dynamics.gjs_quantile = m.gjs_quantile
+            self.dynamics.gjs_min_days = int(m.min_holdout_scenarios)
             self.fake_env = StructuredFakeEnv(self.dynamics, self.env)
             self.real_pool = None  # bound to native SB3 replay
             self.model_pool = None  # bound to native SB3 replay
@@ -149,14 +150,27 @@ class MBPOTrainer:
         m = self.cfg.model
         holdout_scenarios = int(self.real_pool.active_holdout_scenario_count)
         train_scenarios = int(self.real_pool.active_train_scenario_count)
-        if (holdout_scenarios < m.min_holdout_scenarios or train_scenarios < m.min_holdout_scenarios
-                or (m.gjs_quantile is not None and not calibration_ready(self.real_pool, m.model_holdout_fraction))):
+        gjs_counts = dict(gjs_selection_days=0,gjs_selection_rows=0,
+                          gjs_calibration_days=0,gjs_calibration_rows=0)
+        gjs_ready=True
+        if m.gjs_quantile is not None:
+            gjs_counts=calibration_counts(self.real_pool,m.model_holdout_fraction)
+            gjs_ready=calibration_ready(self.real_pool,m.model_holdout_fraction,
+                                        min_days=m.min_holdout_scenarios)
+        if (holdout_scenarios < m.min_holdout_scenarios
+                or train_scenarios < m.min_holdout_scenarios or not gjs_ready):
             self.model_pool = ReplayBuffer(capacity=self.model_pool.capacity,
                                            seed=self.seed + 2 + self.dynamics.fit_count)
             self.latest_model_metrics = {
-                'model_skipped': f'Insufficient active whole-day model split: train={train_scenarios}, holdout={holdout_scenarios}',
+                'model_skipped': (
+                    f'Insufficient independent-day split: train={train_scenarios}, '
+                    f'holdout={holdout_scenarios}, GJS selection={gjs_counts["gjs_selection_days"]}, '
+                    f'calibration={gjs_counts["gjs_calibration_days"]}, '
+                    f'required_each={m.min_holdout_scenarios if m.gjs_quantile is not None else 0}'),
                 'model_train_scenarios': train_scenarios,
                 'model_holdout_scenarios': holdout_scenarios,
+                **gjs_counts,
+                'gjs_min_required_days': int(m.min_holdout_scenarios) if m.gjs_quantile is not None else 0,
                 'model_fit_seconds': 0.0, 'model_rollout_seconds': 0.0,
                 'model_attempted': 0, 'model_accepted': 0, 'model_rejected': 0,
             }
@@ -176,11 +190,15 @@ class MBPOTrainer:
                 stats['model_skill_power_vs_persistence'] <= 0
                 or stats['model_skill_interval_mean_power_vs_persistence'] <= 0
                 or stats['model_holdout_stochastic_acceptance'] <= 0
-                or stats['model_skill_all_channels_vs_persistence'] <= 0):
+                or stats['model_skill_all_channels_vs_persistence'] <= 0
+                or not np.isfinite(stats.get('model_holdout_stochastic_reward_skill_vs_persistence',np.nan))
+                or stats['model_holdout_stochastic_reward_skill_vs_persistence'] <= 0
+                or int(stats.get('model_holdout_accepted_days',0)) < int(stats.get('model_selection_scenarios',0))
+                or int(stats.get('model_holdout_min_accepted_draws_per_day',0)) < 8):
             self.model_pool = ReplayBuffer(capacity=self.model_pool.capacity,
                                            seed=self.seed + 2 + self.dynamics.fit_count)
             self.latest_model_metrics.update({
-                'model_skipped': 'Held-out prediction did not beat persistence',
+                'model_skipped': 'Model-selection gate failed: deterministic skill, accepted stochastic reward skill, or per-day support failed',
                 'model_rollout_seconds': 0.0, 'model_attempted': 0,
                 'model_accepted': 0, 'model_rejected': 0,
             })

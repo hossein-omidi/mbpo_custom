@@ -59,9 +59,9 @@ def fit_group(owner,nets,optimizers,xtrain,ytrain,xvalid,yvalid,xmean,xstd,ymean
 
 
 def geometric_js(means,stds):
-    """Mean pairwise geometric Jensen-Shannon divergence of diagonal Gaussians.
-    Inputs E x B x D in a common coordinate system. Standard deviations > 0.
-    For equal covariance, divergence = 1/8 Mahalanobis distance squared.
+    """Mean pairwise Bhattacharyya distance for diagonal Gaussian members.
+    Inputs E x B x D share a coordinate system; standard deviations are positive.
+    This is the geometric-mean/Bhattacharyya form, not ordinary mixture-JSD.
     """
     m=np.asarray(means,np.float64); sd=np.asarray(stds,np.float64)
     if m.ndim!=3 or m.shape!=sd.shape or m.shape[0]<2 or not np.isfinite(m).all() or not np.isfinite(sd).all() or (sd<=0).any():
@@ -77,6 +77,71 @@ def geometric_js(means,stds):
     return np.mean(scores,axis=0)
 
 
+def day_balanced_indices(replay, indices, max_per_day=32):
+    """Select at most max_per_day chronologically spread rows from each day."""
+    idx=np.asarray(indices,dtype=np.int64)
+    if idx.ndim!=1 or not len(idx) or int(max_per_day)<1:
+        raise ValueError('Invalid day-balanced validation indices')
+    ids=np.asarray(replay.scenario_ids[idx])
+    selected=[]
+    for sid in np.unique(ids):
+        rows=np.sort(idx[ids==sid])
+        if len(rows)>int(max_per_day):
+            rows=rows[np.linspace(0,len(rows)-1,num=int(max_per_day),dtype=int)]
+        selected.append(rows)
+    return np.concatenate(selected).astype(np.int64,copy=False)
+
+
+def stochastic_reward_metrics(states,true_interval,scenario_ids,sampled_interval,accepted,*,power_norm,kwh_per_w):
+    """Day-equal-weighted stochastic reward-equivalent error on raw supported draws.
+
+    The actuator cost is deterministic and reconstructed identically in real and
+    synthetic transitions. It therefore cancels in prediction error; gross-energy
+    error is exactly the corresponding net-reward error.
+    """
+    s=np.asarray(states,float); y=np.asarray(true_interval,float); ids=np.asarray(scenario_ids)
+    pred=np.asarray(sampled_interval,float); mask=np.asarray(accepted,bool)
+    if s.ndim!=2 or s.shape[1]<3 or y.shape!=(len(s),) or ids.shape!=(len(s),):
+        raise ValueError('Invalid stochastic reward validation inputs')
+    if pred.ndim!=2 or pred.shape[1]!=len(s) or mask.shape!=pred.shape or not np.isfinite(y).all():
+        raise ValueError('Invalid stochastic draw/support arrays')
+    factor=float(power_norm)*float(kwh_per_w)
+    if not np.isfinite(factor) or factor<=0:
+        raise ValueError('Invalid reward energy conversion')
+    model_mse=[]; persist_mse=[]; interval_mse=[]; accepted_per_day=[]
+    for sid in np.unique(ids):
+        cols=(ids==sid); local=mask[:,cols]
+        accepted_count=int(local.sum()); accepted_per_day.append(accepted_count)
+        if accepted_count < 8:
+            continue
+        truth=np.broadcast_to(y[cols],pred[:,cols].shape)
+        persistence=np.broadcast_to(s[cols,2],pred[:,cols].shape)
+        model_error=(pred[:,cols]-truth)[local]
+        persistence_error=(persistence-truth)[local]
+        model_mse.append(float(np.mean((model_error*factor)**2)))
+        persist_mse.append(float(np.mean((persistence_error*factor)**2)))
+        interval_mse.append(float(np.mean(model_error**2)))
+    if model_mse:
+        model_rmse=float(np.sqrt(np.mean(model_mse)))
+        persist_rmse=float(np.sqrt(np.mean(persist_mse)))
+        interval_rmse=float(np.sqrt(np.mean(interval_mse)))
+        skill=(persist_rmse-model_rmse)/max(persist_rmse,1e-12)
+    else:
+        model_rmse=persist_rmse=interval_rmse=skill=float('nan')
+    return {
+        'model_holdout_stochastic_acceptance':float(mask.mean()),
+        'model_holdout_accepted_interval_rmse_norm':interval_rmse,
+        'model_holdout_stochastic_reward_rmse_kwh':model_rmse,
+        'model_holdout_persistence_reward_rmse_kwh':persist_rmse,
+        'model_holdout_stochastic_reward_skill_vs_persistence':float(skill),
+        'model_holdout_stochastic_draws':int(pred.shape[0]),
+        'model_holdout_stochastic_rows':int(len(s)),
+        'model_holdout_accepted_draws':int(mask.sum()),
+        'model_holdout_accepted_days':int(len(model_mse)),
+        'model_holdout_min_accepted_draws_per_day':int(min(accepted_per_day)) if accepted_per_day else 0,
+    }
+
+
 def calibration_indices(replay, fraction):
     """Fixed, scenario-level partition *inside* the existing model holdout.
     Membership does not change when other days enter or leave the buffer.
@@ -88,12 +153,26 @@ def calibration_indices(replay, fraction):
     return train,holdout[~is_cal],holdout[is_cal]
 
 
-def calibration_ready(replay, fraction):
+def calibration_counts(replay, fraction):
     try:
         _,sel,cal=calibration_indices(replay,fraction)
     except ValueError:
-        return False
-    return min(len(sel),len(cal))>=16 and min(len(np.unique(replay.scenario_ids[sel])),len(np.unique(replay.scenario_ids[cal])))>=2
+        return dict(gjs_selection_days=0,gjs_selection_rows=0,
+                    gjs_calibration_days=0,gjs_calibration_rows=0)
+    return dict(
+        gjs_selection_days=int(len(np.unique(replay.scenario_ids[sel]))) if len(sel) else 0,
+        gjs_selection_rows=int(len(sel)),
+        gjs_calibration_days=int(len(np.unique(replay.scenario_ids[cal]))) if len(cal) else 0,
+        gjs_calibration_rows=int(len(cal)),
+    )
+
+
+def calibration_ready(replay, fraction, min_days=8):
+    counts=calibration_counts(replay,fraction)
+    return (counts['gjs_selection_days']>=int(min_days)
+            and counts['gjs_calibration_days']>=int(min_days)
+            and counts['gjs_selection_rows']>=16
+            and counts['gjs_calibration_rows']>=16)
 
 
 class SelectionReplay:
@@ -116,6 +195,7 @@ def score_and_mean(owner,states,actions):
 
 
 def weighted_day_quantile(scores,ids,q):
+    """Equal-day-weighted empirical quantile; descriptive, not conformal."""
     scores=np.asarray(scores,float); ids=np.asarray(ids)
     if scores.ndim!=1 or scores.shape!=ids.shape or not len(scores) or not np.isfinite(scores).all() or not 0<q<1:
         raise ValueError('Invalid day-weighted calibration')
@@ -128,25 +208,44 @@ def weighted_day_quantile(scores,ids,q):
 def fit_with_calibration(owner,replay,**kwargs):
     q=getattr(owner,'gjs_quantile',None)
     owner.gjs_threshold=None
+    min_days=int(getattr(owner,'gjs_min_days',8))
     if q is None:
-        return owner._fit_base(replay,**kwargs)
+        stats=owner._fit_base(replay,**kwargs)
+        stats.update(gjs_selection_days=0,gjs_selection_rows=0,
+                     gjs_calibration_days=0,gjs_calibration_rows=0,
+                     gjs_min_required_days=0)
+        owner.last_metrics.update(stats)
+        return stats
     frac=kwargs.get('holdout_fraction',.2)
-    if not calibration_ready(replay,frac): raise ValueError('Insufficient independent GJS calibration days')
+    counts=calibration_counts(replay,frac)
+    if not calibration_ready(replay,frac,min_days=min_days):
+        raise ValueError('Insufficient independent GJS days: '
+            f"selection={counts['gjs_selection_days']}, calibration={counts['gjs_calibration_days']}, required_each={min_days}")
     train,sel,cal=calibration_indices(replay,frac)
     stats=owner._fit_base(SelectionReplay(replay,train,sel),**kwargs)
-    # Use real behavior actions, not future data or final policy validation/test days.
+    # Calibration uses only whole days disjoint from model selection; it is not
+    # an untouched test and does not guarantee coverage under policy-action shift.
     scores,pred=score_and_mean(owner,replay.states[cal],replay.actions[cal])
     ids=replay.scenario_ids[cal]
     owner.gjs_threshold=weighted_day_quantile(scores,ids,q)
     accepted=scores<=owner.gjs_threshold
     error=pred[:,2]-replay.next_states[cal,2]
     interval_error=pred[:,3]-replay.interval_mean_power_norm[cal]
-    stats.update(gjs_threshold=owner.gjs_threshold,gjs_calibration_days=int(len(np.unique(ids))),
-                 gjs_calibration_rows=int(len(cal)),gjs_calibration_acceptance=float(accepted.mean()),
-                 gjs_calibration_power_rmse=float(np.sqrt(np.mean(error**2))),
-                 gjs_calibration_interval_rmse=float(np.sqrt(np.mean(interval_error**2))),
-                 gjs_calibration_accepted_interval_rmse=float(np.sqrt(np.mean(interval_error[accepted]**2))),
-                 gjs_calibration_accepted_power_rmse=float(np.sqrt(np.mean(error[accepted]**2))))
+    all_holdout=np.concatenate((sel,cal))
+    stats.update(
+        model_selection_rows=int(len(sel)),
+        model_selection_scenarios=int(len(np.unique(replay.scenario_ids[sel]))),
+        model_holdout_rows=int(len(all_holdout)),
+        model_holdout_scenarios=int(len(np.unique(replay.scenario_ids[all_holdout]))),
+        **counts,
+        gjs_min_required_days=min_days,
+        gjs_threshold=owner.gjs_threshold,
+        gjs_calibration_acceptance=float(accepted.mean()),
+        gjs_calibration_power_rmse=float(np.sqrt(np.mean(error**2))),
+        gjs_calibration_accepted_power_rmse=float(np.sqrt(np.mean(error[accepted]**2))),
+        gjs_calibration_interval_rmse=float(np.sqrt(np.mean(interval_error**2))),
+        gjs_calibration_accepted_interval_rmse=float(np.sqrt(np.mean(interval_error[accepted]**2))),
+    )
     owner.last_metrics.update(stats)
     return stats
 

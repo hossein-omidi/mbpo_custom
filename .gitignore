@@ -35,7 +35,7 @@ target/
 celerybeat-schedule
 *.sage.py
 .venv
-env/
+
 venv/
 ENV/
 .spyderproject
@@ -79,7 +79,7 @@ __pycache__/
 .pytest_cache/
 
 
-evaluation/
+
 training_plots/
 verification/
 

@@ -110,7 +110,7 @@ def _load_training_stats(path: Path) -> dict:
             if math.isfinite(value):
                 vals.append(value)
         result[key] = float(sum(vals)) if vals else None
-    for key in ("model_train_scenarios", "model_holdout_scenarios"):
+    for key in ("model_train_scenarios", "model_holdout_scenarios", "model_selection_scenarios", "model_holdout_accepted_days", "model_holdout_min_accepted_draws_per_day", "gjs_selection_days", "gjs_calibration_days", "model_holdout_stochastic_acceptance", "model_holdout_stochastic_reward_skill_vs_persistence", "model_holdout_stochastic_reward_rmse_kwh", "model_holdout_persistence_reward_rmse_kwh", "model_holdout_accepted_interval_rmse_norm", "gjs_min_required_days"):
         observed = []
         for row in rows:
             try:
@@ -226,6 +226,7 @@ def run_validation(args):
     ensemble = DynamicsEnsemble(num_models=m.num_models, num_elites=m.num_elites,
                                 hidden_dim=m.hidden_dim, lr=m.model_lr,
                                 device=args.device, seed=seed + 100)
+    ensemble.gjs_min_days = int(m.min_holdout_scenarios)
     ensemble.load_state_dict(ckpt["dynamics"])
 
     env = SACEnvironment(cfg.sac.eval_env)
@@ -263,6 +264,8 @@ def run_validation(args):
         _m, _a, _e, _t, holdout_score = ensemble.predict_distribution(holdout_states, holdout_actions)
         holdout_mean,holdout_total,holdout_quantiles=hierarchical(ensemble,holdout_states,holdout_actions,seed=diagnostic_seed(seed,'internal'),include_interval=True)
         internal_metrics = _channel_metrics(holdout_actual_delta, holdout_mean, holdout_total, holdout_quantiles)
+        internal_metrics["n_independent_days"] = int(len(np.unique(real_pool.scenario_ids[holdout_idx])))
+        internal_metrics["n_transitions"] = int(len(holdout_idx))
         internal_meta = [{"scenario_id": real_pool.scenario_names[int(real_pool.scenario_ids[i])],
                           "transition_index": int(i)} for i in holdout_idx]
         internal_rows = _prediction_rows(holdout_actual_delta, holdout_mean,
@@ -371,6 +374,8 @@ def run_validation(args):
         quantiles=np.concatenate(external_quantiles,axis=1)
         disagreement=np.concatenate(external_disagreement,axis=0)
         external_metrics = _channel_metrics(actual_delta, predicted_delta, total_std, quantiles)
+        external_metrics['n_independent_days'] = int(len(set(scenario_ids)))
+        external_metrics['n_transitions'] = int(len(states))
         from mbpo.audit_release import stratified_coverage
         external_metrics['coverage_by_day_and_irradiance']=stratified_coverage(actual_delta,quantiles,next_states,external_meta)
         external_metrics['conditional_power_rmse_norm_actual_next_weather']=conditional_power_rmse(ensemble,states,actions,next_states)
@@ -398,6 +403,7 @@ def run_validation(args):
         cf_power_error = np.asarray([r["power_error_norm"] for r in counterfactual_rows], dtype=float)
         counterfactual_metrics = {
             "n_counterfactual_transitions": len(counterfactual_rows),
+            "n_independent_days": int(len(set(scenario_ids))),
             "reward_rmse_kwh": _rmse(cf_reward_error),
             "reward_mae_kwh": float(np.mean(np.abs(cf_reward_error))),
             "reward_bias_kwh": float(np.mean(cf_reward_error)),
@@ -442,8 +448,8 @@ def run_validation(args):
             "counterfactual_action_test": counterfactual_metrics,
             "training_synthetic_data_accounting": training_generation,
             "interpretation": [
-                "Internal holdout metrics use whole NSRDB days reserved by ScenarioReplayBuffer and never used for ensemble fitting.",
-                "External on-policy metrics use the separate policy-validation scenario partition.",
+                "Internal whole-day holdout rows are used for early stopping and elite selection (and optional GJS calibration); they are model-selection/calibration data, not an untouched final test.",
+                "External on-policy metrics use the separate policy-validation day partition and are the primary independent one-step generalization check; final test days remain reserved for final policy evaluation.",
                 "Counterfactual tests replay the same policy prefix under an identical fixed weather realization, then execute alternative actions in the real simulator.",
                 "The model predicts normalized DNI, DHI, and boundary PV-power deltas plus interval-average power; orientation, solar ephemeris and remaining horizon are reconstructed by the structured fake environment.",
                 "Predictive coverage uses empirical quantiles of hierarchical clipped weather and power samples; total SD is not epistemic uncertainty. Ensemble disagreement remains the deterministic plug-in diagnostic.",

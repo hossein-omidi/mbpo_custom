@@ -69,7 +69,7 @@ def test_model_supervised_label_not_endpoint_and_schema():
     replay=SimpleNamespace(states=s,actions=hold_action(30.)[None],next_states=n,interval_mean_power_norm=np.array([.07]))
     xw,yw,xp,yp=DynamicsEnsemble.make_xy(replay,np.array([0]))
     assert yp.shape==(1,2);np.testing.assert_allclose(yp,[ [.03,.07] ],atol=1e-7)
-    m=DynamicsEnsemble(num_models=2,num_elites=1,hidden_dim=8,seed=8,device='cpu')
+    m=DynamicsEnsemble(num_models=3,num_elites=2,hidden_dim=8,seed=8,device='cpu')
     assert m.power_ymean.shape==(2,)
     ck=m.state_dict();assert ck['schema']==7;ck['schema']=6
     with pytest.raises(ValueError):m.load_state_dict(ck)

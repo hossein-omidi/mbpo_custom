@@ -116,8 +116,10 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
     requested=sorted(seeds) if seeds is not None else None
     if path.exists():
         cfg=load_experiment(name,root)
-        if not dry_run and (cfg.get('training_runtime')!=runtime_identity(root) or cfg.get('dataset_identity')!=dataset_identity(root)):
-            raise ValueError('Experiment source/dataset changed or predates audit patch; use a new experiment name')
+        if cfg.get('training_runtime') is None or cfg.get('dataset_identity') is None:
+            raise ValueError('Existing experiment predates source/data provenance; use a new experiment name')
+        if cfg.get('training_runtime')!=runtime_identity(root) or cfg.get('dataset_identity')!=dataset_identity(root):
+            raise ValueError('Experiment source/dataset changed; use a new experiment name')
         if device is not None and cfg['device']!=device:
             raise ValueError('Device differs from frozen experiment configuration; use a new experiment name')
         for field,value in [('epochs',epochs),('model_epochs',model_epochs),

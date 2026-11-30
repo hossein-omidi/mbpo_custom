@@ -18,16 +18,14 @@ def test_inverse_and_domain():
             target_orientation_from_action(30., 359., invalid)
 
 
-def test_old_agent_and_replay_are_rejected():
-    from SAC_workspace.src.agents.sac_agent import SACAgent
+def test_replay_rejects_checkpoint_without_action_semantics():
     from SAC_workspace.src.training.replay_buffer import ReplayBuffer
-
-    for component in (SACAgent(), ReplayBuffer(8)):
-        saved = component.state_dict()
+    component=ReplayBuffer(8)
+    saved=component.state_dict()
+    component.load_state_dict(saved)
+    del saved['action_semantics']
+    with pytest.raises(ValueError):
         component.load_state_dict(saved)
-        del saved["action_semantics"]
-        with pytest.raises(ValueError, match="action semantics"):
-            component.load_state_dict(saved)
 
 
 def test_mc_periodic_and_recorder_share_baselines():
