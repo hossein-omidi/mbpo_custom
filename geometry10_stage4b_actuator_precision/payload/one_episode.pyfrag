@@ -1,0 +1,222 @@
+def one_episode(env, sid, rid):
+    import pandas as pd
+    from mbpo.geometry10 import (
+        STATE_DIM, POWER_NORM, IRRADIANCE_NORM, check_batch,
+        SOLAR, solar_features, pose_transition,
+    )
+    from mbpo.env.interval_physics import NODE_FIELDS, evaluate_nodes
+    from mbpo.env.simulation_clock import CLOCK, JOULES_PER_KWH
+    from mbpo.audit_support import envelope_counts
+
+    env.seed(819)
+    obs = env.reset(scenario_id=sid, realization_id=rid)
+    u = env.unwrapped
+    if not bool(getattr(u, 'multirate_enabled', False)):
+        raise AssertionError('Physical preflight did not activate multirate integration')
+    if env.resolved_mdp.get('interval_physics') != CLOCK.contract():
+        raise AssertionError('Resolved MDP clock contract differs from the shared clock')
+    if env.horizon != CLOCK.horizon or obs.shape != (STATE_DIM,) or env.action_space.shape != (2,):
+        raise AssertionError('Wrong Geometry10 dimensions or canonical episode horizon')
+
+    signature = str(u._weather_profile_sha256)
+    if not signature or signature == 'None':
+        raise AssertionError('Missing weather fingerprint')
+    baseline = u.weather_profile.copy(deep=True)
+    boundary_power = []
+    interval_mean_power = []
+    gross = []
+    cost = []
+    clock = []
+    albedo = []
+    checked = violations = saturated = 0
+    moving_steps = 0
+    max_power_gap = 0.0
+    max_direct_energy_error = 0.0
+
+    for t in range(CLOCK.horizon):
+        before = np.asarray(obs, dtype=np.float32).copy()
+        action = np.array(
+            [.7, .8] if t % 4 == 0 else [-.5, -.6] if t % 4 == 1 else [0., 0.],
+            dtype=np.float32,
+        )
+        tilt, panel_azimuth, tau, state_delta_tilt, state_delta_azimuth, terminal = pose_transition(
+            before[None, :], action[None, :], CLOCK.horizon
+        )
+
+        # The policy observation is float32. Preserve the simulator's exact
+        # physical pose for actuator timing, motor cost and midpoint quadrature.
+        physical_motion = expected_actuator_motion(u, action)
+        physical_start_tilt = physical_motion['start_tilt_deg']
+        physical_start_azimuth = physical_motion['start_azimuth_deg']
+        physical_delta_tilt = physical_motion['delta_tilt_deg']
+        physical_delta_azimuth = physical_motion['delta_azimuth_deg']
+        if not np.allclose(
+            [float(state_delta_tilt[0]), float(state_delta_azimuth[0])],
+            [physical_delta_tilt, physical_delta_azimuth],
+            rtol=0.0, atol=2e-5,
+        ):
+            raise AssertionError('Geometry10 float32 state and physical actuator deltas disagree')
+
+        obs, reward, done, info = env.step(action)
+
+        nodes = np.asarray(info.get('integration_weather_nodes'), dtype=float)
+        if (info.get('integration_dt_s') != CLOCK.integration_dt_s
+                or info.get('control_dt_s') != CLOCK.control_dt_s
+                or nodes.shape != (CLOCK.substeps, len(NODE_FIELDS))
+                or not np.isfinite(nodes).all()):
+            raise AssertionError('Step info does not match the exact midpoint-weather schema/clock')
+
+        # NODE_FIELDS: zenith, solar azimuth, DNI, GHI, DHI, air temperature,
+        # wind speed, and recorded albedo.
+        zenith, sun_azimuth, dni, ghi, dhi, air, wind, rho = nodes.T
+        if ((zenith < 0).any() or (zenith > 180).any()
+                or (sun_azimuth < 0).any() or (sun_azimuth > 360).any()
+                or (dni < 0).any() or (ghi < 0).any() or (dhi < 0).any()
+                or (wind < 0).any() or (rho < 0).any() or (rho > 1).any()
+                or (ghi + 1e-8 < dhi).any()):
+            raise AssertionError('Midpoint weather nodes violate physical support')
+
+        if (not np.allclose(obs[3:6], np.r_[tilt, panel_azimuth[0]], rtol=0, atol=4e-5)
+                or not np.isclose(obs[-1], tau[0], atol=1e-7)
+                or bool(done) != bool(terminal[0])):
+            raise AssertionError('Scripted movement pose/horizon parity failed')
+
+        expected_cost = physical_motion['movement_cost_kwh']
+        expected_movement_seconds = physical_motion['movement_seconds']
+        if (not np.isclose(float(info['delta_tilt_deg']), physical_delta_tilt, rtol=0, atol=1e-10)
+                or not np.isclose(float(info['delta_azimuth_deg']), physical_delta_azimuth, rtol=0, atol=1e-10)
+                or not np.isclose(float(info['movement_cost']), expected_cost, rtol=0, atol=1e-10)
+                or not np.isclose(float(info['movement_seconds']), expected_movement_seconds,
+                                  rtol=0, atol=1e-9)
+                or not np.isclose(float(u.tilt), physical_motion['target_tilt_deg'], rtol=0, atol=1e-10)
+                or not np.isclose(float(u.azimuth), physical_motion['target_azimuth_deg'], rtol=0, atol=1e-10)):
+            raise AssertionError('Analytical actuator target/cost/duration mismatch')
+        moving_steps += int(abs(physical_delta_tilt) + abs(physical_delta_azimuth) > 1e-6)
+
+        expected_decision = u.times[t]
+        expected_response = u.times[t + 1]
+        decision = pd.Timestamp(info['decision_timestamp_utc'])
+        response = pd.Timestamp(info['response_timestamp_utc'])
+        actual = pd.Timestamp(info['timestamp_utc_iso'])
+        for stamp in (decision, response, actual):
+            if stamp.utcoffset() is None or stamp.utcoffset().total_seconds() != 0:
+                raise AssertionError('Decision/response timestamp must be explicitly UTC')
+        if (decision != expected_decision or response != expected_response
+                or actual != expected_response
+                or (response - decision).total_seconds() != CLOCK.control_dt_s):
+            raise AssertionError('Decision/response timestamps do not align with the canonical five-minute grid')
+        if t and (actual - clock[-1]).total_seconds() != CLOCK.control_dt_s:
+            raise AssertionError('Wrong five-minute response-time interval')
+        if bool(done) != (t == CLOCK.horizon - 1):
+            raise AssertionError('Wrong terminal signal')
+        if info['weather_profile_sha256'] != signature:
+            raise AssertionError('Weather realization changed within an episode')
+
+        boundary = float(info['power_dc_w'])
+        reported_boundary = float(info['boundary_power_w'])
+        mean_power = float(info['interval_mean_power_w'])
+        energy = float(info['energy_kwh'])
+        movement = float(info['movement_cost'])
+        if not all(np.isfinite(v) for v in (boundary, reported_boundary, mean_power, energy, movement, float(reward))):
+            raise AssertionError('Nonfinite endpoint power, interval power, energy, or reward')
+        if boundary < 0 or mean_power < 0 or energy < 0 or movement < 0:
+            raise AssertionError('Negative physical power or energy')
+        if not np.isclose(boundary, reported_boundary, rtol=0, atol=1e-9):
+            raise AssertionError('Boundary power and endpoint power fields disagree')
+
+        # Reconstruct the exact sequential tilt-first actuator path independently
+        # from the saved action and pre-action Geometry10 pose, then integrate
+        # the saved midpoint weather nodes. This checks the interval-energy
+        # label; it does not substitute endpoint power for interval-average power.
+        initial_tilt = physical_start_tilt
+        initial_azimuth = physical_start_azimuth
+        midpoints = (np.arange(CLOCK.substeps, dtype=float) + 0.5) * CLOCK.integration_dt_s
+        tilt_motion_seconds = abs(physical_delta_tilt) / u.slew_rate_tilt_deg_s
+        midpoint_tilt = (
+            initial_tilt
+            + np.sign(physical_delta_tilt)
+            * np.minimum(u.slew_rate_tilt_deg_s * midpoints, abs(physical_delta_tilt))
+        )
+        midpoint_azimuth = (
+            initial_azimuth
+            + np.sign(physical_delta_azimuth)
+            * np.minimum(
+                u.slew_rate_azimuth_deg_s * np.maximum(midpoints - tilt_motion_seconds, 0.0),
+                abs(physical_delta_azimuth),
+            )
+        ) % 360.0
+        midpoint_power, _, _ = evaluate_nodes(u, nodes, midpoint_tilt, midpoint_azimuth)
+        direct_energy = float(
+            np.sum(midpoint_power, dtype=np.float64) * CLOCK.integration_dt_s / JOULES_PER_KWH
+        )
+        direct_mean = float(np.mean(midpoint_power))
+        if (not np.isclose(energy, direct_energy, rtol=2e-8, atol=1e-10)
+                or not np.isclose(mean_power, direct_mean, rtol=2e-8, atol=1e-8)):
+            raise AssertionError('Integrated midpoint PV power does not reproduce interval energy/mean-power labels')
+        if not np.isclose(energy, mean_power * CLOCK.kwh_per_w, rtol=0, atol=1e-10):
+            raise AssertionError('Interval-average power to five-minute energy conversion is incorrect')
+        if not np.isclose(float(reward), energy - movement, rtol=0, atol=1e-10):
+            raise AssertionError('Net-energy reward identity failed')
+        max_direct_energy_error = max(max_direct_energy_error, abs(energy - direct_energy))
+        max_power_gap = max(max_power_gap, abs(boundary - mean_power))
+
+        if getattr(u, 'observation_noise_std', 0.0) == 0.0:
+            if (not np.isclose(float(obs[0]) * IRRADIANCE_NORM, float(info['dni_wm2']), rtol=0, atol=2e-3)
+                    or not np.isclose(float(obs[1]) * IRRADIANCE_NORM, float(info['dhi_wm2']), rtol=0, atol=2e-3)
+                    or not np.isclose(float(obs[2]) * POWER_NORM, boundary, rtol=0, atol=2e-3)):
+                raise AssertionError('Geometry10 boundary weather/power features disagree with physical telemetry')
+
+        if float(info['dhi_wm2']) > float(info['ghi_wm2']) + 1e-8:
+            raise AssertionError('Physical GHI>=DHI bound violated')
+        if not 0 <= float(info['surface_albedo']) <= 1:
+            raise AssertionError('Albedo out of physical bounds')
+        if any(float(info[x]) < 0 for x in ('dni_wm2', 'dhi_wm2', 'ghi_wm2', 'wind_speed_m_s')):
+            raise AssertionError('Negative irradiance or wind after perturbation')
+        check_batch(obs)
+        if not np.allclose(
+            obs[SOLAR],
+            solar_features(info['solar_zenith_deg'], info['solar_azimuth_deg']),
+            atol=1e-6, rtol=0,
+        ):
+            raise AssertionError('Observed solar geometry disagrees with physical timestamp')
+
+        boundary_power.append(boundary)
+        interval_mean_power.append(mean_power)
+        gross.append(energy)
+        cost.append(movement)
+        clock.append(actual)
+        albedo.append(float(info['surface_albedo']))
+        if max(float(info['dni_wm2']), float(info['dhi_wm2'])) >= 2000.0:
+            saturated += 1
+        else:
+            counts = envelope_counts(obs[None, :], u)
+            checked += counts['envelope_checked']
+            violations += counts['envelope_violations']
+
+    if len(clock) != CLOCK.horizon or str(clock[-1].date()) == str(clock[0].date()):
+        raise AssertionError('Canonical full-day midnight rollover was not observed')
+    if not baseline.equals(u.weather_profile):
+        raise AssertionError('Weather changed after reset during episode; expected a frozen exogenous trajectory')
+
+    return {
+        'scenario_id': sid,
+        'realization_id': rid,
+        'weather_profile_sha256': signature,
+        'weather_realization_seed': int(u._weather_realization_seed),
+        'first_post_action_utc': clock[0].isoformat(),
+        'last_post_action_utc': clock[-1].isoformat(),
+        'total_gross_kwh': float(sum(gross)),
+        'total_move_kwh': float(sum(cost)),
+        'total_net_kwh': float(sum(gross) - sum(cost)),
+        'boundary_power_sha256': hashlib.sha256(np.asarray(boundary_power, dtype='<f8').tobytes()).hexdigest(),
+        'interval_mean_power_sha256': hashlib.sha256(np.asarray(interval_mean_power, dtype='<f8').tobytes()).hexdigest(),
+        'max_boundary_interval_power_gap_w': float(max_power_gap),
+        'max_direct_energy_error_kwh': float(max_direct_energy_error),
+        'scripted_moving_steps': moving_steps,
+        'sample_count': len(gross),
+        'real_envelope_checked': checked,
+        'real_envelope_violations': violations,
+        'real_irradiance_saturated': saturated,
+        'max_closure_residual_wm2': float(u._weather_uncertainty_diagnostics.get('max_post_closure_residual_wm2', 0)),
+        'projection_count': int(u._weather_uncertainty_diagnostics.get('clip_count', 0)),
+    }

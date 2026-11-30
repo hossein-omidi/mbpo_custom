@@ -1,0 +1,49 @@
+def expected_actuator_motion(env, action):
+    """Compute actuator expectations from the simulator's full-precision pose.
+
+    Geometry10 observations are float32 encodings. They are appropriate for the
+    policy transition contract, but must not be decoded to audit sub-microsecond
+    physical movement durations.
+    """
+    from mbpo.geometry10 import target_orientation_from_action
+    from mbpo.env.pvlib_physics import actuator_movement_cost_kwh
+    from mbpo.env.simulation_clock import CLOCK
+
+    if getattr(env, 'movement_cost_mode', None) != 'geometry':
+        raise AssertionError('Geometry10 physical audit requires geometry movement cost')
+
+    start_tilt = float(env.tilt)
+    start_azimuth = float(env.azimuth)
+    target_tilt, target_azimuth, delta_tilt, delta_azimuth = (
+        target_orientation_from_action(start_tilt, start_azimuth, action)
+    )
+    movement_seconds = (
+        abs(float(delta_tilt)) / float(env.slew_rate_tilt_deg_s)
+        + abs(float(delta_azimuth)) / float(env.slew_rate_azimuth_deg_s)
+    )
+    movement_cost = actuator_movement_cost_kwh(
+        float(delta_tilt),
+        float(delta_azimuth),
+        actuator_power_w=float(env.actuator_power_w),
+        slew_rate_tilt_deg_s=float(env.slew_rate_tilt_deg_s),
+        slew_rate_azimuth_deg_s=float(env.slew_rate_azimuth_deg_s),
+        scale=float(env.movement_penalty),
+    )
+    if not np.isfinite([start_tilt, start_azimuth, target_tilt, target_azimuth,
+                        delta_tilt, delta_azimuth, movement_seconds, movement_cost]).all():
+        raise AssertionError('Nonfinite actuator expectation')
+    if movement_seconds > CLOCK.control_dt_s + 1e-8:
+        raise AssertionError('Actuator movement exceeds the canonical control interval')
+
+    return {
+        'start_tilt_deg': start_tilt,
+        'start_azimuth_deg': start_azimuth,
+        'target_tilt_deg': float(target_tilt),
+        'target_azimuth_deg': float(target_azimuth),
+        'delta_tilt_deg': float(delta_tilt),
+        'delta_azimuth_deg': float(delta_azimuth),
+        'movement_seconds': float(movement_seconds),
+        'movement_cost_kwh': float(movement_cost),
+    }
+
+

@@ -234,15 +234,62 @@ def validate_convergence_certificate(
         'installed_resolution_pass': installed_pass,
     }
 
+def expected_actuator_motion(env, action):
+    """Compute actuator expectations from the simulator's full-precision pose.
+
+    Geometry10 observations are float32 encodings. They are appropriate for the
+    policy transition contract, but must not be decoded to audit sub-microsecond
+    physical movement durations.
+    """
+    from mbpo.geometry10 import target_orientation_from_action
+    from mbpo.env.pvlib_physics import actuator_movement_cost_kwh
+    from mbpo.env.simulation_clock import CLOCK
+
+    if getattr(env, 'movement_cost_mode', None) != 'geometry':
+        raise AssertionError('Geometry10 physical audit requires geometry movement cost')
+
+    start_tilt = float(env.tilt)
+    start_azimuth = float(env.azimuth)
+    target_tilt, target_azimuth, delta_tilt, delta_azimuth = (
+        target_orientation_from_action(start_tilt, start_azimuth, action)
+    )
+    movement_seconds = (
+        abs(float(delta_tilt)) / float(env.slew_rate_tilt_deg_s)
+        + abs(float(delta_azimuth)) / float(env.slew_rate_azimuth_deg_s)
+    )
+    movement_cost = actuator_movement_cost_kwh(
+        float(delta_tilt),
+        float(delta_azimuth),
+        actuator_power_w=float(env.actuator_power_w),
+        slew_rate_tilt_deg_s=float(env.slew_rate_tilt_deg_s),
+        slew_rate_azimuth_deg_s=float(env.slew_rate_azimuth_deg_s),
+        scale=float(env.movement_penalty),
+    )
+    if not np.isfinite([start_tilt, start_azimuth, target_tilt, target_azimuth,
+                        delta_tilt, delta_azimuth, movement_seconds, movement_cost]).all():
+        raise AssertionError('Nonfinite actuator expectation')
+    if movement_seconds > CLOCK.control_dt_s + 1e-8:
+        raise AssertionError('Actuator movement exceeds the canonical control interval')
+
+    return {
+        'start_tilt_deg': start_tilt,
+        'start_azimuth_deg': start_azimuth,
+        'target_tilt_deg': float(target_tilt),
+        'target_azimuth_deg': float(target_azimuth),
+        'delta_tilt_deg': float(delta_tilt),
+        'delta_azimuth_deg': float(delta_azimuth),
+        'movement_seconds': float(movement_seconds),
+        'movement_cost_kwh': float(movement_cost),
+    }
+
 def one_episode(env, sid, rid):
     import pandas as pd
     from mbpo.geometry10 import (
         STATE_DIM, POWER_NORM, IRRADIANCE_NORM, check_batch,
-        SOLAR, solar_features, pose_transition, azimuth,
+        SOLAR, solar_features, pose_transition,
     )
     from mbpo.env.interval_physics import NODE_FIELDS, evaluate_nodes
     from mbpo.env.simulation_clock import CLOCK, JOULES_PER_KWH
-    from mbpo.env.pvlib_physics import actuator_movement_cost_kwh
     from mbpo.audit_support import envelope_counts
 
     env.seed(819)
@@ -276,9 +323,24 @@ def one_episode(env, sid, rid):
             [.7, .8] if t % 4 == 0 else [-.5, -.6] if t % 4 == 1 else [0., 0.],
             dtype=np.float32,
         )
-        tilt, panel_azimuth, tau, delta_tilt, delta_azimuth, terminal = pose_transition(
+        tilt, panel_azimuth, tau, state_delta_tilt, state_delta_azimuth, terminal = pose_transition(
             before[None, :], action[None, :], CLOCK.horizon
         )
+
+        # The policy observation is float32. Preserve the simulator's exact
+        # physical pose for actuator timing, motor cost and midpoint quadrature.
+        physical_motion = expected_actuator_motion(u, action)
+        physical_start_tilt = physical_motion['start_tilt_deg']
+        physical_start_azimuth = physical_motion['start_azimuth_deg']
+        physical_delta_tilt = physical_motion['delta_tilt_deg']
+        physical_delta_azimuth = physical_motion['delta_azimuth_deg']
+        if not np.allclose(
+            [float(state_delta_tilt[0]), float(state_delta_azimuth[0])],
+            [physical_delta_tilt, physical_delta_azimuth],
+            rtol=0.0, atol=2e-5,
+        ):
+            raise AssertionError('Geometry10 float32 state and physical actuator deltas disagree')
+
         obs, reward, done, info = env.step(action)
 
         nodes = np.asarray(info.get('integration_weather_nodes'), dtype=float)
@@ -303,22 +365,17 @@ def one_episode(env, sid, rid):
                 or bool(done) != bool(terminal[0])):
             raise AssertionError('Scripted movement pose/horizon parity failed')
 
-        expected_cost = actuator_movement_cost_kwh(
-            float(delta_tilt[0]), float(delta_azimuth[0]),
-            actuator_power_w=u.actuator_power_w,
-            slew_rate_tilt_deg_s=u.slew_rate_tilt_deg_s,
-            slew_rate_azimuth_deg_s=u.slew_rate_azimuth_deg_s,
-            scale=u.movement_penalty,
-        )
-        expected_movement_seconds = (
-            abs(float(delta_tilt[0])) / u.slew_rate_tilt_deg_s
-            + abs(float(delta_azimuth[0])) / u.slew_rate_azimuth_deg_s
-        )
-        if (not np.isclose(float(info['movement_cost']), expected_cost, rtol=0, atol=1e-10)
+        expected_cost = physical_motion['movement_cost_kwh']
+        expected_movement_seconds = physical_motion['movement_seconds']
+        if (not np.isclose(float(info['delta_tilt_deg']), physical_delta_tilt, rtol=0, atol=1e-10)
+                or not np.isclose(float(info['delta_azimuth_deg']), physical_delta_azimuth, rtol=0, atol=1e-10)
+                or not np.isclose(float(info['movement_cost']), expected_cost, rtol=0, atol=1e-10)
                 or not np.isclose(float(info['movement_seconds']), expected_movement_seconds,
-                                  rtol=0, atol=1e-9)):
-            raise AssertionError('Analytical actuator movement cost/duration mismatch')
-        moving_steps += int(abs(delta_tilt[0]) + abs(delta_azimuth[0]) > 1e-6)
+                                  rtol=0, atol=1e-9)
+                or not np.isclose(float(u.tilt), physical_motion['target_tilt_deg'], rtol=0, atol=1e-10)
+                or not np.isclose(float(u.azimuth), physical_motion['target_azimuth_deg'], rtol=0, atol=1e-10)):
+            raise AssertionError('Analytical actuator target/cost/duration mismatch')
+        moving_steps += int(abs(physical_delta_tilt) + abs(physical_delta_azimuth) > 1e-6)
 
         expected_decision = u.times[t]
         expected_response = u.times[t + 1]
@@ -355,21 +412,21 @@ def one_episode(env, sid, rid):
         # from the saved action and pre-action Geometry10 pose, then integrate
         # the saved midpoint weather nodes. This checks the interval-energy
         # label; it does not substitute endpoint power for interval-average power.
-        initial_tilt = float(before[3] * 90.0)
-        initial_azimuth = float(azimuth(before[4:6]))
+        initial_tilt = physical_start_tilt
+        initial_azimuth = physical_start_azimuth
         midpoints = (np.arange(CLOCK.substeps, dtype=float) + 0.5) * CLOCK.integration_dt_s
-        tilt_motion_seconds = abs(float(delta_tilt[0])) / u.slew_rate_tilt_deg_s
+        tilt_motion_seconds = abs(physical_delta_tilt) / u.slew_rate_tilt_deg_s
         midpoint_tilt = (
             initial_tilt
-            + np.sign(float(delta_tilt[0]))
-            * np.minimum(u.slew_rate_tilt_deg_s * midpoints, abs(float(delta_tilt[0])))
+            + np.sign(physical_delta_tilt)
+            * np.minimum(u.slew_rate_tilt_deg_s * midpoints, abs(physical_delta_tilt))
         )
         midpoint_azimuth = (
             initial_azimuth
-            + np.sign(float(delta_azimuth[0]))
+            + np.sign(physical_delta_azimuth)
             * np.minimum(
                 u.slew_rate_azimuth_deg_s * np.maximum(midpoints - tilt_motion_seconds, 0.0),
-                abs(float(delta_azimuth[0])),
+                abs(physical_delta_azimuth),
             )
         ) % 360.0
         midpoint_power, _, _ = evaluate_nodes(u, nodes, midpoint_tilt, midpoint_azimuth)

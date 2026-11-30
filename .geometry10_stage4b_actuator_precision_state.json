@@ -1,0 +1,13 @@
+{
+  "backup_dir": "geometry10_stage4b_actuator_precision/backups/20261130T191618455285Z",
+  "backups": {
+    "MBPO_workspace/tests/test_stage4_actuator_audit.py": null,
+    "PostProcessing_MC_patch/tools/verify_mc_environment.py": "PostProcessing_MC_patch/tools/verify_mc_environment.py.before"
+  },
+  "created_utc": "20261130T191618455285Z",
+  "installed_hashes": {
+    "MBPO_workspace/tests/test_stage4_actuator_audit.py": "42194e02e5ce42237fae5e1d0abc5f94d733b0e8a7e37480da0cfefd6484dd74",
+    "PostProcessing_MC_patch/tools/verify_mc_environment.py": "66bb30de3f947a07e1698796e6407b0c0f2d16d954d18345dd86c5d6b1b7be1d"
+  },
+  "schema": 1
+}
