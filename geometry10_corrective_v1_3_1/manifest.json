@@ -1,0 +1,14 @@
+{
+  "patch": "geometry10_corrective_v1_3_1",
+  "repairs": [
+    "Fix escaped triple-quote docstring in generated MBPO ensemble calibration_indices",
+    "Fix v1.3 installer balanced_split template to use comments instead of nested docstrings",
+    "Add compile-only syntax preflight before installer writes transformed Python files",
+    "Add read-only dependency metadata and legacy Gym import audit"
+  ],
+  "files_modified_by_repair_script": [
+    "MBPO_workspace/src/ensemble_tools.py",
+    "geometry10_corrective_v1_3/apply.py"
+  ],
+  "dependency_changes": "none"
+}

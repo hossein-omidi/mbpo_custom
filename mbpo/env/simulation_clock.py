@@ -40,4 +40,4 @@ class SimulationClock:
                     reward='integrated_gross_minus_analytic_motor_v1')
 
 # Change only this numerical parameter, after the convergence gate. New run required.
-CLOCK = SimulationClock(integration_dt_s=30)
+CLOCK = SimulationClock(integration_dt_s=15)

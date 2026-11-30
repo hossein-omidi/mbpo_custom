@@ -197,11 +197,11 @@ def stochastic_reward_metrics(
     }
 
 def calibration_indices(replay, fraction):
-    \"\"\"Deterministic, balanced, whole-day split inside the model holdout.
+    """Deterministic, balanced, whole-day split inside the model holdout.
 
     Days are assigned within calendar seasons, then alternated after a stable
     hash ordering. This avoids the imbalance of independent hash-parity labels.
-    \"\"\"
+    """
     import hashlib
     train, holdout = replay.scenario_split(fraction, seed=0)
     by_season = {}

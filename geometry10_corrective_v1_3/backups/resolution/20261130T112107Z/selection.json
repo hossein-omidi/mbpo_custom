@@ -1,0 +1,7 @@
+{
+  "previous_integration_dt_s": 30,
+  "selected_integration_dt_s": 15,
+  "source_report_sha256": "b2477ed81a8c4349e81c67a8244813cc19c38fe9bf5dfe01fe39fa5ed6024299",
+  "backup": "/home/ecer/projects/PVLIB_Paper/mbpo_custom/geometry10_corrective_v1_3/backups/resolution/20261130T112107Z/simulation_clock.py",
+  "note": "Rerun convergence after changing the clock; old report is no longer valid."
+}

@@ -367,11 +367,9 @@ def transform_ensemble_tools(src):
         "MBPO_workspace/src/ensemble_tools.py stochastic reward metrics")
 
     balanced_split = """def calibration_indices(replay, fraction):
-    \\"\\"\\"Deterministic, balanced, whole-day split inside the model holdout.
-
-    Days are assigned within calendar seasons, then alternated after a stable
-    hash ordering. This avoids the imbalance of independent hash-parity labels.
-    \\"\\"\\"
+    # Deterministic, balanced, whole-day split inside the model holdout.
+    # Days are assigned within meteorological seasons, then alternated
+    # after stable hashing to avoid accidental hash-parity imbalance.
     import hashlib
     train, holdout = replay.scenario_split(fraction, seed=0)
     by_season = {}
@@ -1127,16 +1125,35 @@ def add_test_file(root):
     return NEW_TEST
 
 
+def validate_python_source(rel, content):
+    if not rel.endswith(".py"):
+        return
+    try:
+        compile(content, rel, "exec")
+    except SyntaxError as exc:
+        fail(
+            f"Generated Python source failed syntax preflight: {rel}: "
+            f"{exc.msg} at line {exc.lineno}, column {exc.offset}. "
+            "No files have been written."
+        )
+
+
 def build_plan(root):
     plan = {}
     for rel, transform in TRANSFORMS:
         old = read_text(root, rel)
+        validate_python_source(rel, old)
         new = transform(old)
+        validate_python_source(rel, new)
         if new != old:
             plan[rel] = (old, new)
     new_test = add_test_file(root)
+    test_rel = "MBPO_workspace/tests/test_corrective_revision.py"
     if new_test is not None:
-        plan["MBPO_workspace/tests/test_corrective_revision.py"] = (None, new_test)
+        validate_python_source(test_rel, new_test)
+        plan[test_rel] = (None, new_test)
+    elif (root / test_rel).is_file():
+        validate_python_source(test_rel, read_text(root, test_rel))
     return plan
 
 
