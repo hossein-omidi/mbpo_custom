@@ -1,0 +1,88 @@
+{
+  "patch": "geometry10_corrective_v1_3",
+  "base_commit": "a5c5140e297132946c71885c80417ec244e797e4",
+  "created_utc": "20261130T104837Z",
+  "files": {
+    "MBPO_workspace/src/ensemble_tools.py": {
+      "existed": true,
+      "sha256_before": "a121aa200014d02970a95e2647ce8160c91f9f32697881af5c9b3fa37072721c"
+    },
+    "MBPO_workspace/src/dynamics.py": {
+      "existed": true,
+      "sha256_before": "191dd516ccfd97b9e14e05c4dff6e851eece6ffe5fc40c8c2786a5cdab13b3da"
+    },
+    "MBPO_workspace/src/config.py": {
+      "existed": true,
+      "sha256_before": "ca09cd83f7560ad517e93950b250e8449a23b6d0b7ce5efa163c83521d422fe1"
+    },
+    "MBPO_workspace/src/trainer.py": {
+      "existed": true,
+      "sha256_before": "1186524229dd7a750d4ffa53be1f715eb91ac22b5740016f33a4726f7608aa41"
+    },
+    "SB3_workspace/replay.py": {
+      "existed": true,
+      "sha256_before": "1e504fc9534f175e3cc32c4a2b1f07e0fd9a4fe75248ece52cfda17655d760eb"
+    },
+    "SB3_workspace/workflow.py": {
+      "existed": true,
+      "sha256_before": "f261fc9bc3ee8926b9ca77bc14cef73b0dd161543378196f93234d361a41b2aa"
+    },
+    "SB3_workspace/env.py": {
+      "existed": true,
+      "sha256_before": "0cf951814b828cbb248717fd7032623c373595714e1ea53ef628626cd021fca1"
+    },
+    "PV_experiments/representation/dataset.py": {
+      "existed": true,
+      "sha256_before": "e40dac3c3aee99c253727a618f3fbeea072a4ff87c3cda5765731849c6cb7745"
+    },
+    "PV_experiments/representation/statistics.py": {
+      "existed": true,
+      "sha256_before": "ab049a3a82c1126122a3f55658cd095618838801082e46d726e1bac6af1535c4"
+    },
+    "MBPO_workspace/workflows/06_model_validation.py": {
+      "existed": true,
+      "sha256_before": "bf8bf744f936fa99a898a7b6361e1d114a93083f0fa4e0b1f2f3418cd9d6d154"
+    },
+    "MBPO_workspace/workflows/09_monte_carlo_evaluate.py": {
+      "existed": true,
+      "sha256_before": "d5789156c149b2604b05fafd5d1de9511855da018094c13e4c4f345a74ec1d50"
+    },
+    "geometry10_multirate_v1/verify_convergence.py": {
+      "existed": true,
+      "sha256_before": "89d3a7b4b491095653b745863e846cb1b8398a9fb2d1b5ebbaba51b6e3c7a23f"
+    },
+    "PostProcessing_MC_patch/tools/verify_mc_environment.py": {
+      "existed": true,
+      "sha256_before": "1db2519433f2f5b5d5008d616f37a3b618e2cc2b2e1a4866d65c78f9ae81ebd8"
+    },
+    "PV_experiments/representation/trajectories.py": {
+      "existed": true,
+      "sha256_before": "0c6f65f9f2949a044930b955eac6e0c80ea63849cd85edbded603493057ff1ab"
+    },
+    "PV_experiments/evaluate.py": {
+      "existed": true,
+      "sha256_before": "3c04763d55bb346c54c3087b2b6ad733b618309ed4e626c08b2256ea9e682c1a"
+    },
+    "PV_experiments/train.py": {
+      "existed": true,
+      "sha256_before": "3462c8540fa8df03904c2a57ed15ab988bd5f1a51d298565e6e51b1b987e3a12"
+    },
+    "PV_experiments/core.py": {
+      "existed": true,
+      "sha256_before": "2a2a89beb0bd8c5ca965f27a7b85c32c723700a99923702f55a1dd3028108c58"
+    },
+    "SAC_workspace/src/training/experiment_protocol.py": {
+      "existed": true,
+      "sha256_before": "ba5b0b6abf75fa9d20c6de5205f1705bc409901955a6bdb6235f5ed3fc6f814e"
+    },
+    "mbpo/audit_support.py": {
+      "existed": true,
+      "sha256_before": "167040a4b3b0f063e58eb423772606230ead8cbb2a5d362222652da0400e3f96"
+    },
+    "MBPO_workspace/tests/test_corrective_revision.py": {
+      "existed": false,
+      "sha256_before": null,
+      "created_by_patch": true
+    }
+  }
+}

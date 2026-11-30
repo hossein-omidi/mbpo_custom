@@ -18,6 +18,12 @@ def validate_reference_grid(physical, *, horizon=CLOCK.horizon, interval_seconds
     It is not a multiplier in the per-degree movement-cost function.
     """
     base = physical.unwrapped
+    if (CLOCK.weather_dt_s != int(interval_seconds)
+            or CLOCK.control_dt_s != int(interval_seconds)
+            or CLOCK.control_dt_s % CLOCK.integration_dt_s != 0):
+        raise ValueError('Geometry10 requires aligned 300 s weather/control intervals and an integer multirate integration grid')
+    if not bool(getattr(base, 'multirate_enabled', False)):
+        raise ValueError('Geometry10 production environment is not using the multirate physical integration path')
     if int(getattr(physical, 'horizon', -1)) != int(horizon):
         raise ValueError(f'Expected {horizon} physical transitions per PV day')
     if int(getattr(base, 'num_action_steps', -1)) != int(horizon):

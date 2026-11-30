@@ -142,7 +142,9 @@ class DynamicsEnsemble:
         return states, actions
 
     def _fit_base(self, replay, *, holdout_fraction=0.2, max_samples=6000,
-            epochs=12, patience=4, batch_size=256):
+            epochs=12, patience=4, batch_size=256,
+            stochastic_validation_indices=None, min_acceptance_fraction=0.25,
+            acceptance_bootstrap_replicates=1000, acceptance_confidence=0.95):
         if len(replay) < 2*int(batch_size):
             raise ValueError('Insufficient real transitions')
         train, holdout = replay.scenario_split(holdout_fraction,
@@ -217,15 +219,19 @@ class DynamicsEnsemble:
             'model_elites_power': list(map(int, pe)),
             # Selection days are reused for early stopping: do NOT treat these
             # numbers as an independent final model generalization estimate.
-            'model_metrics_role': 'model_selection_only',
+            'model_metrics_role': 'selection_diagnostics_plus_independent_acceptance_gate',
         }
         self.fit_count += 1  # Do not advance on unsuccessful split or model fitting.
         self.fitted = True
         # Evaluate the exact stochastic distribution used by MBPO. A single
         # draw over all rows is too noisy; use four draws on <=32 chronological
-        # rows per independent selection day. This is a model-selection gate,
-        # not an independent generalization estimate.
-        stoch_idx=day_balanced_indices(replay,holdout,max_per_day=32)
+        # rows per independent acceptance day. This gate is disjoint from
+        # model fitting/early stopping; final policy test days remain separate.
+        stochastic_indices = (holdout if stochastic_validation_indices is None
+                              else np.asarray(stochastic_validation_indices, dtype=np.int64))
+        if stochastic_indices.ndim != 1 or not len(stochastic_indices):
+            raise ValueError('Independent stochastic acceptance split is empty')
+        stoch_idx=day_balanced_indices(replay,stochastic_indices,max_per_day=32)
         stoch_states=np.asarray(replay.states[stoch_idx],np.float32)
         stoch_actions=np.asarray(replay.actions[stoch_idx],np.float32)
         sampled=[]; support=[]
@@ -241,7 +247,11 @@ class DynamicsEnsemble:
             np.asarray(replay.interval_mean_power_norm[stoch_idx],float),
             np.asarray(replay.scenario_ids[stoch_idx]),
             np.stack(sampled),np.stack(support),
-            power_norm=POWER_NORM,kwh_per_w=CLOCK.kwh_per_w))
+            power_norm=POWER_NORM,kwh_per_w=CLOCK.kwh_per_w,
+            min_acceptance_fraction=min_acceptance_fraction,
+            bootstrap_replicates=acceptance_bootstrap_replicates,
+            confidence=acceptance_confidence,
+            seed=12801+self.fit_count*1009))
         return dict(self.last_metrics)
 
     @wraps(_fit_base)

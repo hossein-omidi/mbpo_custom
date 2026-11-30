@@ -7,6 +7,7 @@ several alternative actions against the real next transition.
 """
 from __future__ import annotations
 from mbpo.geometry10 import TAU, PANEL_AZ, SOLAR, angular_rmse_deg, hold_action
+from mbpo.env.simulation_clock import CLOCK
 
 import argparse
 import csv
@@ -110,7 +111,7 @@ def _load_training_stats(path: Path) -> dict:
             if math.isfinite(value):
                 vals.append(value)
         result[key] = float(sum(vals)) if vals else None
-    for key in ("model_train_scenarios", "model_holdout_scenarios", "model_selection_scenarios", "model_holdout_accepted_days", "model_holdout_min_accepted_draws_per_day", "gjs_selection_days", "gjs_calibration_days", "model_holdout_stochastic_acceptance", "model_holdout_stochastic_reward_skill_vs_persistence", "model_holdout_stochastic_reward_rmse_kwh", "model_holdout_persistence_reward_rmse_kwh", "model_holdout_accepted_interval_rmse_norm", "gjs_min_required_days"):
+    for key in ("model_train_scenarios", "model_holdout_scenarios", "model_selection_scenarios", "model_holdout_accepted_days", "model_holdout_min_accepted_draws_per_day", "gjs_selection_days", "gjs_calibration_days", "model_holdout_stochastic_acceptance", "model_holdout_min_acceptance_fraction", "model_holdout_stochastic_reward_skill_vs_persistence", "model_holdout_stochastic_reward_skill_bootstrap_lcb", "model_holdout_bootstrap_days", "model_selection_rows", "model_selection_scenarios", "model_acceptance_rows", "model_acceptance_scenarios", "model_acceptance_split_enabled", "model_acceptance_min_required_days", "model_sample_draws_per_pool_item", "model_reuse_cap_per_episode", "model_holdout_stochastic_reward_rmse_kwh", "model_holdout_persistence_reward_rmse_kwh", "model_holdout_accepted_interval_rmse_norm", "gjs_min_required_days"):
         observed = []
         for row in rows:
             try:
@@ -240,7 +241,7 @@ def run_validation(args):
             accounting=_load_training_stats(run_dir / "episodes.csv")
             if accounting.get('synthetic_samples_used')!=0:
                 raise ValueError('Unfitted ensemble has nonzero or missing synthetic exposure')
-            summary=dict(validation_schema=3,model_status='unfitted',states_per_scenario=int(args.states_per_scenario),
+            summary=dict(validation_schema=4,clock_contract=CLOCK.contract(),model_status='unfitted',states_per_scenario=int(args.states_per_scenario),
                 checkpoint=str(checkpoint_path),loaded_policies={'mbpo':{'sha256':loaded_sha,'seed':seed,'epoch':int(ckpt['epoch'])}},
                 seed=seed,scenario_protocol_sha256=split['protocol_sha256'],validation_scenario_ids=scenario_ids,
                 validation_realization_id=int(args.realization_id),weather_uncertainty=uncertainty_spec,
@@ -427,7 +428,8 @@ def run_validation(args):
             row.update(actual_next_power_norm=float(next_states[i,2]),actual_interval_mean_power_norm=float(interval_power[i]),predicted_interval_mean_power_norm=float(pred_interval[i]),actual_reward_kwh=float(rewards[i]),predicted_reward_kwh=float(pred_rewards[i]))
         _csv(outdir / "external_on_policy_predictions.csv", external_rows)
         summary = {
-            "validation_schema": 3,
+            "validation_schema": 4,
+            "clock_contract": CLOCK.contract(),
             "model_status":"fitted",
             "states_per_scenario":int(args.states_per_scenario),
             "hierarchical_diagnostic_samples":128,

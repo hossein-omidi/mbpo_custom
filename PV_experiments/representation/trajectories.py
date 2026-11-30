@@ -129,7 +129,7 @@ def collect(cfg,split,data,stage,scope,root,out):
     mc=importlib.import_module('MBPO_workspace.workflows.09_monte_carlo_evaluate')
     if tuple(mc.METHODS)!=METHODS:raise ValueError('Current evaluation registry differs from audited representation contract')
     phys=load_physics_config(cfg,root); days=data['days'] if scope=='full' else representative_days(data['days']);M=data['draws'];
-    plan=dict(schema=2,stage=stage,scope=scope,days=days,draws=M,seeds=data['seeds'],fields=list(FIELDS),weather_fields=list(WEATHER),oracle_fields=list(ORACLE_FIELDS),methods=list(METHODS),action_semantics=ACTION_SEMANTICS,sources=data['sources'],collector_sha256=sha(Path(__file__)))
+    plan=dict(schema=3,stage=stage,scope=scope,days=days,draws=M,seeds=data['seeds'],fields=list(FIELDS),weather_fields=list(WEATHER),oracle_fields=list(ORACLE_FIELDS),methods=list(METHODS),action_semantics=ACTION_SEMANTICS,clock_contract=CLOCK.contract(),sources=data['sources'],collector_sha256=sha(Path(__file__)))
     planfile=out/'collection_plan.json';progress=out/'collection_progress.json'
     if planfile.exists():
         if read_json(planfile)!=plan:raise ValueError('Existing collection inputs or code changed; select a new trajectory tag')
@@ -218,7 +218,7 @@ def load_rich_day(directory,manifest,data,sid):
 
 def render_rich(directory,data,stage,scope,out):
     directory=Path(directory);m=read_json(directory/'trajectory_manifest.json');days=data['days'] if scope=='full' else representative_days(data['days']);M=data['draws'];S=len(data['seeds']);
-    required={'schema':2,'stage':stage,'scope':scope,'days':days,'draws':M,'seeds':data['seeds'],'fields':list(FIELDS),'weather_fields':list(WEATHER),'oracle_fields':list(ORACLE_FIELDS),'methods':list(METHODS),'action_semantics':ACTION_SEMANTICS,'sources':data['sources']}
+    required={'schema':3,'stage':stage,'scope':scope,'days':days,'draws':M,'seeds':data['seeds'],'fields':list(FIELDS),'weather_fields':list(WEATHER),'oracle_fields':list(ORACLE_FIELDS),'methods':list(METHODS),'action_semantics':ACTION_SEMANTICS,'clock_contract':CLOCK.contract(),'sources':data['sources']}
     if any(m.get(k)!=v for k,v in required.items()):raise ValueError('Rich collection is stale or not the requested scope')
     if set(m['files'])!={f'seed{s}/{d}.npz' for s in data['seeds'] for d in days}:raise ValueError('Rich collection coverage mismatch')
     figs=Figures(out); moments={}; effort=[]; occupancy={method:np.zeros((18,36),dtype=float) for method in METHODS}; circ=[]; gap_heat=[]; selected=set(representative_days(days)); clock=8.75+np.arange(1,196)/12

@@ -392,6 +392,11 @@ def main(argv=None):
     baseline_closure=max(r['baseline_closure_max_wm2'] for r in weather_draws.values())
     report={'loaded_policies':{k:{'sha256':a.loaded_checkpoint_sha256,'seed':a.loaded_checkpoint_seed,'epoch':a.loaded_checkpoint_epoch} for k,a in agents.items()},'uncertainty_spec':spec,'uncertainty_spec_sha256':spec_fingerprint(spec),
         'scenario_protocol_sha256':split['protocol_sha256'],
+        'clock_contract':CLOCK.contract(),
+        'weather_sample_interval_s':CLOCK.weather_dt_s,
+        'decision_interval_s':CLOCK.control_dt_s,
+        'integration_interval_s':CLOCK.integration_dt_s,
+        'integration_substeps_per_decision':CLOCK.substeps,
         'split_role':args.split_role,'n_selected_days':len(days),'n_available_days':population_size,
         'partial_partition_evaluation':len(days)!=population_size,
         'draws_per_day':args.draws,'methods':methods,'paired_net_energy_differences':paired,

@@ -25,7 +25,7 @@ class ModelConfig:
     require_model_skill:bool=True
     model_lr:float=0.001
     model_epochs:int=5
-    model_patience:int=5
+    model_patience:int=3
     model_batch_size:int=512
     model_max_train_samples:int=6000
     model_holdout_fraction:float=0.2
@@ -33,6 +33,10 @@ class ModelConfig:
     uncertainty_max_std:float|None=None
 
     gjs_quantile:float|None=None
+    model_min_acceptance_fraction:float=0.25
+    model_acceptance_bootstrap_replicates:int=1000
+    model_acceptance_confidence:float=0.95
+    model_max_reuse_per_episode:float=8.0
 
     def validate(self):
         if self.gjs_quantile is not None and not 0 < self.gjs_quantile < 1:
@@ -64,6 +68,22 @@ class ModelConfig:
             raise ValueError('Synthetic replay capacity is too small to fill the configured MBPO batch fraction')
         if self.uncertainty_max_std is not None and (not math.isfinite(float(self.uncertainty_max_std)) or self.uncertainty_max_std<=0):
             raise ValueError('uncertainty_max_std must be finite and positive')
+        if self.require_model_skill and self.gjs_quantile is not None:
+            raise ValueError('GJS calibration needs a third independent partition; disable gjs_quantile for the two-partition production acceptance gate')
+        if self.require_model_skill and self.min_holdout_scenarios < 8:
+            raise ValueError('Model skill gating requires at least eight independent days per selection/acceptance split')
+        if (not math.isfinite(float(self.model_min_acceptance_fraction))
+                or not 0 < self.model_min_acceptance_fraction <= 1):
+            raise ValueError('model_min_acceptance_fraction must be in (0, 1]')
+        if (isinstance(self.model_acceptance_bootstrap_replicates, bool)
+                or int(self.model_acceptance_bootstrap_replicates) < 200):
+            raise ValueError('At least 200 day-bootstrap replicates are required')
+        if (not math.isfinite(float(self.model_acceptance_confidence))
+                or not 0.5 < self.model_acceptance_confidence < 1):
+            raise ValueError('model_acceptance_confidence must be in (0.5, 1)')
+        if (not math.isfinite(float(self.model_max_reuse_per_episode))
+                or self.model_max_reuse_per_episode <= 0):
+            raise ValueError('model_max_reuse_per_episode must be positive and finite')
 
 
 @dataclass(frozen=True)
@@ -73,7 +93,7 @@ class MBPOConfig:
 
     def to_dict(self):
         return {'sac':self.sac.to_dict(),'model':asdict(self.model),
-                'schema':'mbpo-torch-separated-exogenous-geometry10-v4'}
+                'schema':'mbpo-torch-separated-exogenous-geometry10-v5'}
 
 
 def load_config(require_data=True,model_overrides=None,*,power_model='pvwatts_sapm',

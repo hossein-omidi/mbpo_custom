@@ -242,12 +242,14 @@ def prepare_run_metadata(
     run_dir = Path(run_dir)
     path = run_dir / "run_metadata.json"
     metadata = {
-        "run_schema": 2,
+        "run_schema": 3,
         "algorithm": str(algorithm),
         "seed": int(seed),
         "config_sha256": str(config_sha256),
         "shared_sac_config_sha256": str(shared_sac_config_sha256),
         "resolved_mdp_sha256": canonical_json_sha256(resolved_mdp),
+        "clock_contract": resolved_mdp.get("interval_physics"),
+        "convergence_report_sha256": os.environ.get("PV_AUDIT_EXPECTED_CONVERGENCE"),
         "scenario_protocol_sha256": protocol["protocol_sha256"],
         "scenario_split_file": "scenario_split.json",
         "state_dim": STATE_DIM,

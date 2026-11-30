@@ -29,6 +29,8 @@ def one_episode(env,sid,rid):
     env.seed(819)
     obs=env.reset(scenario_id=sid,realization_id=rid)
     u=env.unwrapped
+    if not bool(getattr(u,'multirate_enabled',False)): raise AssertionError('Physical preflight did not activate multirate integration')
+    if env.resolved_mdp.get('interval_physics') != CLOCK.contract(): raise AssertionError('Resolved MDP clock contract differs from the shared clock')
     from mbpo.geometry10 import STATE_DIM, check_batch, SOLAR, solar_features
     if env.horizon!=195 or obs.shape!=(STATE_DIM,) or env.action_space.shape!=(2,):
         raise AssertionError('Wrong observation/action dimensions or 195-step horizon')
@@ -45,6 +47,12 @@ def one_episode(env,sid,rid):
         action=np.array([.7,.8] if t%4==0 else [-.5,-.6] if t%4==1 else [0.,0.],dtype=np.float32)
         tilt,az,tau,dt,da,terminal=pose_transition(obs[None,:],action[None,:],env.horizon)
         obs,reward,done,info=env.step(action)
+        nodes=np.asarray(info.get('integration_weather_nodes'),dtype=float)
+        if (info.get('integration_dt_s') != CLOCK.integration_dt_s
+                or info.get('control_dt_s') != CLOCK.control_dt_s
+                or nodes.ndim != 2 or nodes.shape[0] != CLOCK.substeps
+                or nodes.shape[1] < 6 or not np.isfinite(nodes).all()):
+            raise AssertionError('Step info does not match the active multirate integration grid')
         if not np.allclose(obs[3:6],np.r_[tilt,az[0]],rtol=0,atol=4e-5) or not np.isclose(obs[-1],tau[0],atol=1e-7) or bool(done)!=bool(terminal[0]):
             raise AssertionError('Scripted movement pose/horizon parity failed')
         expected_cost=actuator_movement_cost_kwh(float(dt[0]),float(da[0]),actuator_power_w=u.actuator_power_w,slew_rate_tilt_deg_s=u.slew_rate_tilt_deg_s,slew_rate_azimuth_deg_s=u.slew_rate_azimuth_deg_s,scale=u.movement_penalty)
@@ -106,6 +114,7 @@ def main(argv=None):
     parser.add_argument('--scenario-id',default=None,
                         help='Optional TRAIN-only historical day; never inspect test days during tuning')
     parser.add_argument('--out',default='outputs/monte_carlo_environment_audit.json')
+    parser.add_argument('--convergence-report',default='multirate_convergence.json')
     args=parser.parse_args(argv)
     # Direct-file execution does not automatically add the repo root to
     # sys.path. Validate the expected checkout layout before importing the
@@ -117,14 +126,39 @@ def main(argv=None):
         raise RuntimeError(f'This verifier must be placed inside a complete PostProcessing checkout: {repo_root}')
     if str(repo_root) not in sys.path:
         sys.path.insert(0,str(repo_root))
-    from mbpo.env.trajectory_uncertainty import normalized_spec
+    from mbpo.env.trajectory_uncertainty import normalized_spec, spec_fingerprint
+    from mbpo.env.simulation_clock import CLOCK
+    from mbpo.audit_support import runtime_identity, dataset_identity, sha_file
     from SAC_workspace.src.config.config import load_config
     from SAC_workspace.src.environment.environment import SACEnvironment
     from SAC_workspace.src.training.experiment_protocol import build_scenario_protocol
     spec=normalized_spec(json.loads(Path(args.uncertainty_spec).read_text(encoding='utf-8')))
     if not spec['enabled']:parser.error('The sensitivity assumption must enable weather uncertainty')
     cfg=load_config(weather_uncertainty=spec,require_data=True)
+    if CLOCK.weather_dt_s != 300 or CLOCK.control_dt_s != 300 or CLOCK.control_dt_s % CLOCK.integration_dt_s:
+        raise RuntimeError('Invalid Geometry10 multirate clock: weather/control must be 300 s and integration must divide 300 s')
+    convergence_path=Path(args.convergence_report)
+    if not convergence_path.is_absolute(): convergence_path=repo_root/convergence_path
+    if not convergence_path.is_file(): raise RuntimeError('Missing expanded multirate convergence report; run geometry10_multirate_v1/verify_convergence.py first')
+    convergence=json.loads(convergence_path.read_text(encoding='utf-8'))
+    coverage=convergence.get('scenario_coverage',{})
+    season_counts=coverage.get('season_counts',{})
+    if convergence.get('convergence_schema') != 2: raise RuntimeError('Unsupported or legacy convergence report schema')
+    if convergence.get('installed_resolution_pass') is not True: raise RuntimeError('Installed integration resolution failed the convergence gate')
+    if convergence.get('clock') != CLOCK.contract(): raise RuntimeError('Convergence report clock differs from active production clock')
+    if convergence.get('reference_seconds') != 1: raise RuntimeError('Convergence report must use a 1 s reference')
+    expected_tolerances={'daily_relative':0.001,'step_p95_wh':0.05,'min_action_gap_wh':0.05}
+    if convergence.get('tolerances') != expected_tolerances: raise RuntimeError('Convergence report tolerances differ from the frozen protocol')
+    if len(set(convergence.get('scenario_ids',[]))) < 24 or int(coverage.get('n_scenarios',0)) < 24: raise RuntimeError('Convergence requires at least 24 distinct training days')
+    if int(coverage.get('n_years',0)) < 4 or any(int(season_counts.get(str(q),0)) < 6 for q in range(4)): raise RuntimeError('Convergence days must cover at least six days per season and four source years')
+    if convergence.get('draw_ids') is None or len(convergence.get('draw_ids',[])) < 1: raise RuntimeError('Convergence report has no uncertainty draw record')
+    if convergence.get('weather_reconstruction') != CLOCK.contract().get('weather_reconstruction'): raise RuntimeError('Convergence report uses a different weather reconstruction assumption')
+    if convergence.get('uncertainty_spec_sha256') != spec_fingerprint(spec): raise RuntimeError('Convergence report uses a different uncertainty specification')
+    if convergence.get('source_identity') != runtime_identity(repo_root,'physical'): raise RuntimeError('Convergence report was generated from different physical source code')
+    if convergence.get('dataset_identity') != dataset_identity(repo_root): raise RuntimeError('Convergence report was generated against different NSRDB data')
+    if convergence.get('convergence_script_sha256') != sha_file(repo_root/'geometry10_multirate_v1/verify_convergence.py'): raise RuntimeError('Convergence report was generated by a different convergence script')
     split=build_scenario_protocol(cfg.manifest,cfg.protocol)
+    if not set(convergence.get('scenario_ids',[])).issubset(set(split['train_ids'])): raise RuntimeError('Convergence scenario set must be a subset of the frozen TRAIN partition')
     sid=args.scenario_id or split['train_ids'][len(split['train_ids'])//2]
     if sid not in split['train_ids']:
         parser.error('Use a training-only historical day for the preliminary simulator audit')
@@ -165,7 +199,7 @@ def main(argv=None):
                           'nominal_input_count':len(raw),
                           'nominal_input_columns':list(raw.columns)}
     finally:baseline.close()
-    report={'status':'passed','observation_mode':MODE,'state_dim':STATE_DIM,'source':'real historical TRAIN day plus hypothetical uncertainty realizations',
+    report={'status':'passed','observation_mode':MODE,'state_dim':STATE_DIM,'clock_contract':CLOCK.contract(),'multirate_active':True,'multirate_convergence_report_sha256':sha_file(convergence_path),'convergence_scenario_coverage':coverage,'source':'real historical TRAIN day plus hypothetical uncertainty realizations',
         'unperturbed_baseline':baseline_profile,
         'scenario_id':sid,'fixed_draw_replay':True,'distinct_uncertainty_draws':True,
         'draw_zero':first,'draw_one':other,
@@ -173,9 +207,9 @@ def main(argv=None):
     out=Path(args.out);out.parent.mkdir(parents=True,exist_ok=True)
     from mbpo.audit_support import runtime_identity,dataset_identity,atomic_json
     from PV_experiments.core import canonical,sha256
-    report['audit_identity']={'runtime':runtime_identity(repo_root,'physical'),'dataset':dataset_identity(repo_root),'uncertainty':sha256(canonical(json.loads(Path(args.uncertainty_spec).read_text(encoding='utf-8'))))}
+    report['audit_identity']={'runtime':runtime_identity(repo_root,'physical'),'dataset':dataset_identity(repo_root),'uncertainty':sha256(canonical(json.loads(Path(args.uncertainty_spec).read_text(encoding='utf-8')))),'clock_contract':CLOCK.contract(),'multirate_convergence_report_sha256':sha_file(convergence_path)}
     atomic_json(out,report)
-    print('PASS: 195 post-action 5-minute UTC transitions; replay, physics and net reward validated')
+    print(f'PASS: {CLOCK.horizon} post-action 5-minute UTC transitions; {CLOCK.substeps} physical midpoint nodes per decision; active multirate clock and convergence provenance validated')
     print('Audit:',out.resolve())
 
 if __name__=='__main__':main()

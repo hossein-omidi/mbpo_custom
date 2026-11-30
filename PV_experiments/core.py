@@ -196,15 +196,24 @@ def inspect_training_run(cfg,algorithm,seed,root=PROJECT_ROOT):
     p=d/'run_metadata.json'
     if not p.is_file():return 'incomplete',None
     meta=read_json(p)
-    if meta.get('seed')!=seed or meta.get('algorithm')!=algorithm or meta.get('run_schema')!=2:
+    if meta.get('seed')!=seed or meta.get('algorithm')!=algorithm or meta.get('run_schema')!=3:
         raise ValueError(f'Run metadata identity mismatch: {p}')
     if meta.get('observation_mode')!=MODE or meta.get('state_dim')!=STATE_DIM:
         raise ValueError(f'Run uses an incompatible observation contract: {d}. Use a fresh experiment name.')
     identity_path=d/'training_identity.json'
     if cfg.get('training_runtime') is not None:
         identity=read_json(identity_path) if identity_path.is_file() else None
-        if identity is None or identity.get('runtime')!=cfg['training_runtime'] or any(identity.get('physics',{}).get(k)!=v for k,v in cfg['dataset_identity'].items()):
-            raise ValueError(f'Run source/dataset identity differs from frozen experiment: {d}')
+        if (identity is None or identity.get('runtime')!=cfg['training_runtime']
+                or any(identity.get('physics',{}).get(k)!=v for k,v in cfg['dataset_identity'].items())
+                or identity.get('convergence_report_sha256')!=meta.get('convergence_report_sha256')):
+            raise ValueError(f'Run source/dataset/convergence identity differs from frozen experiment: {d}')
+        if meta.get('convergence_report_sha256') is not None:
+            from mbpo.audit_support import sha_file
+            if meta.get('convergence_report_sha256') != sha_file(root/'multirate_convergence.json'):
+                raise ValueError(f'Run was trained under a different multirate convergence certificate: {d}')
+        resolved_path=d/'resolved_mdp.json'
+        if resolved_path.is_file() and meta.get('clock_contract') != read_json(resolved_path).get('interval_physics'):
+            raise ValueError(f'Run clock contract differs from its resolved MDP: {d}')
     if meta.get('training_status')=='completed':
         if cfg.get('training_runtime') is not None:
             from mbpo.audit_support import sha_file
@@ -228,7 +237,7 @@ def verify_pair(cfg,seed,root=PROJECT_ROOT):
     mbpo_status,mbpo=inspect_training_run(cfg,'mbpo',seed,root)
     if sac_status!='completed' or mbpo_status!='completed':
         raise ValueError(f'Seed {seed}: complete SAC and MBPO runs required (SAC={sac_status}; MBPO={mbpo_status})')
-    shared=('scenario_protocol_sha256','resolved_mdp_sha256','shared_sac_config_sha256',
+    shared=('scenario_protocol_sha256','resolved_mdp_sha256','shared_sac_config_sha256','clock_contract','convergence_report_sha256',
             'validation_scenario_ids','test_scenario_ids','horizon','state_dim','action_dim','observation_mode',
             'power_model','movement_penalty','movement_cost_mode','energy_objective')
     for k in shared:
@@ -283,6 +292,8 @@ def _execute_locked(cfg,kind,command,root,seed,directory,log,job_path,lock_fd):
             if kind.startswith('train_') and cfg.get('training_runtime') is not None:
                 child_env['PV_AUDIT_EXPECTED_RUNTIME']=digest(cfg['training_runtime'])
                 child_env['PV_AUDIT_EXPECTED_DATASET']=canonical(cfg['dataset_identity'])
+                from mbpo.audit_support import sha_file
+                child_env['PV_AUDIT_EXPECTED_CONVERGENCE']=sha_file(root/'multirate_convergence.json')
             proc=subprocess.Popen(command,cwd=root,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                                   text=True,bufsize=1,pass_fds=(lock_fd,),env=child_env)
             assert proc.stdout is not None

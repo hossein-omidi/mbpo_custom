@@ -92,66 +92,148 @@ def day_balanced_indices(replay, indices, max_per_day=32):
     return np.concatenate(selected).astype(np.int64,copy=False)
 
 
-def stochastic_reward_metrics(states,true_interval,scenario_ids,sampled_interval,accepted,*,power_norm,kwh_per_w):
-    """Day-equal-weighted stochastic reward-equivalent error on raw supported draws.
+def stochastic_reward_metrics(
+        states, true_interval, scenario_ids, sampled_interval, accepted, *,
+        power_norm, kwh_per_w, min_acceptance_fraction=0.25,
+        bootstrap_replicates=1000, confidence=0.95, seed=0):
+    # Equal weight per independent historical day. Draws/time points within a
+    # day are not treated as independent bootstrap units.
+    # The lower percentile is a model-acceptance stability diagnostic, not a
+    # final policy-generalization confidence interval.
+    s = np.asarray(states, dtype=float)
+    y = np.asarray(true_interval, dtype=float)
+    ids = np.asarray(scenario_ids)
+    pred = np.asarray(sampled_interval, dtype=float)
+    mask = np.asarray(accepted, dtype=bool)
 
-    The actuator cost is deterministic and reconstructed identically in real and
-    synthetic transitions. It therefore cancels in prediction error; gross-energy
-    error is exactly the corresponding net-reward error.
-    """
-    s=np.asarray(states,float); y=np.asarray(true_interval,float); ids=np.asarray(scenario_ids)
-    pred=np.asarray(sampled_interval,float); mask=np.asarray(accepted,bool)
-    if s.ndim!=2 or s.shape[1]<3 or y.shape!=(len(s),) or ids.shape!=(len(s),):
-        raise ValueError('Invalid stochastic reward validation inputs')
-    if pred.ndim!=2 or pred.shape[1]!=len(s) or mask.shape!=pred.shape or not np.isfinite(y).all():
-        raise ValueError('Invalid stochastic draw/support arrays')
-    factor=float(power_norm)*float(kwh_per_w)
-    if not np.isfinite(factor) or factor<=0:
-        raise ValueError('Invalid reward energy conversion')
-    model_mse=[]; persist_mse=[]; interval_mse=[]; accepted_per_day=[]
-    for sid in np.unique(ids):
-        cols=(ids==sid); local=mask[:,cols]
-        accepted_count=int(local.sum()); accepted_per_day.append(accepted_count)
-        if accepted_count < 8:
+    if (s.ndim != 2 or s.shape[1] < 3 or y.shape != (len(s),)
+            or ids.shape != (len(s),)):
+        raise ValueError("Invalid stochastic reward validation inputs")
+    if (pred.ndim != 2 or pred.shape[1] != len(s) or mask.shape != pred.shape
+            or not np.isfinite(y).all()):
+        raise ValueError("Invalid stochastic draw/support arrays")
+    factor = float(power_norm) * float(kwh_per_w)
+    if not np.isfinite(factor) or factor <= 0:
+        raise ValueError("Invalid reward energy conversion")
+    if (not np.isfinite(min_acceptance_fraction)
+            or not 0 < float(min_acceptance_fraction) <= 1):
+        raise ValueError("min_acceptance_fraction must be in (0, 1]")
+    if int(bootstrap_replicates) < 1:
+        raise ValueError("bootstrap_replicates must be positive")
+    if not 0.5 < float(confidence) < 1:
+        raise ValueError("confidence must be in (0.5, 1)")
+
+    model_mse, persist_mse, interval_mse = [], [], []
+    accepted_per_day, acceptance_fractions = [], []
+    day_ids = np.unique(ids)
+
+    for sid in day_ids:
+        cols = (ids == sid)
+        local = mask[:, cols]
+        possible = int(local.size)
+        accepted_count = int(local.sum())
+        fraction = accepted_count / max(possible, 1)
+        accepted_per_day.append(accepted_count)
+        acceptance_fractions.append(fraction)
+        if accepted_count < 8 or fraction < float(min_acceptance_fraction):
             continue
-        truth=np.broadcast_to(y[cols],pred[:,cols].shape)
-        persistence=np.broadcast_to(s[cols,2],pred[:,cols].shape)
-        model_error=(pred[:,cols]-truth)[local]
-        persistence_error=(persistence-truth)[local]
-        model_mse.append(float(np.mean((model_error*factor)**2)))
-        persist_mse.append(float(np.mean((persistence_error*factor)**2)))
-        interval_mse.append(float(np.mean(model_error**2)))
+
+        truth = np.broadcast_to(y[cols], pred[:, cols].shape)
+        persistence = np.broadcast_to(s[cols, 2], pred[:, cols].shape)
+        model_error = (pred[:, cols] - truth)[local]
+        persistence_error = (persistence - truth)[local]
+        model_mse.append(float(np.mean((model_error * factor) ** 2)))
+        persist_mse.append(float(np.mean((persistence_error * factor) ** 2)))
+        interval_mse.append(float(np.mean(model_error ** 2)))
+
     if model_mse:
-        model_rmse=float(np.sqrt(np.mean(model_mse)))
-        persist_rmse=float(np.sqrt(np.mean(persist_mse)))
-        interval_rmse=float(np.sqrt(np.mean(interval_mse)))
-        skill=(persist_rmse-model_rmse)/max(persist_rmse,1e-12)
+        model_mse_a = np.asarray(model_mse, dtype=float)
+        persist_mse_a = np.asarray(persist_mse, dtype=float)
+        model_rmse = float(np.sqrt(model_mse_a.mean()))
+        persist_rmse = float(np.sqrt(persist_mse_a.mean()))
+        interval_rmse = float(np.sqrt(np.mean(interval_mse)))
+        skill = (persist_rmse - model_rmse) / max(persist_rmse, 1e-12)
     else:
-        model_rmse=persist_rmse=interval_rmse=skill=float('nan')
+        model_mse_a = np.asarray([], dtype=float)
+        persist_mse_a = np.asarray([], dtype=float)
+        model_rmse = persist_rmse = interval_rmse = skill = float("nan")
+
+    bootstrap_lcb = float("nan")
+    bootstrap_ucb = float("nan")
+    n_boot_days = int(len(model_mse_a))
+    if n_boot_days >= 8:
+        rng = np.random.default_rng(int(seed))
+        draw = rng.integers(0, n_boot_days,
+                            size=(int(bootstrap_replicates), n_boot_days))
+        boot_model = np.sqrt(model_mse_a[draw].mean(axis=1))
+        boot_persist = np.sqrt(persist_mse_a[draw].mean(axis=1))
+        boot_skill = (boot_persist - boot_model) / np.maximum(boot_persist, 1e-12)
+        bootstrap_lcb = float(np.quantile(boot_skill, 1.0 - float(confidence)))
+        bootstrap_ucb = float(np.quantile(boot_skill, float(confidence)))
+
     return {
-        'model_holdout_stochastic_acceptance':float(mask.mean()),
-        'model_holdout_accepted_interval_rmse_norm':interval_rmse,
-        'model_holdout_stochastic_reward_rmse_kwh':model_rmse,
-        'model_holdout_persistence_reward_rmse_kwh':persist_rmse,
-        'model_holdout_stochastic_reward_skill_vs_persistence':float(skill),
-        'model_holdout_stochastic_draws':int(pred.shape[0]),
-        'model_holdout_stochastic_rows':int(len(s)),
-        'model_holdout_accepted_draws':int(mask.sum()),
-        'model_holdout_accepted_days':int(len(model_mse)),
-        'model_holdout_min_accepted_draws_per_day':int(min(accepted_per_day)) if accepted_per_day else 0,
+        "model_holdout_stochastic_acceptance": float(mask.mean()),
+        "model_holdout_min_acceptance_fraction": (
+            float(min(acceptance_fractions)) if acceptance_fractions else 0.0),
+        "model_holdout_acceptance_day_fraction": (
+            float(len(model_mse) / len(day_ids)) if len(day_ids) else 0.0),
+        "model_holdout_accepted_interval_rmse_norm": interval_rmse,
+        "model_holdout_stochastic_reward_rmse_kwh": model_rmse,
+        "model_holdout_persistence_reward_rmse_kwh": persist_rmse,
+        "model_holdout_stochastic_reward_skill_vs_persistence": float(skill),
+        "model_holdout_stochastic_reward_skill_bootstrap_lcb": bootstrap_lcb,
+        "model_holdout_stochastic_reward_skill_bootstrap_ucb": bootstrap_ucb,
+        "model_holdout_bootstrap_days": n_boot_days,
+        "model_holdout_bootstrap_replicates": int(bootstrap_replicates),
+        "model_holdout_bootstrap_confidence": float(confidence),
+        "model_holdout_bootstrap_role": (
+            "independent_model_acceptance_days; stability diagnostic only"),
+        "model_holdout_stochastic_draws": int(pred.shape[0]),
+        "model_holdout_stochastic_rows": int(len(s)),
+        "model_holdout_accepted_draws": int(mask.sum()),
+        "model_holdout_accepted_days": int(len(model_mse)),
+        "model_holdout_min_accepted_draws_per_day": (
+            int(min(accepted_per_day)) if accepted_per_day else 0),
     }
 
-
 def calibration_indices(replay, fraction):
-    """Fixed, scenario-level partition *inside* the existing model holdout.
-    Membership does not change when other days enter or leave the buffer.
-    """
-    import hashlib
-    train,holdout=replay.scenario_split(fraction,seed=0)
-    ids=np.asarray(replay.scenario_ids[holdout])
-    is_cal=np.array([int.from_bytes(hashlib.sha256(('pv-gjs-cal-v1|'+str(replay.scenario_names[int(i)])).encode()).digest()[:8],'big')%2==0 for i in ids],bool)
-    return train,holdout[~is_cal],holdout[is_cal]
+    \"\"\"Deterministic, balanced, whole-day split inside the model holdout.
 
+    Days are assigned within calendar seasons, then alternated after a stable
+    hash ordering. This avoids the imbalance of independent hash-parity labels.
+    \"\"\"
+    import hashlib
+    train, holdout = replay.scenario_split(fraction, seed=0)
+    by_season = {}
+    by_sid = {}
+    for idx in holdout:
+        sid = int(replay.scenario_ids[int(idx)])
+        by_sid.setdefault(sid, []).append(int(idx))
+    for sid, rows in by_sid.items():
+        name = str(replay.scenario_names[sid])
+        try:
+            month = int(name[5:7])
+            if month in (12, 1, 2):
+                season_id = 0
+            elif month in (3, 4, 5):
+                season_id = 1
+            elif month in (6, 7, 8):
+                season_id = 2
+            else:
+                season_id = 3
+        except Exception:
+            season_id = 0
+        key = hashlib.sha256(("pv-model-split-v2|" + name).encode()).digest()
+        by_season.setdefault(season_id, []).append((key, sid, rows))
+
+    selection, acceptance = [], []
+    for season_id in sorted(by_season):
+        ordered = sorted(by_season[season_id], key=lambda item: item[0])
+        for j, (_, _, rows) in enumerate(ordered):
+            (selection if j % 2 == 0 else acceptance).extend(rows)
+    return (np.asarray(train, dtype=np.int64),
+            np.asarray(selection, dtype=np.int64),
+            np.asarray(acceptance, dtype=np.int64))
 
 def calibration_counts(replay, fraction):
     try:
@@ -205,50 +287,98 @@ def weighted_day_quantile(scores,ids,q):
     return float(scores[order[k]])
 
 
-def fit_with_calibration(owner,replay,**kwargs):
-    q=getattr(owner,'gjs_quantile',None)
-    owner.gjs_threshold=None
-    min_days=int(getattr(owner,'gjs_min_days',8))
-    if q is None:
-        stats=owner._fit_base(replay,**kwargs)
-        stats.update(gjs_selection_days=0,gjs_selection_rows=0,
-                     gjs_calibration_days=0,gjs_calibration_rows=0,
-                     gjs_min_required_days=0)
+def fit_with_calibration(owner, replay, **kwargs):
+    q = getattr(owner, "gjs_quantile", None)
+    independent_gate = bool(getattr(owner, "require_independent_acceptance", False))
+    owner.gjs_threshold = None
+    min_days = int(getattr(owner, "gjs_min_days", 8))
+    fraction = kwargs.get("holdout_fraction", 0.2)
+
+    # GJS threshold calibration and the independent reward-acceptance set
+    # must not reuse the same days. Keep GJS out of the production gate until
+    # a separate third calibration partition is configured.
+    if q is not None and independent_gate:
+        raise ValueError(
+            "GJS cannot share the independent MBPO reward-acceptance days; "
+            "set gjs_quantile=None for production training")
+
+    if q is None and not independent_gate:
+        stats = owner._fit_base(replay, **kwargs)
+        stats.update(
+            model_acceptance_split_enabled=0,
+            model_selection_rows=0, model_selection_scenarios=0,
+            model_acceptance_rows=0, model_acceptance_scenarios=0,
+            model_acceptance_min_required_days=0,
+            gjs_selection_days=0, gjs_selection_rows=0,
+            gjs_calibration_days=0, gjs_calibration_rows=0,
+            gjs_min_required_days=0,
+        )
         owner.last_metrics.update(stats)
         return stats
-    frac=kwargs.get('holdout_fraction',.2)
-    counts=calibration_counts(replay,frac)
-    if not calibration_ready(replay,frac,min_days=min_days):
-        raise ValueError('Insufficient independent GJS days: '
-            f"selection={counts['gjs_selection_days']}, calibration={counts['gjs_calibration_days']}, required_each={min_days}")
-    train,sel,cal=calibration_indices(replay,frac)
-    stats=owner._fit_base(SelectionReplay(replay,train,sel),**kwargs)
-    # Calibration uses only whole days disjoint from model selection; it is not
-    # an untouched test and does not guarantee coverage under policy-action shift.
-    scores,pred=score_and_mean(owner,replay.states[cal],replay.actions[cal])
-    ids=replay.scenario_ids[cal]
-    owner.gjs_threshold=weighted_day_quantile(scores,ids,q)
-    accepted=scores<=owner.gjs_threshold
-    error=pred[:,2]-replay.next_states[cal,2]
-    interval_error=pred[:,3]-replay.interval_mean_power_norm[cal]
-    all_holdout=np.concatenate((sel,cal))
+
+    counts = calibration_counts(replay, fraction)
+    if not calibration_ready(replay, fraction, min_days=min_days):
+        raise ValueError(
+            "Insufficient independent whole-day model-selection/acceptance split: "
+            f"selection={counts['gjs_selection_days']}, "
+            f"acceptance={counts['gjs_calibration_days']}, required_each={min_days}")
+
+    train, selection, acceptance = calibration_indices(replay, fraction)
+    selection_replay = SelectionReplay(replay, train, selection)
+
+    if independent_gate:
+        stats = owner._fit_base(
+            selection_replay,
+            stochastic_validation_indices=acceptance,
+            **kwargs)
+        selection_days = int(len(np.unique(replay.scenario_ids[selection])))
+        acceptance_days = int(len(np.unique(replay.scenario_ids[acceptance])))
+        holdout_days = int(len(np.unique(
+            replay.scenario_ids[np.concatenate((selection, acceptance))])))
+        stats.update(
+            model_selection_rows=int(len(selection)),
+            model_selection_scenarios=selection_days,
+            model_acceptance_rows=int(len(acceptance)),
+            model_acceptance_scenarios=acceptance_days,
+            model_holdout_rows=int(len(selection) + len(acceptance)),
+            model_holdout_scenarios=holdout_days,
+            model_acceptance_split_enabled=1,
+            model_acceptance_min_required_days=min_days,
+            # GJS is disabled; do not report its partition as active.
+            gjs_selection_days=0, gjs_selection_rows=0,
+            gjs_calibration_days=0, gjs_calibration_rows=0,
+            gjs_min_required_days=0,
+        )
+        owner.last_metrics.update(stats)
+        return stats
+
+    # Existing optional GJS-only diagnostic path. It is not the production
+    # reward-acceptance gate and is intentionally kept separate.
+    stats = owner._fit_base(selection_replay, **kwargs)
+    scores, pred = score_and_mean(owner, replay.states[acceptance],
+                                  replay.actions[acceptance])
+    ids = replay.scenario_ids[acceptance]
+    owner.gjs_threshold = weighted_day_quantile(scores, ids, q)
+    accepted = scores <= owner.gjs_threshold
+    error = pred[:, 2] - replay.next_states[acceptance, 2]
+    interval_error = pred[:, 3] - replay.interval_mean_power_norm[acceptance]
     stats.update(
-        model_selection_rows=int(len(sel)),
-        model_selection_scenarios=int(len(np.unique(replay.scenario_ids[sel]))),
-        model_holdout_rows=int(len(all_holdout)),
-        model_holdout_scenarios=int(len(np.unique(replay.scenario_ids[all_holdout]))),
+        model_selection_rows=int(len(selection)),
+        model_selection_scenarios=int(len(np.unique(replay.scenario_ids[selection]))),
+        model_holdout_rows=int(len(selection) + len(acceptance)),
+        model_holdout_scenarios=int(len(np.unique(
+            replay.scenario_ids[np.concatenate((selection, acceptance))]))),
         **counts,
         gjs_min_required_days=min_days,
         gjs_threshold=owner.gjs_threshold,
         gjs_calibration_acceptance=float(accepted.mean()),
-        gjs_calibration_power_rmse=float(np.sqrt(np.mean(error**2))),
-        gjs_calibration_accepted_power_rmse=float(np.sqrt(np.mean(error[accepted]**2))),
-        gjs_calibration_interval_rmse=float(np.sqrt(np.mean(interval_error**2))),
-        gjs_calibration_accepted_interval_rmse=float(np.sqrt(np.mean(interval_error[accepted]**2))),
+        gjs_calibration_power_rmse=float(np.sqrt(np.mean(error ** 2))),
+        gjs_calibration_accepted_power_rmse=float(np.sqrt(np.mean(error[accepted] ** 2))),
+        gjs_calibration_interval_rmse=float(np.sqrt(np.mean(interval_error ** 2))),
+        gjs_calibration_accepted_interval_rmse=float(np.sqrt(np.mean(interval_error[accepted] ** 2))),
     )
     owner.last_metrics.update(stats)
     return stats
-
 
 def apply_gjs_gate(owner,states,actions,result):
     if getattr(owner.ensemble,'gjs_quantile',None) is None: return result

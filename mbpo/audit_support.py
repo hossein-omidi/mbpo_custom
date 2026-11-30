@@ -83,7 +83,7 @@ def dataset_identity(root=ROOT):
 
 def bind_run(outdir, resume, resolved_mdp):
     path = Path(outdir)/'training_identity.json'
-    identity = {'runtime':runtime_identity(), 'physics':resolved_mdp}
+    identity = {'runtime':runtime_identity(), 'physics':resolved_mdp, 'convergence_report_sha256':os.environ.get('PV_AUDIT_EXPECTED_CONVERGENCE')}
     expected=os.environ.get('PV_AUDIT_EXPECTED_RUNTIME')
     if expected is not None and digest(identity['runtime'])!=expected:
         raise ValueError('Managed runtime differs from frozen plan before training')

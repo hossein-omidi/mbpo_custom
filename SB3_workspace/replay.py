@@ -8,6 +8,17 @@ from MBPO_workspace.src.replay import ScenarioReplayBuffer
 from mbpo.geometry10 import TAU, POWER_NORM
 
 
+def _bounded_model_batch(desired, pool_size, draws_used, updates_remaining, max_reuse):
+    # Allocate the synthetic draw budget across the remaining episode updates.
+    desired, pool_size, draws_used = int(desired), int(pool_size), int(draws_used)
+    updates_remaining, max_reuse = int(updates_remaining), float(max_reuse)
+    if (desired < 0 or pool_size < 0 or draws_used < 0 or updates_remaining < 1
+            or not np.isfinite(max_reuse) or max_reuse <= 0):
+        raise ValueError("Invalid synthetic replay budget")
+    budget = max(0, int(np.floor(max_reuse * pool_size + 1e-9)) - draws_used)
+    return min(desired, pool_size, budget // updates_remaining)
+
+
 class ScenarioView(ScenarioReplayBuffer):
     """Zero-copy model-side view of native real storage; never samples SAC batches.
 
@@ -52,7 +63,7 @@ class MixedReplay(NativeReplay):
     Real rewards in SB3 storage are scaled exactly once by the training wrapper.
     Synthetic storage retains physical kWh; scaling occurs on native sample.
     """
-    def __init__(self, *args, real_ratio, model_capacity, reward_scale, scenario_seed, model_seed, validation_fraction, **kwargs):
+    def __init__(self, *args, real_ratio, model_capacity, reward_scale, scenario_seed, model_seed, validation_fraction, max_model_reuse_per_episode=8.0, updates_per_episode=None, **kwargs):
         super().__init__(*args, **kwargs)
         if self.n_envs != 1 or self.optimize_memory_usage or not self.handle_timeout_termination:
             raise ValueError('PV MBPO requires one env, separate next observations and timeout tracking')
@@ -65,6 +76,12 @@ class MixedReplay(NativeReplay):
         if not 0 < self.validation_fraction < .5:
             raise ValueError('Invalid model holdout fraction')
         self.validation_seed = int(scenario_seed)
+        self.max_model_reuse_per_episode = float(max_model_reuse_per_episode)
+        if not np.isfinite(self.max_model_reuse_per_episode) or self.max_model_reuse_per_episode <= 0:
+            raise ValueError('Invalid maximum synthetic replay reuse')
+        self.updates_per_episode = (None if updates_per_episode is None else int(updates_per_episode))
+        if self.updates_per_episode is not None and self.updates_per_episode <= 0:
+            raise ValueError('updates_per_episode must be positive')
         self.origin_rng = np.random.default_rng(scenario_seed)
         self.scenario_ids = np.full(self.buffer_size, -1, dtype=np.int32)
         self.real_generations = np.full(self.buffer_size, -1, dtype=np.int64)
@@ -127,6 +144,12 @@ class MixedReplay(NativeReplay):
             raise ValueError('Insufficient real experience for MBPO')
         desired = batch_size - max(1, int(batch_size*self.real_ratio))
         nmodel = min(desired, len(self.model_pool))
+        if nmodel and self.updates_per_episode is not None:
+            draws_used = sum(int(nm) for _, nm in self.batch_counts)
+            updates_remaining = max(1, self.updates_per_episode-len(self.batch_counts))
+            nmodel = _bounded_model_batch(
+                desired, len(self.model_pool), draws_used, updates_remaining,
+                self.max_model_reuse_per_episode)
         nreal = batch_size-nmodel
         real = super().sample(nreal, env=None)
         self.batch_counts.append((nreal, nmodel))

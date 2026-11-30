@@ -8,6 +8,7 @@ Examples:
 """
 from __future__ import annotations
 from mbpo.audit_support import runtime_identity, dataset_identity
+from mbpo.env.simulation_clock import CLOCK
 import argparse,sys,hashlib
 from pathlib import Path
 from .core import (PROJECT_ROOT,load_experiment,selected_seeds,parse_seeds,verify_pair,
@@ -66,7 +67,7 @@ def _require_matching_provenance(out,expected):
 def _verify_model_validation_summary(path,cfg,seed,realization_id,protocol_sha,root):
     d=read_json(path)
     checkpoint=str(run_path(cfg,'mbpo',seed,root)/'latest.pt')
-    if d.get('validation_schema')!=3: raise ValueError('Model diagnostic schema differs')
+    if d.get('validation_schema')!=4 or d.get('clock_contract')!=CLOCK.contract(): raise ValueError('Model diagnostic schema differs')
     if (d.get('seed')!=seed or d.get('validation_realization_id')!=int(realization_id)
         or d.get('scenario_protocol_sha256')!=protocol_sha
         or Path(d.get('checkpoint','')).resolve()!=Path(checkpoint).resolve()):
@@ -96,7 +97,8 @@ def existing_report_is_valid(cfg,mode,seed,draws,out,root=PROJECT_ROOT):
     role='validation' if mode in ('smoke','validation') else 'test'
     split=read_json(run_path(cfg,'sac',seed,root)/'scenario_split.json')
     expected_days=len(split[f'{role}_ids'])
-    if (info.get('scenario_protocol_sha256')!=split.get('protocol_sha256')
+    if (info.get('clock_contract')!=CLOCK.contract()
+          or info.get('scenario_protocol_sha256')!=split.get('protocol_sha256')
           or info.get('n_available_days')!=expected_days):
         raise ValueError(f'Existing evaluation partition differs from frozen scenario manifest: {report}')
     if info.get('split_role')!=role or info.get('draws_per_day')!=draws:

@@ -4,7 +4,8 @@ Example: python -m PV_experiments.train --name mc_5pct --seeds 0:4 --epochs 2000
 Subsequently: python -m PV_experiments.train --name mc_5pct
 """
 from __future__ import annotations
-from mbpo.audit_support import runtime_identity, dataset_identity, exclusive_lock
+from mbpo.audit_support import runtime_identity, dataset_identity, exclusive_lock, sha_file
+from mbpo.env.simulation_clock import CLOCK
 from mbpo.geometry10 import MODE, STATE_DIM
 import argparse,sys
 from pathlib import Path
@@ -38,11 +39,11 @@ def _run_locked(args,root=PROJECT_ROOT):
     if not args.dry_run:
         audit=experiment_dir(cfg,root)/'preflight'/'environment_audit.json'
         verified=False
-        identity={'runtime':runtime_identity(root,'physical'),'dataset':dataset_identity(root),'uncertainty':cfg['uncertainty_sha256']}
+        identity={'runtime':runtime_identity(root,'physical'),'dataset':dataset_identity(root),'uncertainty':cfg['uncertainty_sha256'],'clock_contract':CLOCK.contract(),'multirate_convergence_report_sha256':sha_file(root/'multirate_convergence.json')}
         if audit.exists():
             try:
                 data=read_json(audit)
-                verified=(data.get('status')=='passed' and data.get('fixed_draw_replay') is True and data.get('observation_mode')==MODE and data.get('state_dim')==STATE_DIM and data.get('audit_identity')==identity)
+                verified=(data.get('status')=='passed' and data.get('fixed_draw_replay') is True and data.get('observation_mode')==MODE and data.get('state_dim')==STATE_DIM and data.get('clock_contract')==CLOCK.contract() and data.get('multirate_active') is True and data.get('multirate_convergence_report_sha256')==identity['multirate_convergence_report_sha256'] and data.get('audit_identity')==identity)
             except (ValueError,TypeError):verified=False
         if args.skip_verification and not verified:
             raise RuntimeError('--skip-verification requires a successful verification file generated for this exact managed experiment')

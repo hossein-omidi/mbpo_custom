@@ -93,6 +93,7 @@ class MBPOTrainer:
             )
             self.dynamics.gjs_quantile = m.gjs_quantile
             self.dynamics.gjs_min_days = int(m.min_holdout_scenarios)
+            self.dynamics.require_independent_acceptance = bool(m.require_model_skill)
             self.fake_env = StructuredFakeEnv(self.dynamics, self.env)
             self.real_pool = None  # bound to native SB3 replay
             self.model_pool = None  # bound to native SB3 replay
@@ -153,7 +154,8 @@ class MBPOTrainer:
         gjs_counts = dict(gjs_selection_days=0,gjs_selection_rows=0,
                           gjs_calibration_days=0,gjs_calibration_rows=0)
         gjs_ready=True
-        if m.gjs_quantile is not None:
+        gjs_counts=dict(gjs_selection_days=0,gjs_calibration_days=0,gjs_selection_rows=0,gjs_calibration_rows=0)
+        if m.require_model_skill or m.gjs_quantile is not None:
             gjs_counts=calibration_counts(self.real_pool,m.model_holdout_fraction)
             gjs_ready=calibration_ready(self.real_pool,m.model_holdout_fraction,
                                         min_days=m.min_holdout_scenarios)
@@ -164,13 +166,14 @@ class MBPOTrainer:
             self.latest_model_metrics = {
                 'model_skipped': (
                     f'Insufficient independent-day split: train={train_scenarios}, '
-                    f'holdout={holdout_scenarios}, GJS selection={gjs_counts["gjs_selection_days"]}, '
-                    f'calibration={gjs_counts["gjs_calibration_days"]}, '
-                    f'required_each={m.min_holdout_scenarios if m.gjs_quantile is not None else 0}'),
+                    f'holdout={holdout_scenarios}, model selection={gjs_counts["gjs_selection_days"]}, '
+                    f'model acceptance={gjs_counts["gjs_calibration_days"]}, '
+                    f'required_each={m.min_holdout_scenarios if (m.require_model_skill or m.gjs_quantile is not None) else 0}'),
                 'model_train_scenarios': train_scenarios,
                 'model_holdout_scenarios': holdout_scenarios,
                 **gjs_counts,
                 'gjs_min_required_days': int(m.min_holdout_scenarios) if m.gjs_quantile is not None else 0,
+                'model_acceptance_min_required_days': int(m.min_holdout_scenarios) if m.require_model_skill else 0,
                 'model_fit_seconds': 0.0, 'model_rollout_seconds': 0.0,
                 'model_attempted': 0, 'model_accepted': 0, 'model_rejected': 0,
             }
@@ -180,7 +183,10 @@ class MBPOTrainer:
         stats = self.dynamics.fit(
             self.real_pool, holdout_fraction=m.model_holdout_fraction,
             max_samples=m.model_max_train_samples, epochs=m.model_epochs,
-            patience=m.model_patience, batch_size=m.model_batch_size)
+            patience=m.model_patience, batch_size=m.model_batch_size,
+            min_acceptance_fraction=m.model_min_acceptance_fraction,
+            acceptance_bootstrap_replicates=m.model_acceptance_bootstrap_replicates,
+            acceptance_confidence=m.model_acceptance_confidence)
         fit_seconds = time.perf_counter() - fit_started
         self.latest_model_metrics = {**stats, 'model_fit_seconds': fit_seconds,
                                      'model_fit_completed': 1, 'model_skill_pass': 0,
@@ -193,12 +199,15 @@ class MBPOTrainer:
                 or stats['model_skill_all_channels_vs_persistence'] <= 0
                 or not np.isfinite(stats.get('model_holdout_stochastic_reward_skill_vs_persistence',np.nan))
                 or stats['model_holdout_stochastic_reward_skill_vs_persistence'] <= 0
-                or int(stats.get('model_holdout_accepted_days',0)) < int(stats.get('model_selection_scenarios',0))
+                or not np.isfinite(stats.get('model_holdout_stochastic_reward_skill_bootstrap_lcb',np.nan))
+                or stats.get('model_holdout_stochastic_reward_skill_bootstrap_lcb',-np.inf) <= 0
+                or float(stats.get('model_holdout_min_acceptance_fraction',0.0)) < m.model_min_acceptance_fraction
+                or int(stats.get('model_holdout_accepted_days',0)) < int(stats.get('model_acceptance_scenarios',0))
                 or int(stats.get('model_holdout_min_accepted_draws_per_day',0)) < 8):
             self.model_pool = ReplayBuffer(capacity=self.model_pool.capacity,
                                            seed=self.seed + 2 + self.dynamics.fit_count)
             self.latest_model_metrics.update({
-                'model_skipped': 'Model-selection gate failed: deterministic skill, accepted stochastic reward skill, or per-day support failed',
+                'model_skipped': 'Model-selection gate failed: deterministic skill, independent-day stochastic reward bootstrap bound, acceptance fraction, or physical support failed',
                 'model_rollout_seconds': 0.0, 'model_attempted': 0,
                 'model_accepted': 0, 'model_rejected': 0,
             })

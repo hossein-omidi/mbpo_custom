@@ -1,0 +1,33 @@
+{
+  "patch": "geometry10_corrective_v1_3",
+  "base_commit": "a5c5140e297132946c71885c80417ec244e797e4",
+  "changed_existing_files": 19,
+  "added_test_files": 1,
+  "clock_policy": "preserve current integration_dt_s until expanded convergence selects the coarsest passing resolution",
+  "fixed_weather_and_control_dt_s": 300,
+  "episode_horizon": 195,
+  "episode_periods": 196,
+  "model_acceptance": {
+    "whole_day_partitions": [
+      "model_selection",
+      "independent_reward_acceptance"
+    ],
+    "minimum_days_per_partition": 8,
+    "balanced_season_stratified_hash_split": true,
+    "day_cluster_bootstrap": true,
+    "gjs_with_production_acceptance": "rejected until third partition is implemented"
+  },
+  "convergence_requirements": {
+    "minimum_scenarios": 24,
+    "minimum_per_season": 6,
+    "minimum_source_years": 4,
+    "reference_seconds": 1,
+    "binds_source_dataset_spec_and_script_hash": true
+  },
+  "representation": {
+    "resource_summary": "trapezoid over 196 reconstructed five-minute boundaries for 195 complete intervals",
+    "heatmap": "195 post-action response samples",
+    "weather_reconstruction": "point_linear_closure_residual_v1"
+  },
+  "convergence_draws": 1
+}

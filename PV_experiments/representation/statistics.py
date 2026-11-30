@@ -94,7 +94,9 @@ def daily_spread(x):
 def trajectory_clock(quantity,horizon=CLOCK.horizon):
     """Unwrapped UTC hours. Commands at decision time; resulting quantities at response time."""
     decision=quantity in ('action_tilt','action_azimuth','abs_action_tilt','abs_action_azimuth')
-    return 8.75+(np.arange(horizon)+(0 if decision else 1))*CLOCK.control_dt_h, ('decision' if decision else 'response')
+    start_hour,start_minute=map(int,CLOCK.episode_start_utc.split(':'))
+    start_hour+=start_minute/60.0
+    return start_hour+(np.arange(horizon)+(0 if decision else 1))*CLOCK.control_dt_h, ('decision' if decision else 'response')
 
 
 def cumulative_plot_series(clock,mean,sd):

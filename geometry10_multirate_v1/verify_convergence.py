@@ -12,7 +12,8 @@ from mbpo.env.pvlib_physics import actuator_movement_cost_kwh,dual_axis_tracking
 from SAC_workspace.src.environment.environment import SACEnvironment
 from SAC_workspace.src.training.experiment_protocol import build_scenario_protocol
 from MBPO_workspace.src.config import load_config
-from mbpo.env.trajectory_uncertainty import normalized_spec
+from mbpo.env.trajectory_uncertainty import normalized_spec, spec_fingerprint
+from mbpo.audit_support import runtime_identity, dataset_identity, sha_file
 
 
 def actions_and_poses(u,method,seed):
@@ -49,25 +50,51 @@ def probes(poses):
     return indices,np.asarray(rows)
 
 
-def selected_days(ids):
-    groups={i:[] for i in range(4)}
-    for sid in sorted(ids):groups[(pd.Timestamp(sid).month%12)//3].append(sid)
-    return [v[len(v)//2] for v in groups.values() if v]
+def season_index(month):
+    if month in (12, 1, 2):
+        return 0  # winter
+    if month in (3, 4, 5):
+        return 1  # spring
+    if month in (6, 7, 8):
+        return 2  # summer
+    return 3      # autumn
 
+
+def selected_days(ids):
+    # Six deterministic, evenly spaced training days per meteorological season.
+    groups = {i: [] for i in range(4)}
+    for sid in sorted(ids):
+        groups[season_index(pd.Timestamp(sid).month)].append(sid)
+    chosen = []
+    for season_id in range(4):
+        values = groups[season_id]
+        if len(values) < 6:
+            raise ValueError(
+                f"Need at least six training days in season {season_id}; found {len(values)}")
+        positions = np.linspace(0, len(values) - 1, 6, dtype=int)
+        chosen.extend(values[int(i)] for i in positions)
+    return chosen
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--uncertainty-spec',default='PostProcessing_MC_patch/examples/hypothetical_uncertainty_5pct.json');p.add_argument('--scenario-ids',nargs='+');p.add_argument('--draw',type=int,default=0);p.add_argument('--resolutions',default='60,30,15,10,5,1');p.add_argument('--daily-relative-tol',type=float,default=.001);p.add_argument('--min-action-gap-wh',type=float,default=.05);p.add_argument('--step-p95-tol-wh',type=float,default=.05);p.add_argument('--out',default='multirate_convergence.json');a=p.parse_args()
     steps=sorted(set(map(int,a.resolutions.split(',')))|{CLOCK.integration_dt_s},reverse=True);ref=min(steps)
     if len(steps)<2 or ref>=CLOCK.integration_dt_s:raise ValueError('Include a finer reference than the installed clock')
     if min(a.daily_relative_tol,a.min_action_gap_wh,a.step_p95_tol_wh)<=0:raise ValueError('Positive tolerances required')
-    cfg=load_config(weather_uncertainty=normalized_spec(json.loads(Path(a.uncertainty_spec).read_text())))
+    spec=normalized_spec(json.loads(Path(a.uncertainty_spec).read_text()))
+    cfg=load_config(weather_uncertainty=spec)
     protocol=build_scenario_protocol(cfg.sac.manifest,cfg.sac.protocol);train=set(protocol['train_ids'])
-    days=a.scenario_ids or selected_days(train)
-    if not days or not set(days)<=train:raise ValueError('Convergence must use training partition only')
-    e=SACEnvironment(cfg.sac.eval_env);report=[]
+    days=list(dict.fromkeys(a.scenario_ids or selected_days(train)))
+    if len(days)<24:raise ValueError('Convergence requires at least 24 distinct TRAIN days')
+    if not set(days)<=train:raise ValueError('Convergence must use training partition only')
+    e=SACEnvironment(cfg.sac.eval_env);report=[];weather_rows=[]
     try:
         for i,sid in enumerate(days):
             e.reset(scenario_id=sid,realization_id=a.draw);u=e.unwrapped
+            weather=u.weather_profile
+            ghi=np.asarray(weather['ghi'],dtype=float);dhi=np.asarray(weather['dhi'],dtype=float)
+            diffuse=float(np.sum(dhi)/max(np.sum(ghi),1e-12))
+            month=int(pd.Timestamp(sid).month)
+            weather_rows.append(dict(scenario_id=sid,year=int(pd.Timestamp(sid).year),season=season_index(month),diffuse_fraction=diffuse))
             poses={m:actions_and_poses(u,m,803+i) for m in ('fixed','astronomical','random')}
             idx,pr=probes(poses['random']);cp=costs(u,pr)
             result={}
@@ -90,6 +117,11 @@ def main():
             print('Convergence checked',sid,flush=True)
     finally:e.close()
     eligible=[h for h in steps if h!=ref and all(r['pass'] for r in report if r['step_seconds']==h)]
-    status=dict(clock=CLOCK.contract(),scenario_ids=days,draw=a.draw,tolerances=dict(daily_relative=a.daily_relative_tol,step_p95_wh=a.step_p95_tol_wh,min_action_gap_wh=a.min_action_gap_wh),reference_seconds=ref,recommended_seconds=max(eligible) if eligible else None,installed_resolution_pass=bool(CLOCK.integration_dt_s in eligible),results=report,note='Proposed engineering tolerances; verify against the smallest scientific effect. No controller performance claim.')
+    root=Path(__file__).resolve().parents[1]
+    season_counts={str(q):int(sum(int(x['season'])==q for x in weather_rows)) for q in range(4)}
+    years=sorted({int(x['year']) for x in weather_rows})
+    diffuse_values=[float(x['diffuse_fraction']) for x in weather_rows if np.isfinite(x['diffuse_fraction'])]
+    coverage=dict(n_scenarios=len(set(days)),season_counts=season_counts,years=years,n_years=len(years),diffuse_fraction_min=min(diffuse_values) if diffuse_values else None,diffuse_fraction_max=max(diffuse_values) if diffuse_values else None,diffuse_fraction_range=(max(diffuse_values)-min(diffuse_values)) if diffuse_values else None)
+    status=dict(convergence_schema=2,clock=CLOCK.contract(),weather_reconstruction=CLOCK.contract().get('weather_reconstruction'),source_identity=runtime_identity(root,'physical'),dataset_identity=dataset_identity(root),uncertainty_spec_sha256=spec_fingerprint(spec),convergence_script_sha256=sha_file(Path(__file__)),scenario_ids=days,scenario_coverage=coverage,draw_ids=[int(a.draw)],draw=a.draw,tolerances=dict(daily_relative=a.daily_relative_tol,step_p95_wh=a.step_p95_tol_wh,min_action_gap_wh=a.min_action_gap_wh),reference_seconds=ref,recommended_seconds=max(eligible) if eligible else None,installed_resolution_pass=bool(CLOCK.integration_dt_s in eligible),results=report,note='Proposed engineering tolerances; verify against the smallest scientific effect. No controller performance claim.')
     Path(a.out).write_text(json.dumps(status,indent=2,allow_nan=False)+'\n');print(json.dumps({k:v for k,v in status.items() if k!='results'},indent=2));return 0 if status['installed_resolution_pass'] else 2
 if __name__=='__main__':raise SystemExit(main())
