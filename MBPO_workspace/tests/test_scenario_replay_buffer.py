@@ -2,6 +2,8 @@ import unittest
 import numpy as np
 
 from MBPO_workspace.src.replay import ScenarioReplayBuffer
+from mbpo.geometry10 import build, TAU
+from mbpo.env.simulation_clock import CLOCK
 
 
 class ScenarioReplayBufferTests(unittest.TestCase):
@@ -10,9 +12,10 @@ class ScenarioReplayBufferTests(unittest.TestCase):
         for day in range(8):
             sid = f"2024-{(day % 12) + 1:02d}-{(day % 20) + 1:02d}"
             for step in range(5):
-                state = np.asarray([0.1, 0.2, 0.3, 0.4, 0.0, 1.0 - step * 0.1], dtype=np.float32)
-                nxt = state.copy(); nxt[5] = max(0.0, state[5] - 0.01)
-                buffer.add(state, np.zeros(2, dtype=np.float32), 0.001, nxt, False, sid)
+                state = build(200.,400.,600.,45.,180.,60.,150.,(CLOCK.horizon-step)/CLOCK.horizon)
+                nxt = state.copy(); nxt[TAU] = (CLOCK.horizon-step-1)/CLOCK.horizon
+                buffer.add(state, np.zeros(2, dtype=np.float32), 600.*CLOCK.kwh_per_w,
+                           nxt, False, sid, interval_mean_power_norm=float(state[2]))
         train, holdout = buffer.scenario_split(0.25, seed=999)
         train_ids = set(buffer.scenario_ids[train].tolist())
         holdout_ids = set(buffer.scenario_ids[holdout].tolist())

@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from datetime import date,timedelta,datetime,timezone
 from pathlib import Path
+from mbpo.env.simulation_clock import CLOCK
 
 from SAC_workspace.src.evaluation.scenario_sampling import (
     build_selection, validate_selection, save_selection, resolve_cli_selection)
@@ -20,28 +21,29 @@ def frame(first,last):
         scenarios.append({'scenario_id':current.isoformat(), 'year':current.year,
                           'month':current.month,'day':current.day,'source_year':current.year})
         current+=timedelta(days=1)
-    return {'scenarios':scenarios,'episode':{'start_time':'12:00','periods':118,'freq':'5min'}}
+    return {'scenarios':scenarios,'episode':dict(start_time=CLOCK.episode_start_utc,periods=CLOCK.periods,freq=CLOCK.freq,tz='UTC')}
 
 
 def path(method,sid,energy):
     y,m,d=map(int,sid.split('-'))
-    base=datetime(y,m,d,12,0,tzinfo=timezone.utc)
+    base=datetime.fromisoformat(sid+'T'+CLOCK.episode_start_utc).replace(tzinfo=timezone.utc)
     fields=[]
-    for t in range(117):
-        fields.append({'timestamp_utc_iso':(base+timedelta(minutes=5*(t+1))).isoformat(),
+    for t in range(CLOCK.horizon):
+        fields.append({'timestamp_utc_iso':(base+timedelta(seconds=CLOCK.control_dt_s*(t+1))).isoformat(),
                        'solar_zenith_deg':45.,'solar_azimuth_deg':180.,
                        'dni_wm2':750.,'dhi_wm2':125.,'ghi_wm2':850.,
                        'weather_condition':'clear'})
     ideal=method=='dual_axis_instant_ideal'
     return dict(method=method,scenario_id=sid,seed=42,
                 initial_pose=[45.,180.],infos=fields,
-                energy=[energy/117]*117,power=[energy/117*12000]*117,
-                reward=[energy/117]*117,cost=[0.]*117,
-                tilt=[45.]*117,azimuth=[180.]*117,
-                action_tilt=[float('nan') if ideal else 0.]*117,
-                action_azimuth=[float('nan') if ideal else 0.]*117,
-                delta_tilt_deg=[float('nan') if ideal else 0.]*117,
-                delta_azimuth_deg=[float('nan') if ideal else 0.]*117,
+                energy=[energy/CLOCK.horizon]*CLOCK.horizon,
+                power=[energy/(CLOCK.horizon*CLOCK.kwh_per_w)]*CLOCK.horizon,
+                reward=[energy/CLOCK.horizon]*CLOCK.horizon,cost=[0.]*CLOCK.horizon,
+                tilt=[45.]*CLOCK.horizon,azimuth=[180.]*CLOCK.horizon,
+                action_tilt=[float('nan') if ideal else 0.]*CLOCK.horizon,
+                action_azimuth=[float('nan') if ideal else 0.]*CLOCK.horizon,
+                delta_tilt_deg=[float('nan') if ideal else 0.]*CLOCK.horizon,
+                delta_azimuth_deg=[float('nan') if ideal else 0.]*CLOCK.horizon,
                 gross_energy_kwh=energy,
                 movement_cost_kwh=None if ideal else 0.,
                 net_energy_kwh=None if ideal else energy)
@@ -81,27 +83,16 @@ class ScenarioSampleTests(unittest.TestCase):
 
     def test_sac_legacy_reference_alias_and_ideal_mock_interval(self):
         from SAC_workspace.src.config.config import SACConfig
-        from SAC_workspace.src.evaluation import evaluation as evaluation
-        from pathlib import Path
-        cfg=SACConfig({}, {'fixed_eval_scenarios': ['2020-01-01']}, {}, Path('mock'), tuple())
+        from SAC_workspace.src.evaluation import evaluation
+        from MBPO_workspace.tests.test_y_poa_reference import assert_sunpoint_reference
+        cfg=SACConfig({}, {'fixed_eval_scenarios': ['2020-01-01']}, {}, Path('mock'), tuple(), {})
         self.assertEqual(evaluation.resolve_scenario_ids(cfg), ['2020-01-01'])
-        physics=types.ModuleType('mbpo.env.pvlib_physics')
-        physics.dual_axis_tracking_targets=lambda z,a:(z,a)
-        physics.compute_panel_power_w=lambda tilt, az, zen, saz, dni, ghi, dhi, area, efficiency: 1200.
-        fixed={'scenario_id':'2020-01-01','seed':42,'initial_pose':[30.,180.],
-               'energy':[.1], 'infos':[{'solar_zenith_deg':40.,'solar_azimuth_deg':182.,
-               'dni_wm2':800.,'ghi_wm2':900.,'dhi_wm2':100.,
-               'timestamp_utc_iso':'2020-01-01T12:05:00+00:00'}]}
-        env=types.SimpleNamespace(unwrapped=types.SimpleNamespace(area=1.,efficiency=.2),horizon=1)
-        with patch.dict(sys.modules,{'mbpo':types.ModuleType('mbpo'),
-                 'mbpo.env':types.ModuleType('mbpo.env'),'mbpo.env.pvlib_physics':physics}):
-            out=evaluation.ideal_instantaneous_dual_axis(None,fixed,env=env)
-        self.assertAlmostEqual(out['gross_energy_kwh'],.1)
-        self.assertIsNone(out['net_energy_kwh'])
+        assert_sunpoint_reference(self,evaluation.ideal_instantaneous_dual_axis)
 
     def test_complete_paired_weights_and_offline_figures(self):
         # Four year/month groups -> eight sampled dates for plotting and paired stats.
-        manifest={'scenarios': [r for r in frame('2020-01-01','2021-02-28')['scenarios'] if r['month'] in (1,2)]}
+        manifest=frame('2020-01-01','2021-02-28')
+        manifest['scenarios']=[r for r in manifest['scenarios'] if r['month'] in (1,2)]
         plan=build_selection(manifest,days_per_month=2,selection_seed=7)
         self.assertEqual(plan['selected_count'],8)
         paths=[]

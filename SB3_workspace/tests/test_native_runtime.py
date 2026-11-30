@@ -121,18 +121,25 @@ def test_linear_angle_movement_cost_is_sample_time_invariant():
 
 def test_reference_time_grid_is_strictly_five_minutes():
     from SB3_workspace.env import validate_reference_grid
+    from mbpo.env.simulation_clock import CLOCK
     class PhysicalGrid:
-        def __init__(self, step_minutes=5):
-            self.horizon=195
+        def __init__(self, step_seconds=CLOCK.control_dt_s, multirate=True):
+            self.horizon=CLOCK.horizon
             self.unwrapped=self
-            self.num_action_steps=195
-            self.periods=196
-            self.interval_hours=step_minutes/60.
-            self.times=(np.datetime64('2025-01-01T00:00:00')
-                        + np.arange(196)*np.timedelta64(step_minutes,'m'))
-    assert validate_reference_grid(PhysicalGrid())['interval_seconds']==300
+            self.num_action_steps=CLOCK.horizon
+            self.periods=CLOCK.periods
+            self.multirate_enabled=multirate
+            self.interval_hours=step_seconds/3600.
+            self.times=(np.datetime64('2025-01-01T'+CLOCK.episode_start_utc)
+                        + np.arange(CLOCK.periods)*np.timedelta64(step_seconds,'s'))
+    assert validate_reference_grid(PhysicalGrid())['interval_seconds']==CLOCK.control_dt_s
+    with pytest.raises(ValueError, match='multirate'):
+        validate_reference_grid(PhysicalGrid(multirate=False))
     with pytest.raises(ValueError, match='interval_hours'):
-        validate_reference_grid(PhysicalGrid(step_minutes=10))
+        validate_reference_grid(PhysicalGrid(step_seconds=2*CLOCK.control_dt_s))
+    bad=PhysicalGrid();bad.times[-1]+=np.timedelta64(1,'s')
+    with pytest.raises(ValueError, match='uniformly spaced'):
+        validate_reference_grid(bad)
 
 
 class Inject(BaseCallback):

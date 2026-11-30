@@ -2,13 +2,15 @@ import unittest
 import numpy as np
 
 from MBPO_workspace.src.sample_complexity import _threshold_steps, _auc, _bootstrap_curves
+from mbpo.audit_support import target_event
 
 
 class SampleComplexityMathTests(unittest.TestCase):
     def test_threshold_requires_sustained_crossing(self):
         steps = np.asarray([100, 200, 300, 400, 500])
         curve = np.asarray([0.2, 0.8, 0.7, 0.9, 0.91])
-        self.assertEqual(_threshold_steps(curve, steps, target=0.85, sustain=2), 400.0)
+        self.assertEqual(_threshold_steps(curve, steps, target=0.85, sustain=2), 500.0)
+        self.assertEqual(target_event(curve, steps, .85, 2), (400.0, 500.0))
         self.assertIsNone(_threshold_steps(curve, steps, target=0.85, sustain=3))
 
     def test_auc_is_normalized_over_observed_interaction_range(self):

@@ -2,16 +2,18 @@
 import unittest
 import numpy as np
 from MBPO_workspace.src.dynamics import DynamicsEnsemble
+from mbpo.geometry10 import build, WEATHER_DIM
+from mbpo.env.simulation_clock import CLOCK
 
 
 class DynamicsDistributionTests(unittest.TestCase):
     def setUp(self):
         self.model=DynamicsEnsemble(num_models=3,num_elites=2,hidden_dim=8,seed=11)
         self.model.fitted=True
-        self.states=np.array([
-            [0.2,0.1,0.3,0.4,-0.2,1.0],
-            [0.4,0.2,0.5,0.6,0.1,0.5],
-        ],dtype=np.float32)
+        self.states=np.stack([
+            build(400.,200.,600.,36.,144.,60.,150.,1.),
+            build(800.,400.,1000.,54.,198.,45.,200.,(CLOCK.horizon//2)/CLOCK.horizon),
+        ])
         self.actions=np.array([[0.1,-0.2],[-0.4,0.3]],dtype=np.float32)
 
     def test_deterministic_prediction_matches_ensemble_mean(self):
@@ -32,19 +34,21 @@ class DynamicsDistributionTests(unittest.TestCase):
         other=np.array([[-0.8,0.6],[0.9,-0.8]],dtype=np.float32)
         second,_=self.model.predict_delta(self.states,other,stochastic=False)
         np.testing.assert_array_equal(first[:,:2],second[:,:2])
-        # Weather network explicitly receives only irradiance + time, not action.
+        # Weather network uses irradiance, solar geometry and remaining time, never action.
         weather_x, weather_y, _, _ = self.model.make_xy(self._toy_replay(),np.arange(8))
-        self.assertEqual(weather_x.shape[1],3)
+        self.assertEqual(weather_x.shape[1],WEATHER_DIM)
         self.assertEqual(weather_y.shape[1],2)
 
     @staticmethod
     def _toy_replay():
         class Replay: pass
         r=Replay()
-        r.states=np.tile(np.array([.2,.3,.1,.4,-.2,1.],dtype=np.float32),(8,1))
+        r.states=np.tile(build(400.,600.,200.,36.,144.,60.,150.,1.),(8,1))
         r.actions=np.zeros((8,2),dtype=np.float32)
         r.next_states=r.states.copy()
         r.next_states[:,:2]+=.01
+        r.next_states[:,-1]-=1./CLOCK.horizon
+        r.interval_mean_power_norm=(r.states[:,2]+r.next_states[:,2])/2
         return r
 
     def test_checkpoint_roundtrip_uses_new_architecture_schema(self):

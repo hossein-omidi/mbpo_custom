@@ -92,3 +92,26 @@ def test_independent_day_gate_is_balanced_and_disjoint():
         set(np.unique(replay.scenario_ids[acceptance])))
     assert not calibration_ready(_SplitReplay(8), 0.2, min_days=8)
     assert calibration_ready(_SplitReplay(16), 0.2, min_days=8)
+
+
+def test_managed_representation_uses_canonical_decision_and_response_clocks():
+    from PV_experiments.representation.statistics import (
+        clock_grid, trajectory_clock, cumulative_plot_series)
+    import pandas as pd
+    sid='2024-12-31'
+    grid=clock_grid(sid)
+    expected=pd.date_range(f'{sid} {CLOCK.episode_start_utc}',periods=CLOCK.periods,freq=CLOCK.freq,tz='UTC')
+    assert grid.equals(expected[1:])
+    assert grid[-1].date()>grid[0].date()
+    decision,role_a=trajectory_clock('action_tilt')
+    response,role_p=trajectory_clock('power_w')
+    assert (role_a,role_p)==('decision','response')
+    np.testing.assert_allclose(response-decision,CLOCK.control_dt_h,rtol=0,atol=1e-12)
+    np.testing.assert_allclose(np.diff(response),CLOCK.control_dt_h,rtol=0,atol=1e-12)
+    gross=np.cumsum(np.full(CLOCK.horizon,1000.*CLOCK.kwh_per_w))
+    clock,curve,sd=cumulative_plot_series(response,gross,np.zeros(CLOCK.horizon))
+    assert len(clock)==CLOCK.periods and curve[0]==sd[0]==0
+    assert np.isclose(clock[0],decision[0]) and np.isclose(curve[-1],gross[-1])
+    irradiance=np.full(CLOCK.periods,1000.)
+    assert np.isclose(integrate_boundary_samples(irradiance,CLOCK.control_dt_h),CLOCK.horizon*CLOCK.control_dt_h)
+

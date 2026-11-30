@@ -1,0 +1,441 @@
+{
+  "SAC_workspace/tests/test_contract.py": [
+    [
+      "replace",
+      "from SAC_workspace.src.config.config import load_config\n",
+      "from SAC_workspace.src.config.config import load_config\nfrom mbpo.geometry10 import build, STATE_DIM\n"
+    ],
+    [
+      "replace",
+      "self.assertEqual(cfg.train_env['observation_mode'], 'compact')",
+      "self.assertEqual(cfg.train_env['observation_mode'], 'geometry10')"
+    ],
+    [
+      "replace",
+      "    def test_compact_is_not_rescaled(self):\n        s = np.array([.4,.2,.09,.3,-.6,.5], dtype=np.float32)",
+      "    def test_compact_is_not_rescaled(self):\n        # Legacy test name retained for CI selectors; exercise current encoding.\n        s = build(800.,400.,180.,27.,252.,60.,180.,.5)"
+    ],
+    [
+      "replace",
+      "for s in (np.zeros(12), np.array([0,0,0,0,0,np.nan]), np.ones(6)*3):",
+      "for s in (np.zeros(12), np.zeros(6), np.full(STATE_DIM,np.nan),\n                  np.ones(STATE_DIM)*3, np.zeros(STATE_DIM)):"
+    ]
+  ],
+  "MBPO_workspace/tests/test_dynamics_distribution.py": [
+    [
+      "replace",
+      "from MBPO_workspace.src.dynamics import DynamicsEnsemble\n",
+      "from MBPO_workspace.src.dynamics import DynamicsEnsemble\nfrom mbpo.geometry10 import build, WEATHER_DIM\nfrom mbpo.env.simulation_clock import CLOCK\n"
+    ],
+    [
+      "replace",
+      "        self.states=np.array([\n            [0.2,0.1,0.3,0.4,-0.2,1.0],\n            [0.4,0.2,0.5,0.6,0.1,0.5],\n        ],dtype=np.float32)",
+      "        self.states=np.stack([\n            build(400.,200.,600.,36.,144.,60.,150.,1.),\n            build(800.,400.,1000.,54.,198.,45.,200.,(CLOCK.horizon//2)/CLOCK.horizon),\n        ])"
+    ],
+    [
+      "replace",
+      "# Weather network explicitly receives only irradiance + time, not action.",
+      "# Weather network uses irradiance, solar geometry and remaining time, never action."
+    ],
+    [
+      "replace",
+      "self.assertEqual(weather_x.shape[1],3)",
+      "self.assertEqual(weather_x.shape[1],WEATHER_DIM)"
+    ],
+    [
+      "replace",
+      "r.states=np.tile(np.array([.2,.3,.1,.4,-.2,1.],dtype=np.float32),(8,1))",
+      "r.states=np.tile(build(400.,600.,200.,36.,144.,60.,150.,1.),(8,1))"
+    ],
+    [
+      "replace",
+      "        r.next_states[:,:2]+=.01\n        return r",
+      "        r.next_states[:,:2]+=.01\n        r.next_states[:,-1]-=1./CLOCK.horizon\n        r.interval_mean_power_norm=(r.states[:,2]+r.next_states[:,2])/2\n        return r"
+    ]
+  ],
+  "MBPO_workspace/tests/test_scenario_replay_buffer.py": [
+    [
+      "replace",
+      "from MBPO_workspace.src.replay import ScenarioReplayBuffer\n",
+      "from MBPO_workspace.src.replay import ScenarioReplayBuffer\nfrom mbpo.geometry10 import build, TAU\nfrom mbpo.env.simulation_clock import CLOCK\n"
+    ],
+    [
+      "replace",
+      "                state = np.asarray([0.1, 0.2, 0.3, 0.4, 0.0, 1.0 - step * 0.1], dtype=np.float32)\n                nxt = state.copy(); nxt[5] = max(0.0, state[5] - 0.01)\n                buffer.add(state, np.zeros(2, dtype=np.float32), 0.001, nxt, False, sid)",
+      "                state = build(200.,400.,600.,45.,180.,60.,150.,(CLOCK.horizon-step)/CLOCK.horizon)\n                nxt = state.copy(); nxt[TAU] = (CLOCK.horizon-step-1)/CLOCK.horizon\n                buffer.add(state, np.zeros(2, dtype=np.float32), 600.*CLOCK.kwh_per_w,\n                           nxt, False, sid, interval_mean_power_norm=float(state[2]))"
+    ]
+  ],
+  "MBPO_workspace/tests/test_model_math.py": [
+    [
+      "replace",
+      "from MBPO_workspace.src.replay import ScenarioReplayBuffer,mix_batches\n",
+      "from MBPO_workspace.src.replay import ScenarioReplayBuffer,mix_batches\nfrom mbpo.geometry10 import build, TAU, POWER_NORM, azimuth, pose_transition, hold_action\nfrom mbpo.env.simulation_clock import CLOCK\n"
+    ],
+    [
+      "replace",
+      "    return np.array([.4,.25,p,tilt,az,tau],dtype=np.float32)",
+      "    return build(800.,500.,p*POWER_NORM,tilt*90.,(180.*(az+1.))%360.,60.,150.,tau)"
+    ],
+    [
+      "replace",
+      "    def predict_delta(self, states, actions, stochastic=True):\n        deltas=np.zeros((len(states),3),dtype=np.float32)\n        deltas[:,2]=.1\n        return deltas,np.zeros(len(states),dtype=np.float32)",
+      "    def predict_outcome(self, states, actions, stochastic=True, *, clip_to_bounds=True):\n        deltas=np.zeros((len(states),4),dtype=np.float32)\n        deltas[:,2]=.1\n        deltas[:,3]=states[:,2]+.1\n        return deltas,np.zeros(len(states),dtype=np.float32)"
+    ],
+    [
+      "replace",
+      "    max_delta_tilt=5.;max_delta_azimuth=10.;movement_penalty=0.\n    movement_cost_mode='legacy';actuator_power_w=30.;slew_rate_tilt_deg_s=1.5\n    slew_rate_azimuth_deg_s=2.;interval_hours=1./12.",
+      "    movement_penalty=0.;movement_cost_mode='geometry';actuator_power_w=30.\n    slew_rate_tilt_deg_s=1.5;slew_rate_azimuth_deg_s=2.;interval_hours=CLOCK.control_dt_h\n    num_action_steps=CLOCK.horizon;periods=CLOCK.periods"
+    ],
+    [
+      "replace",
+      "b=ScenarioReplayBuffer(500,seed=6)",
+      "b=ScenarioReplayBuffer(500,seed=6,validation_fraction=.25)"
+    ],
+    [
+      "replace",
+      "mkstate(tau=(117-t)/117),np.zeros(2),.01,\n                      mkstate(tau=(116-t)/117),False,group)",
+      "mkstate(tau=(CLOCK.horizon-t)/CLOCK.horizon),hold_action(36.),.01,\n                      mkstate(tau=(CLOCK.horizon-t-1)/CLOCK.horizon),False,group,\n                      interval_mean_power_norm=.1)"
+    ],
+    [
+      "replace",
+      "s=mkstate(tau=(117-t)/117)\n            sn=mkstate(tau=(116-t)/117)",
+      "s=mkstate(tau=(CLOCK.horizon-t)/CLOCK.horizon)\n            sn=mkstate(tau=(CLOCK.horizon-t-1)/CLOCK.horizon)"
+    ],
+    [
+      "function",
+      "test_one_step_physical_projection_and_terminal_mask",
+      "physics=types.ModuleType",
+      "    def test_one_step_physical_projection_and_terminal_mask(self):\n        # Only the exogenous ephemeris is mocked; use real pose and energy code.\n        dummy=types.SimpleNamespace(unwrapped=FakeUnderlying(),horizon=CLOCK.horizon)\n        fe=StructuredFakeEnv(FakePredictor(),dummy)\n        fe.solar_context.next=lambda states, ids: states[:,6:9].copy()\n        s=np.stack([mkstate(tau=1/CLOCK.horizon,tilt=.99,az=.99,p=.5),\n                    mkstate(tau=1.,tilt=.1,az=-.99,p=.2)])\n        a=np.array([[1,1],[-1,-1]],dtype=np.float32)\n        ns,r,d,uncertainty,valid=fe.step(s,a,scenario_ids=['2019-01-01']*2)\n        np.testing.assert_array_equal(d,[True,False])\n        self.assertAlmostEqual(float(ns[0,TAU]),0,places=6)\n        self.assertAlmostEqual(float(ns[1,TAU]),1-1/CLOCK.horizon,places=6)\n        np.testing.assert_allclose(ns[:,3],[1.,0.],atol=1e-6)\n        np.testing.assert_allclose(azimuth(ns[:,4:6]),[178.2,181.8],atol=1e-4)\n        self.assertTrue(np.all(valid))\n        self.assertAlmostEqual(float(r[0]),.6*POWER_NORM*CLOCK.kwh_per_w,places=6)"
+    ],
+    [
+      "replace",
+      "s=mkstate(tau=(117-(i%100))/117,p=float(rng.uniform(.04,.2)))",
+      "s=mkstate(tau=(CLOCK.horizon-(i%100))/CLOCK.horizon,p=float(rng.uniform(.04,.2)))"
+    ],
+    [
+      "replace",
+      "nxt=s.copy();nxt[:3]=np.clip(nxt[:3]+rng.normal(0,.01,3),0,1);nxt[-1]-=1/117\n            b.add(s,a,float(nxt[2]*.001),nxt,False,f'2019-06-{1+i%8:02d}')",
+      "nxt=s.copy();nxt[:3]=np.clip(nxt[:3]+rng.normal(0,.01,3),0,1);\n            tilt,az,tau,*_=pose_transition(s[None],a[None],CLOCK.horizon)\n            nxt[3]=tilt[0];nxt[4:6]=az[0];nxt[TAU]=tau[0]\n            mean=float((s[2]+nxt[2])/2)\n            b.add(s,a,mean*POWER_NORM*CLOCK.kwh_per_w,nxt,False,\n                  f'2019-06-{1+i%8:02d}',interval_mean_power_norm=mean)"
+    ],
+    [
+      "replace",
+      "real.add(s,np.zeros(2),.01,sn,False,'date')",
+      "real.add(s,hold_action(36.),.01,sn,False,'2019-01-01',interval_mean_power_norm=float(s[2]))"
+    ],
+    [
+      "replace",
+      "model.add(s,np.zeros(2),.02,sn,False)",
+      "model.add(s,hold_action(36.),.02,sn,False)"
+    ]
+  ],
+  "MBPO_workspace/tests/test_runner_imports.py": [
+    [
+      "function",
+      "test_shared_sac_environment_and_optimizer",
+      "self.assertIn('mix_batches',source)",
+      "    def test_shared_sac_environment_and_optimizer(self):\n        root=Path(__file__).resolve().parents[2]\n        for rel in ('MBPO_workspace/src/trainer.py','SAC_workspace/src/training/trainer.py'):\n            source=(root/rel).read_text(encoding='utf-8')\n            self.assertIn('from SB3_workspace.workflow import attach_native, run_native_episode, restore_replay',source)\n            self.assertIn('from SAC_workspace.src.environment.environment import SACEnvironment',source)\n        workflow=(root/'SB3_workspace/workflow.py').read_text(encoding='utf-8')\n        self.assertIn('NativePolicy(',workflow)\n        self.assertIn('model.learn(',workflow)\n        self.assertIn('rb.model_pool = o.model_pool',workflow)"
+    ]
+  ],
+  "SB3_workspace/tests/test_native_runtime.py": [
+    [
+      "function",
+      "test_reference_time_grid_is_strictly_five_minutes",
+      "self.horizon=195",
+      "def test_reference_time_grid_is_strictly_five_minutes():\n    from SB3_workspace.env import validate_reference_grid\n    from mbpo.env.simulation_clock import CLOCK\n    class PhysicalGrid:\n        def __init__(self, step_seconds=CLOCK.control_dt_s, multirate=True):\n            self.horizon=CLOCK.horizon\n            self.unwrapped=self\n            self.num_action_steps=CLOCK.horizon\n            self.periods=CLOCK.periods\n            self.multirate_enabled=multirate\n            self.interval_hours=step_seconds/3600.\n            self.times=(np.datetime64('2025-01-01T'+CLOCK.episode_start_utc)\n                        + np.arange(CLOCK.periods)*np.timedelta64(step_seconds,'s'))\n    assert validate_reference_grid(PhysicalGrid())['interval_seconds']==CLOCK.control_dt_s\n    with pytest.raises(ValueError, match='multirate'):\n        validate_reference_grid(PhysicalGrid(multirate=False))\n    with pytest.raises(ValueError, match='interval_hours'):\n        validate_reference_grid(PhysicalGrid(step_seconds=2*CLOCK.control_dt_s))\n    bad=PhysicalGrid();bad.times[-1]+=np.timedelta64(1,'s')\n    with pytest.raises(ValueError, match='uniformly spaced'):\n        validate_reference_grid(bad)"
+    ]
+  ],
+  "MBPO_workspace/tests/test_sample_complexity_math.py": [
+    [
+      "replace",
+      "from MBPO_workspace.src.sample_complexity import _threshold_steps, _auc, _bootstrap_curves\n",
+      "from MBPO_workspace.src.sample_complexity import _threshold_steps, _auc, _bootstrap_curves\nfrom mbpo.audit_support import target_event\n"
+    ],
+    [
+      "replace",
+      "self.assertEqual(_threshold_steps(curve, steps, target=0.85, sustain=2), 400.0)",
+      "self.assertEqual(_threshold_steps(curve, steps, target=0.85, sustain=2), 500.0)\n        self.assertEqual(target_event(curve, steps, .85, 2), (400.0, 500.0))"
+    ]
+  ],
+  "SAC_workspace/tests/test_reference_config_resolution.py": [
+    [
+      "replace",
+      "from SAC_workspace.src.config import config as reference\n",
+      "from SAC_workspace.src.config import config as reference\nfrom mbpo.env.simulation_clock import CLOCK\n"
+    ],
+    [
+      "replace",
+      "compact = root / 'conf_compact.py'",
+      "compact = root / 'conf_geometry10.py'"
+    ],
+    [
+      "replace",
+      "EPISODE_PERIODS = 118\nEPISODE_START_TIME = '12:00'",
+      "EPISODE_PERIODS = 196\nEPISODE_START_TIME = '08:45'"
+    ],
+    [
+      "replace",
+      "'randomize_initial_orientation': True, 'randomize_scenario': True}",
+      "'randomize_initial_orientation': True, 'randomize_scenario': True,\n          'movement_penalty': 1., 'movement_cost_mode': 'geometry'}"
+    ],
+    [
+      "replace",
+      "train_env_kwargs={'observation_mode':'compact', 'randomize_initial_orientation':True},\n    eval_env_kwargs={'observation_mode':'compact', 'fixed_eval_scenarios':None},",
+      "train_env_kwargs={'observation_mode':'geometry10', 'randomize_initial_orientation':True},\n    eval_env_kwargs={'observation_mode':'geometry10', 'fixed_eval_scenarios':None},"
+    ],
+    [
+      "replace",
+      "patch.object(reference, '_COMPACT', compact)",
+      "patch.object(reference, '_REFERENCE', compact)"
+    ],
+    [
+      "replace",
+      "cfg = reference.load_config(require_data=False)",
+      "cfg = reference.load_config(require_data=False, power_model='legacy')"
+    ],
+    [
+      "replace",
+      "self.assertEqual(cfg.algo['min_alpha'], 0.001)",
+      "self.assertIsNone(cfg.algo['min_alpha'])\n            self.assertEqual(cfg.algo['training_backend'],'geometry10_sb3_native_multirate_v1')\n            self.assertEqual(cfg.train_env['periods'],CLOCK.periods)"
+    ],
+    [
+      "replace",
+      "''', encoding='utf-8')\n            compact.write_text",
+      "'''.replace('EPISODE_PERIODS = 196',f'EPISODE_PERIODS = {CLOCK.periods}')\n               .replace(\"EPISODE_START_TIME = '08:45'\",f'EPISODE_START_TIME = {CLOCK.episode_start_utc!r}'), encoding='utf-8')\n            compact.write_text"
+    ]
+  ],
+  "MBPO_workspace/tests/test_reference_config.py": [
+    [
+      "replace",
+      "from MBPO_workspace.src import config as mbconfig\n",
+      "from MBPO_workspace.src import config as mbconfig\nfrom mbpo.env.simulation_clock import CLOCK\n"
+    ],
+    [
+      "replace",
+      "compact=root/'conf_compact.py'",
+      "compact=root/'conf_geometry10.py'"
+    ],
+    [
+      "replace",
+      "'model_train_freq': 117,",
+      "'model_train_freq': 195,"
+    ],
+    [
+      "replace",
+      "config_paths=tuple())",
+      "config_paths=tuple(),protocol={})"
+    ],
+    [
+      "replace",
+      "patch.object(mbconfig,'_COMPACT',compact)",
+      "patch.object(mbconfig,'_REFERENCE',compact)"
+    ],
+    [
+      "replace",
+      "self.assertEqual(cfg.model.rollout_length,1)",
+      "self.assertEqual(cfg.model.rollout_length,1)\n            self.assertEqual(cfg.model.model_train_freq,CLOCK.horizon)"
+    ]
+  ],
+  "SAC_workspace/tests/test_real_pv_parity.py": [
+    [
+      "replace",
+      "from SAC_workspace.src.config.config import load_config, _BASE\n",
+      "from SAC_workspace.src.config.config import load_config, _BASE\nfrom mbpo.geometry10 import TAU\nfrom mbpo.env.simulation_clock import CLOCK\n"
+    ],
+    [
+      "replace",
+      "for step in range(117):",
+      "for step in range(CLOCK.horizon):"
+    ],
+    [
+      "replace",
+      "self.assertEqual(dd, step == 116)",
+      "self.assertEqual(dd, step == CLOCK.horizon-1)"
+    ],
+    [
+      "replace",
+      "self.assertAlmostEqual(float(ws[5]), (116-step)/117., places=5)",
+      "self.assertAlmostEqual(float(ws[TAU]), (CLOCK.horizon-1-step)/CLOCK.horizon, places=5)"
+    ],
+    [
+      "replace",
+      "self.assertEqual(sac.steps, 117)",
+      "self.assertEqual(sac.steps, CLOCK.horizon)"
+    ],
+    [
+      "replace",
+      "            from mbpo.env.pvlib_physics import (\n                dual_axis_tracking_targets, compute_panel_power_w)",
+      "            from mbpo.env.pvlib_physics import dual_axis_tracking_targets\n            from mbpo.env.pv_power_backend import compute_pv_power\n            from mbpo.env.interval_physics import reference_interval"
+    ],
+    [
+      "replace",
+      "self.assertEqual(len(ideal['power']),117)",
+      "self.assertEqual(len(ideal['power']),CLOCK.horizon)"
+    ],
+    [
+      "replace",
+      "for i in (0, 35, 70, 116):",
+      "for i in (0, CLOCK.horizon//4, CLOCK.horizon//2, CLOCK.horizon-1):"
+    ],
+    [
+      "replace",
+      "                expected=compute_panel_power_w(\n                    tilt,az,info['solar_zenith_deg'],info['solar_azimuth_deg'],\n                    info['dni_wm2'],info['ghi_wm2'],info['dhi_wm2'],\n                    area=env.unwrapped.area,efficiency=env.unwrapped.efficiency)\n                self.assertAlmostEqual(ideal['power'][i],expected,places=10)",
+      "                u=env.unwrapped\n                expected=compute_pv_power(\n                    tilt,az,info['solar_zenith_deg'],info['solar_azimuth_deg'],\n                    info['dni_wm2'],info['ghi_wm2'],info['dhi_wm2'],\n                    area=u.area,efficiency=u.efficiency,power_model=u.power_model,\n                    temp_air_c=info.get('temperature_c',info.get('ambient_temperature_c')),\n                    wind_speed_ms=info.get('wind_speed_m_s'),wind_reference_height_m=u.wind_reference_height_m,\n                    gamma_pdc=u.gamma_pdc,sapm_mount=u.sapm_mount,\n                    wind_powerlaw_exponent=u.wind_powerlaw_exponent,surface_albedo=info['surface_albedo'])\n                self.assertAlmostEqual(ideal['power'][i],expected.power_w,places=10)\n                self.assertIn('integration_weather_nodes',info)\n                mean=reference_interval(u,info,oracle=False)\n                self.assertAlmostEqual(ideal['energy'][i],mean*CLOCK.kwh_per_w,places=10)"
+    ],
+    [
+      "replace",
+      "from mbpo.env.pv_tracking import PVTrackingEnv",
+      "from mbpo.env.stage_a_pv_tracking import StageAPVTrackingEnv"
+    ],
+    [
+      "replace",
+      "raw = PVTrackingEnv(**cfg.train_env)",
+      "raw = StageAPVTrackingEnv(**cfg.train_env)"
+    ]
+  ],
+  "SAC_workspace/tests/test_evaluation.py": [
+    [
+      "replace",
+      "'gross_energy_kwh':energy,'movement_cost_kwh':0})",
+      "'gross_energy_kwh':energy,'movement_cost_kwh':None if method=='dual_axis_instant_ideal' else 0,\n                              'infos':[{'timestamp_utc_iso':(datetime.fromisoformat(sid+'T'+CLOCK.episode_start_utc).replace(tzinfo=timezone.utc)+timedelta(seconds=(j+1)*CLOCK.control_dt_s)).isoformat()} for j in range(CLOCK.horizon)]})\n                if method=='dual_axis_instant_ideal': paths[-1]['net_energy_kwh']=None"
+    ],
+    [
+      "function",
+      "test_ideal_uses_recorded_weather_without_stepping_env",
+      "phy = types.ModuleType",
+      "    def test_ideal_uses_recorded_weather_without_stepping_env(self):\n        from SAC_workspace.src.evaluation.evaluation import ideal_instantaneous_dual_axis\n        from MBPO_workspace.tests.test_y_poa_reference import assert_sunpoint_reference\n        assert_sunpoint_reference(self,ideal_instantaneous_dual_axis)"
+    ],
+    [
+      "replace",
+      "from SAC_workspace.src.evaluation.evaluation import summary, _ci_clustered\n",
+      "from SAC_workspace.src.evaluation.evaluation import summary, _ci_clustered\nfrom mbpo.env.simulation_clock import CLOCK\nfrom datetime import datetime, timedelta, timezone\n"
+    ]
+  ],
+  "MBPO_workspace/tests/test_statistical_audit_v41.py": [
+    [
+      "replace",
+      "from MBPO_workspace.src.evaluation import paired_summary\n",
+      "from MBPO_workspace.src.evaluation import paired_summary\nfrom mbpo.env.simulation_clock import CLOCK\n"
+    ],
+    [
+      "replace",
+      "'protocol':'calendar_stratified_utc_daytime',",
+      "'protocol':'calendar_stratified_utc_daytime',\n            'episode':dict(start_time=CLOCK.episode_start_utc,periods=CLOCK.periods,freq=CLOCK.freq,tz='UTC'),"
+    ],
+    [
+      "replace",
+      "'gross_energy_kwh':gross,'net_energy_kwh':n,",
+      "'gross_energy_kwh':gross,'net_energy_kwh':n,\n                                   'power':[gross/(CLOCK.horizon*CLOCK.kwh_per_w)]*CLOCK.horizon,"
+    ]
+  ],
+  "MBPO_workspace/tests/test_verified_inference.py": [
+    [
+      "replace",
+      "import math\n",
+      "import math\nfrom mbpo.env.simulation_clock import CLOCK\n"
+    ],
+    [
+      "replace",
+      "self.plan={'population_count':5,'selected_count':2,'strata':[",
+      "self.plan={'population_count':5,'selected_count':2,\n            'episode':dict(start_time=CLOCK.episode_start_utc,periods=CLOCK.periods,freq=CLOCK.freq,tz='UTC'),'strata':["
+    ]
+  ],
+  "SAC_workspace/tests/test_scenario_sampling.py": [
+    [
+      "replace",
+      "from pathlib import Path\n\nfrom SAC_workspace",
+      "from pathlib import Path\nfrom mbpo.env.simulation_clock import CLOCK\n\nfrom SAC_workspace"
+    ],
+    [
+      "replace",
+      "return {'scenarios':scenarios,'episode':{'start_time':'12:00','periods':118,'freq':'5min'}}",
+      "return {'scenarios':scenarios,'episode':dict(start_time=CLOCK.episode_start_utc,periods=CLOCK.periods,freq=CLOCK.freq,tz='UTC')}"
+    ],
+    [
+      "replace",
+      "base=datetime(y,m,d,12,0,tzinfo=timezone.utc)",
+      "base=datetime.fromisoformat(sid+'T'+CLOCK.episode_start_utc).replace(tzinfo=timezone.utc)"
+    ],
+    [
+      "replace",
+      "for t in range(117):",
+      "for t in range(CLOCK.horizon):"
+    ],
+    [
+      "replace",
+      "timedelta(minutes=5*(t+1))",
+      "timedelta(seconds=CLOCK.control_dt_s*(t+1))"
+    ],
+    [
+      "replace",
+      "                energy=[energy/117]*117,power=[energy/117*12000]*117,\n                reward=[energy/117]*117,cost=[0.]*117,\n                tilt=[45.]*117,azimuth=[180.]*117,\n                action_tilt=[float('nan') if ideal else 0.]*117,\n                action_azimuth=[float('nan') if ideal else 0.]*117,\n                delta_tilt_deg=[float('nan') if ideal else 0.]*117,\n                delta_azimuth_deg=[float('nan') if ideal else 0.]*117,",
+      "                energy=[energy/CLOCK.horizon]*CLOCK.horizon,\n                power=[energy/(CLOCK.horizon*CLOCK.kwh_per_w)]*CLOCK.horizon,\n                reward=[energy/CLOCK.horizon]*CLOCK.horizon,cost=[0.]*CLOCK.horizon,\n                tilt=[45.]*CLOCK.horizon,azimuth=[180.]*CLOCK.horizon,\n                action_tilt=[float('nan') if ideal else 0.]*CLOCK.horizon,\n                action_azimuth=[float('nan') if ideal else 0.]*CLOCK.horizon,\n                delta_tilt_deg=[float('nan') if ideal else 0.]*CLOCK.horizon,\n                delta_azimuth_deg=[float('nan') if ideal else 0.]*CLOCK.horizon,"
+    ],
+    [
+      "replace",
+      "manifest={'scenarios': [r for r in frame('2020-01-01','2021-02-28')['scenarios'] if r['month'] in (1,2)]}",
+      "manifest=frame('2020-01-01','2021-02-28')\n        manifest['scenarios']=[r for r in manifest['scenarios'] if r['month'] in (1,2)]"
+    ],
+    [
+      "function",
+      "test_sac_legacy_reference_alias_and_ideal_mock_interval",
+      "physics=types.ModuleType",
+      "    def test_sac_legacy_reference_alias_and_ideal_mock_interval(self):\n        from SAC_workspace.src.config.config import SACConfig\n        from SAC_workspace.src.evaluation import evaluation\n        from MBPO_workspace.tests.test_y_poa_reference import assert_sunpoint_reference\n        cfg=SACConfig({}, {'fixed_eval_scenarios': ['2020-01-01']}, {}, Path('mock'), tuple(), {})\n        self.assertEqual(evaluation.resolve_scenario_ids(cfg), ['2020-01-01'])\n        assert_sunpoint_reference(self,evaluation.ideal_instantaneous_dual_axis)"
+    ]
+  ],
+  "MBPO_workspace/tests/test_repair_interfaces.py": [
+    [
+      "replace",
+      "SACConfig({}, {'fixed_eval_scenarios': None}, {}, Path('mock'), tuple())",
+      "SACConfig({}, {'fixed_eval_scenarios': None}, {}, Path('mock'), tuple(), {})"
+    ],
+    [
+      "replace",
+      "SACConfig({}, {'fixed_eval_scenarios': ['2019-05-15']}, {}, Path('mock'), tuple())",
+      "SACConfig({}, {'fixed_eval_scenarios': ['2019-05-15']}, {}, Path('mock'), tuple(), {})"
+    ],
+    [
+      "function",
+      "test_sun_pointing_reuses_fixed_weather_without_any_simulator_steps",
+      "physics=types.ModuleType",
+      "    def test_sun_pointing_reuses_fixed_weather_without_any_simulator_steps(self):\n        from MBPO_workspace.tests.test_y_poa_reference import assert_sunpoint_reference\n        assert_sunpoint_reference(self,sac_evaluation.ideal_instantaneous_dual_axis)"
+    ]
+  ],
+  "MBPO_workspace/tests/test_y_poa_reference.py": [
+    [
+      "replace",
+      "from MBPO_workspace.src.evaluation import ideal_instantaneous_poa\n",
+      "from MBPO_workspace.src.evaluation import ideal_instantaneous_poa\nfrom mbpo.env.simulation_clock import CLOCK\nfrom mbpo.env.pv_power_backend import compute_pv_power\nfrom mbpo.env.interval_physics import reference_interval\nfrom datetime import datetime, timedelta, timezone\n"
+    ],
+    [
+      "replace",
+      "class MinimalEnv:\n    horizon=3\n    def __init__(self):\n        self.unwrapped=self\n        self.tilt=30.;self.azimuth=180.;self.area=1.;self.efficiency=.18\n        self.interval_hours=1/12\n        self.pos=0\n    def seed(self,seed):pass\n    def reset(self,scenario_id=None):self.pos=0;return np.zeros(6,dtype=np.float32)\n    def step(self,action):\n        self.pos+=1\n        return np.zeros(6,dtype=np.float32),0.,self.pos==self.horizon,{\n            'solar_zenith_deg':50.,'solar_azimuth_deg':180.,\n            'dni_wm2':800.,'ghi_wm2':900.,'dhi_wm2':100.}\n    def close(self):pass",
+      "class MinimalEnv:\n    \"\"\"Short numerical counterfactual fixture, not a production day or real weather.\"\"\"\n    horizon=3\n    def __init__(self):\n        self.unwrapped=self\n        self.tilt=30.;self.azimuth=180.;self.area=1.;self.efficiency=.18\n        self.interval_hours=CLOCK.control_dt_h\n        self.weather_source='nsrdb_multiyear'\n        self.power_model='pvwatts_sapm'\n        self.wind_reference_height_m=2.;self.gamma_pdc=-.004\n        self.sapm_mount='open_rack_glass_polymer';self.wind_powerlaw_exponent=.14\n        self.multirate_enabled=True\n    def seed(self,*args,**kwargs):raise AssertionError('Counterfactual must not seed')\n    def reset(self,*args,**kwargs):raise AssertionError('Counterfactual must not reset')\n    def step(self,*args,**kwargs):raise AssertionError('Counterfactual must not step')\n    def close(self):pass\n    @staticmethod\n    def _cos_angle_of_incidence(z,saz,b,az):\n        z,saz,b,az=np.deg2rad([z,saz,b,az])\n        return float(np.cos(z)*np.cos(b)+np.sin(z)*np.sin(b)*np.cos(saz-az))\n\n\ndef recorded_fixed_path(env, sid='2020-06-21'):\n    \"\"\"Deterministic recorded-input schema; deliberately not an NSRDB sample.\"\"\"\n    u=env.unwrapped\n    t0=datetime.fromisoformat(sid+'T'+CLOCK.episode_start_utc).replace(tzinfo=timezone.utc)\n    p=dict(scenario_id=sid,seed=42,initial_pose=[u.tilt,u.azimuth],power=[],energy=[],infos=[])\n    for i in range(env.horizon):\n        z=50.-i; saz=180.+i; dni=800.+i*5; ghi=900.; dhi=100.; rho=.23\n        # Midpoint weather differs from the endpoint: energy must integrate\n        # these common nodes, not multiply the endpoint power by five minutes.\n        nodes=np.tile([z,saz,dni,ghi,dhi,25.,2.,rho],(CLOCK.substeps,1))\n        nodes[:,2]-=np.linspace(30.,5.,CLOCK.substeps)\n        info=dict(timestamp_utc_iso=(t0+timedelta(seconds=(i+1)*CLOCK.control_dt_s)).isoformat(),\n                  solar_zenith_deg=z,solar_azimuth_deg=saz,dni_wm2=dni,ghi_wm2=ghi,dhi_wm2=dhi,\n                  surface_albedo=rho,albedo_source='nsrdb_recorded',temperature_c=25.,ambient_temperature_c=25.,wind_speed_m_s=2.,\n                  integration_weather_nodes=nodes.tolist(),integration_dt_s=CLOCK.integration_dt_s)\n        kwargs=dict(area=u.area,efficiency=u.efficiency,power_model=u.power_model,temp_air_c=25.,\n                    wind_speed_ms=2.,wind_reference_height_m=u.wind_reference_height_m,gamma_pdc=u.gamma_pdc,\n                    sapm_mount=u.sapm_mount,wind_powerlaw_exponent=u.wind_powerlaw_exponent,surface_albedo=rho)\n        boundary=compute_pv_power(u.tilt,u.azimuth,z,saz,dni,ghi,dhi,**kwargs).power_w\n        from mbpo.env.interval_physics import evaluate_nodes, integrate_power\n        midpoint,_,_=evaluate_nodes(u,nodes,np.full(CLOCK.substeps,u.tilt),np.full(CLOCK.substeps,u.azimuth))\n        p['power'].append(boundary);p['energy'].append(integrate_power(midpoint,CLOCK.integration_dt_s));p['infos'].append(info)\n    return p\n\n\ndef assert_sunpoint_reference(test, function):\n    from mbpo.env.pvlib_physics import dual_axis_tracking_targets\n    from MBPO_workspace.src import power_references\n    env=MinimalEnv(); fixed=recorded_fixed_path(env)\n    with patch.object(power_references,'compute_pv_power',wraps=compute_pv_power) as backend:\n        out=function(None,fixed,env=env)\n    test.assertEqual(backend.call_count,env.horizon)\n    test.assertEqual(out['initial_pose'],fixed['initial_pose'])\n    test.assertIsNone(out['net_energy_kwh']);test.assertIsNone(out['movement_cost_kwh'])\n    expected=[]\n    for j,info in enumerate(fixed['infos']):\n        tilt,az=dual_axis_tracking_targets(info['solar_zenith_deg'],info['solar_azimuth_deg'])\n        test.assertAlmostEqual(out['tilt'][j],tilt);test.assertAlmostEqual(out['azimuth'][j],az)\n        test.assertEqual(out['infos'][j]['timestamp_utc_iso'],info['timestamp_utc_iso'])\n        test.assertEqual(out['infos'][j]['surface_albedo'],info['surface_albedo'])\n        expected.append(reference_interval(env,info,oracle=False)*CLOCK.kwh_per_w)\n    np.testing.assert_allclose(out['energy'],expected,rtol=0,atol=1e-12)\n    test.assertAlmostEqual(out['gross_energy_kwh'],sum(expected),places=12)\n    test.assertTrue(np.any(np.abs(np.asarray(out['energy'])-np.asarray(out['power'])*CLOCK.kwh_per_w)>1e-7))\n    broken=recorded_fixed_path(env);broken['infos'][0].pop('surface_albedo')\n    with test.assertRaisesRegex(ValueError,'albedo'):function(None,broken,env=env)\n"
+    ],
+    [
+      "function",
+      "test_poa_optimization_uses_project_physics_function_and_no_net_claim",
+      "physics=types.ModuleType",
+      "    def test_poa_optimization_uses_project_physics_function_and_no_net_claim(self):\n        from MBPO_workspace.src import stage_a_reference\n        env=MinimalEnv(); fixed=recorded_fixed_path(env)\n        with patch.object(stage_a_reference,'compute_pv_power',wraps=compute_pv_power) as backend:\n            p=ideal_instantaneous_poa(None,fixed,env=env)\n        self.assertEqual(backend.call_count,env.horizon)\n        self.assertEqual(len(p['energy']),env.horizon)\n        self.assertIsNone(p['net_energy_kwh']);self.assertIsNone(p['movement_cost_kwh'])\n        expected=[]\n        for j,info in enumerate(fixed['infos']):\n            # Independently evaluate a dense tilt grid with the physical backend.\n            from mbpo.env.pv_power_backend import compute_pv_power_batch\n            tilts=np.linspace(0.,90.,901)\n            powers,_,_=compute_pv_power_batch(tilts,info['solar_azimuth_deg'],\n                info['solar_zenith_deg'],info['solar_azimuth_deg'],info['dni_wm2'],info['ghi_wm2'],info['dhi_wm2'],\n                area=env.area,efficiency=env.efficiency,power_model=env.power_model,\n                temp_air_c=info['temperature_c'],wind_speed_ms=info['wind_speed_m_s'],\n                wind_reference_height_m=env.wind_reference_height_m,gamma_pdc=env.gamma_pdc,\n                sapm_mount=env.sapm_mount,wind_powerlaw_exponent=env.wind_powerlaw_exponent,\n                surface_albedo=info['surface_albedo'])\n            self.assertGreaterEqual(p['power'][j]+1e-7,float(np.max(powers)))\n            self.assertGreaterEqual(p['energy'][j]+1e-10,fixed['energy'][j])\n            self.assertEqual(p['infos'][j]['surface_albedo'],info['surface_albedo'])\n            expected.append(reference_interval(env,info)*CLOCK.kwh_per_w)\n        np.testing.assert_allclose(p['energy'],expected,atol=1e-12,rtol=0)\n        self.assertAlmostEqual(p['gross_energy_kwh'],sum(expected),places=12)\n        bad=recorded_fixed_path(env);bad['infos'][0]['albedo_source']='assumed'\n        with self.assertRaisesRegex(ValueError,'albedo'):\n            ideal_instantaneous_poa(None,bad,env=env)"
+    ],
+    [
+      "replace",
+      "if __name__=='__main__':unittest.main()",
+      "def test_managed_oracle_preserves_boundary_and_interval_power_semantics():\n    from PV_experiments.representation.trajectories import oracle_from_weather, ORACLE_FIELDS\n    env=MinimalEnv(); fixed=recorded_fixed_path(env)\n    observed=oracle_from_weather(env,fixed['infos'])\n    independent=ideal_instantaneous_poa(None,fixed,env=env)\n    mean=observed[:,ORACLE_FIELDS.index('power_w')]\n    energy=observed[:,ORACLE_FIELDS.index('gross_kwh')]\n    boundary=observed[:,ORACLE_FIELDS.index('boundary_power_w')]\n    np.testing.assert_allclose(energy,mean*CLOCK.kwh_per_w,rtol=0,atol=1e-12)\n    np.testing.assert_allclose(energy,independent['energy'],rtol=0,atol=1e-12)\n    np.testing.assert_allclose(boundary,independent['power'],rtol=0,atol=1e-8)\n    assert np.any(np.abs(mean-boundary)>1e-6)\n    assert np.all(energy+1e-10>=fixed['energy'])\n\n\nif __name__=='__main__':unittest.main()"
+    ]
+  ],
+  "MBPO_workspace/tests/test_scientific_safety_v51.py": [
+    [
+      "function",
+      "test_oracle_rejects_failure_to_dominate_fixed",
+      "physics=types.ModuleType",
+      "    def test_oracle_rejects_failure_to_dominate_fixed(self):\n        from MBPO_workspace.tests.test_y_poa_reference import recorded_fixed_path\n        env=MinimalEnv(); fixed=recorded_fixed_path(env)\n        # Corrupt paired fixed DC power: a certified gross reference must refuse it.\n        fixed['power'][0]=1e6\n        with self.assertRaisesRegex(RuntimeError,'below fixed DC power'):\n            ideal_instantaneous_poa(None,fixed,env=env)"
+    ]
+  ],
+  "MBPO_workspace/tests/test_corrective_revision.py": [
+    [
+      "replace",
+      "    assert calibration_ready(_SplitReplay(16), 0.2, min_days=8)",
+      "    assert calibration_ready(_SplitReplay(16), 0.2, min_days=8)\n\n\ndef test_managed_representation_uses_canonical_decision_and_response_clocks():\n    from PV_experiments.representation.statistics import (\n        clock_grid, trajectory_clock, cumulative_plot_series)\n    import pandas as pd\n    sid='2024-12-31'\n    grid=clock_grid(sid)\n    expected=pd.date_range(f'{sid} {CLOCK.episode_start_utc}',periods=CLOCK.periods,freq=CLOCK.freq,tz='UTC')\n    assert grid.equals(expected[1:])\n    assert grid[-1].date()>grid[0].date()\n    decision,role_a=trajectory_clock('action_tilt')\n    response,role_p=trajectory_clock('power_w')\n    assert (role_a,role_p)==('decision','response')\n    np.testing.assert_allclose(response-decision,CLOCK.control_dt_h,rtol=0,atol=1e-12)\n    np.testing.assert_allclose(np.diff(response),CLOCK.control_dt_h,rtol=0,atol=1e-12)\n    gross=np.cumsum(np.full(CLOCK.horizon,1000.*CLOCK.kwh_per_w))\n    clock,curve,sd=cumulative_plot_series(response,gross,np.zeros(CLOCK.horizon))\n    assert len(clock)==CLOCK.periods and curve[0]==sd[0]==0\n    assert np.isclose(clock[0],decision[0]) and np.isclose(curve[-1],gross[-1])\n    irradiance=np.full(CLOCK.periods,1000.)\n    assert np.isclose(integrate_boundary_samples(irradiance,CLOCK.control_dt_h),CLOCK.horizon*CLOCK.control_dt_h)\n"
+    ]
+  ]
+}

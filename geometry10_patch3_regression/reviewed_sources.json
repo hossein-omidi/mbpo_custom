@@ -1,0 +1,74 @@
+{
+  "SAC_workspace/tests/test_contract.py": [
+    1508,
+    4039642842
+  ],
+  "MBPO_workspace/tests/test_dynamics_distribution.py": [
+    2731,
+    1666116990
+  ],
+  "MBPO_workspace/tests/test_scenario_replay_buffer.py": [
+    1835,
+    171412829
+  ],
+  "MBPO_workspace/tests/test_model_math.py": [
+    4880,
+    2792546620
+  ],
+  "MBPO_workspace/tests/test_runner_imports.py": [
+    936,
+    1891209706
+  ],
+  "SB3_workspace/tests/test_native_runtime.py": [
+    17561,
+    4107570473
+  ],
+  "MBPO_workspace/tests/test_sample_complexity_math.py": [
+    1187,
+    3585223354
+  ],
+  "SAC_workspace/tests/test_reference_config_resolution.py": [
+    3226,
+    1791776289
+  ],
+  "MBPO_workspace/tests/test_reference_config.py": [
+    2154,
+    4184207001
+  ],
+  "SAC_workspace/tests/test_real_pv_parity.py": [
+    4251,
+    4189165800
+  ],
+  "SAC_workspace/tests/test_evaluation.py": [
+    4125,
+    3312089666
+  ],
+  "MBPO_workspace/tests/test_statistical_audit_v41.py": [
+    5328,
+    2077124925
+  ],
+  "MBPO_workspace/tests/test_verified_inference.py": [
+    2125,
+    752088559
+  ],
+  "SAC_workspace/tests/test_scenario_sampling.py": [
+    7761,
+    2006265973
+  ],
+  "MBPO_workspace/tests/test_repair_interfaces.py": [
+    3250,
+    216209970
+  ],
+  "MBPO_workspace/tests/test_y_poa_reference.py": [
+    2447,
+    4000293625
+  ],
+  "MBPO_workspace/tests/test_scientific_safety_v51.py": [
+    2017,
+    340588723
+  ],
+  "MBPO_workspace/tests/test_corrective_revision.py": [
+    3937,
+    976988775
+  ]
+}

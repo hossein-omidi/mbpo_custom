@@ -1,12 +1,14 @@
 import unittest
 import math
+from mbpo.env.simulation_clock import CLOCK
 from SAC_workspace.src.evaluation.statistical_inference import (
     stratified_point_estimate,paired_day_differences,day_descriptives,
     replicated_sampling_ci,build_valid_statistical_summary)
 
 class VerifiedInference(unittest.TestCase):
     def setUp(self):
-        self.plan={'population_count':5,'selected_count':2,'strata':[
+        self.plan={'population_count':5,'selected_count':2,
+            'episode':dict(start_time=CLOCK.episode_start_utc,periods=CLOCK.periods,freq=CLOCK.freq,tz='UTC'),'strata':[
             {'selected_scenario_id':'2020-01-01','population_days':2},
             {'selected_scenario_id':'2020-01-12','population_days':3}]}
     def test_exact_expansion_and_paired(self):

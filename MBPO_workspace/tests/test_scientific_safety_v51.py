@@ -28,14 +28,11 @@ class ScientificSafetyTests(unittest.TestCase):
                 _read_eval(root)
 
     def test_oracle_rejects_failure_to_dominate_fixed(self):
-        physics=types.ModuleType('mbpo.env.pvlib_physics')
-        physics.compute_panel_power_w=lambda tilt,az,zen,saz,dni,ghi,dhi,area,efficiency: 5.
-        infos=[{'solar_zenith_deg':45.,'solar_azimuth_deg':180.,
-                'dni_wm2':800.,'ghi_wm2':850.,'dhi_wm2':50.}]
-        fixed={'scenario_id':'2020-06-21','seed':42,'initial_pose':[20.,180.],
-               'infos':infos,'energy':[10./12000.],'power':[10.] }
-        with patch.dict(sys.modules,{'mbpo.env.pvlib_physics':physics}):
-            with self.assertRaisesRegex(RuntimeError,'below paired fixed power'):
-                ideal_instantaneous_poa(None,fixed,env=MinimalEnv())
+        from MBPO_workspace.tests.test_y_poa_reference import recorded_fixed_path
+        env=MinimalEnv(); fixed=recorded_fixed_path(env)
+        # Corrupt paired fixed DC power: a certified gross reference must refuse it.
+        fixed['power'][0]=1e6
+        with self.assertRaisesRegex(RuntimeError,'below fixed DC power'):
+            ideal_instantaneous_poa(None,fixed,env=env)
 
 if __name__=='__main__':unittest.main()

@@ -8,6 +8,7 @@ from SAC_workspace.src.evaluation.statistical_inference import (
 from SAC_workspace.src.evaluation.stratified_statistics import (
     _weighted,monthly_paired_weighted_gains)
 from MBPO_workspace.src.evaluation import paired_summary
+from mbpo.env.simulation_clock import CLOCK
 
 
 class StatisticalAuditV41(unittest.TestCase):
@@ -15,6 +16,7 @@ class StatisticalAuditV41(unittest.TestCase):
         self.days=('2020-01-02','2020-01-20')
         self.plan={
             'protocol':'calendar_stratified_utc_daytime',
+            'episode':dict(start_time=CLOCK.episode_start_utc,periods=CLOCK.periods,freq=CLOCK.freq,tz='UTC'),
             'population_count':4,'selected_count':2,
             'strata':[
                 {'selected_scenario_id':self.days[0],'population_days':1,'year':2020,'month':1},
@@ -27,6 +29,7 @@ class StatisticalAuditV41(unittest.TestCase):
                                    ('fixed_no_motion',.2,.2),('poa_instant_ideal',7.,None)):
                 self.paths.append({'scenario_id':sid,'seed':42,'method':method,
                                    'gross_energy_kwh':gross,'net_energy_kwh':n,
+                                   'power':[gross/(CLOCK.horizon*CLOCK.kwh_per_w)]*CLOCK.horizon,
                                    'movement_cost_kwh':None if n is None else 0.})
 
     def test_unequal_population_weights(self):
