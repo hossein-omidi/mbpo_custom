@@ -13,6 +13,23 @@ from . import BACKEND, SB3_VERSION
 from .replay import MixedReplay
 
 
+def require_cpu_runtime(device='cpu'):
+    """Require the documented CPU-only runtime; never silently fall back to CUDA."""
+    resolved = torch.device(device)
+    if resolved.type != 'cpu':
+        raise ValueError(
+            "This PV experiment workflow is CPU-only. Use --device cpu; CUDA is not supported."
+        )
+    if (getattr(torch.version, 'cuda', None) is not None
+            or getattr(torch.version, 'hip', None) is not None):
+        raise RuntimeError(
+            "A GPU-enabled PyTorch build is installed. Install the CPU-only wheel "
+            "from SAC_workspace/requirements-sac.txt before training."
+        )
+    if torch.cuda.is_available():
+        raise RuntimeError("CUDA is unexpectedly available in the CPU-only PV environment")
+    return resolved
+
 class EpisodeLogger(Logger):
     """Consume native train metrics without hooks into actor/critic internals."""
     names = {'train/critic_loss': 'critic_loss', 'train/actor_loss': 'actor_loss', 'train/ent_coef_loss': 'alpha_loss'}
@@ -57,7 +74,7 @@ class NativePolicy:
 ):
             raise ValueError('Invalid native PV SAC configuration')
         self.spec = dict(hidden_sizes=list(hidden_sizes), lr=float(lr), gamma=float(gamma), tau=float(tau), reward_scale=float(reward_scale), alpha_init=float(alpha_init), target_entropy=float(target_entropy), min_alpha=None, log_std_init=None, use_sde=False)
-        self.device = torch.device(device)
+        self.device = require_cpu_runtime(device)
         self.model = None
         self.train_env = None
         self.logger = EpisodeLogger()

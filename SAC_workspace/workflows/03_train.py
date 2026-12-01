@@ -6,10 +6,10 @@ from SAC_workspace.src.training.trainer import SACTrainer
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('--run-dir', default=str(ROOT / 'SAC_workspace/runs/sac_seed0'))
+    p.add_argument('--run-dir', required=True, help='Use outputs/paper_experiments/<name>/runs/... for managed experiments')
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--epochs', type=int, default=None, help='Final absolute epoch, not extra episodes')
-    p.add_argument('--device', default='cpu')
+    p.add_argument('--device', choices=('cpu',), default='cpu')
     p.add_argument('--resume', default=None, help='Trusted checkpoint .pt from this workspace')
     # Single electrical backend selection shared by SAC and MBPO.
     p.add_argument('--power-model',choices=('legacy','pvwatts_sapm'),default='pvwatts_sapm')

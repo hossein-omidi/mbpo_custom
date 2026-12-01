@@ -1,0 +1,40 @@
+
+DEPENDENCY_MANIFESTS = (
+    "environment/pv-experiment.yml",
+    "SAC_workspace/requirements-sac.txt",
+    "MBPO_workspace/requirements-mbpo.txt",
+)
+
+
+def dependency_manifest_identity(root=PROJECT_ROOT):
+    """Hash the exact modern CPU environment and direct dependency manifests."""
+    root = Path(root)
+    result = {}
+    for relative in DEPENDENCY_MANIFESTS:
+        path = root / relative
+        if not path.is_file():
+            raise FileNotFoundError(f"Required CPU dependency manifest is missing: {path}")
+        result[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return result
+
+
+def resolve_uncertainty_input(name, supplied=None, use_default_hypothetical=False,
+                              root=PROJECT_ROOT):
+    """Require an explicit uncertainty choice for new experiments.
+
+    Existing immutable experiments reuse their frozen copy when no new choice
+    is supplied. The hypothetical default requires an explicit opt-in.
+    """
+    if supplied and use_default_hypothetical:
+        raise ValueError("Choose either --uncertainty-spec or --use-default-hypothetical-uncertainty, not both")
+    if supplied:
+        return supplied
+    if use_default_hypothetical:
+        return DEFAULT_UNCERTAINTY
+    if config_path(name, root).is_file():
+        return None
+    raise ValueError(
+        "A new experiment requires --uncertainty-spec PATH, or the explicit "
+        "--use-default-hypothetical-uncertainty opt-in. The default 5% file is "
+        "a hypothetical sensitivity assumption, not calibrated measurement uncertainty."
+    )

@@ -26,6 +26,46 @@ PROJECT_ROOT=Path(__file__).resolve().parents[1]
 IDENTIFIER=re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$')
 
 
+DEPENDENCY_MANIFESTS = (
+    "environment/pv-experiment.yml",
+    "SAC_workspace/requirements-sac.txt",
+    "MBPO_workspace/requirements-mbpo.txt",
+)
+
+
+def dependency_manifest_identity(root=PROJECT_ROOT):
+    """Hash the exact modern CPU environment and direct dependency manifests."""
+    root = Path(root)
+    result = {}
+    for relative in DEPENDENCY_MANIFESTS:
+        path = root / relative
+        if not path.is_file():
+            raise FileNotFoundError(f"Required CPU dependency manifest is missing: {path}")
+        result[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return result
+
+
+def resolve_uncertainty_input(name, supplied=None, use_default_hypothetical=False,
+                              root=PROJECT_ROOT):
+    """Require an explicit uncertainty choice for new experiments.
+
+    Existing immutable experiments reuse their frozen copy when no new choice
+    is supplied. The hypothetical default requires an explicit opt-in.
+    """
+    if supplied and use_default_hypothetical:
+        raise ValueError("Choose either --uncertainty-spec or --use-default-hypothetical-uncertainty, not both")
+    if supplied:
+        return supplied
+    if use_default_hypothetical:
+        return DEFAULT_UNCERTAINTY
+    if config_path(name, root).is_file():
+        return None
+    raise ValueError(
+        "A new experiment requires --uncertainty-spec PATH, or the explicit "
+        "--use-default-hypothetical-uncertainty opt-in. The default 5% file is "
+        "a hypothetical sensitivity assumption, not calibrated measurement uncertainty."
+    )
+
 def require_repo(root: Path=PROJECT_ROOT):
     for relative in ('MBPO_workspace/workflows/08_monte_carlo_train.py',
                      'MBPO_workspace/workflows/09_monte_carlo_evaluate.py',
@@ -105,6 +145,10 @@ def load_experiment(name:str,root:Path=PROJECT_ROOT):
         raise ValueError('Frozen uncertainty specification changed or was removed. Never silently mix experimental assumptions.')
     if cfg.get('dataset_identity') is not None and cfg['dataset_identity']!=dataset_identity(root):
         raise ValueError('Current data differ from frozen experiment')
+    if cfg.get('device') != 'cpu':
+        raise ValueError('Managed experiments are CPU-only; use a new CPU experiment name')
+    if cfg.get('dependency_manifest_sha256') != dependency_manifest_identity(root):
+        raise ValueError('Modern dependency manifests changed; use a new immutable experiment name')
     return cfg
 
 
@@ -112,6 +156,8 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
     uncertainty_file:str | None=None, device:str='cpu',model_epochs:int | None=None,
     model_max_train_samples:int | None=None,root:Path=PROJECT_ROOT,dry_run:bool=False):
     require_repo(root)
+    if device not in (None, 'cpu'):
+        raise ValueError('Managed PV experiments are CPU-only; use --device cpu')
     path=config_path(name,root)
     requested=sorted(seeds) if seeds is not None else None
     if path.exists():
@@ -120,8 +166,8 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
             raise ValueError('Existing experiment predates source/data provenance; use a new experiment name')
         if cfg.get('training_runtime')!=runtime_identity(root) or cfg.get('dataset_identity')!=dataset_identity(root):
             raise ValueError('Experiment source/dataset changed; use a new experiment name')
-        if device is not None and cfg['device']!=device:
-            raise ValueError('Device differs from frozen experiment configuration; use a new experiment name')
+        if cfg.get('device') != 'cpu' or device not in (None, 'cpu'):
+            raise ValueError('Managed experiments are CPU-only; use a new experiment name')
         for field,value in [('epochs',epochs),('model_epochs',model_epochs),
                             ('model_max_train_samples',model_max_train_samples)]:
             if value is not None and cfg.get(field)!=value:
@@ -140,7 +186,9 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
     if epochs<=0:raise ValueError('epochs must be positive')
     for label,val in [('model_epochs',model_epochs),('model_max_train_samples',model_max_train_samples)]:
         if val is not None and val<=0:raise ValueError(f'{label} must be positive')
-    inp=uncertainty_file or DEFAULT_UNCERTAINTY
+    if uncertainty_file is None:
+        raise ValueError('New experiments require an explicit uncertainty specification')
+    inp=uncertainty_file
     p=(root/inp).resolve()
     if not p.is_file():raise FileNotFoundError(f'Missing uncertainty specification: {p}')
     spec=read_json(p)
@@ -154,16 +202,23 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
         'model_epochs':model_epochs,'model_max_train_samples':model_max_train_samples,
         'uncertainty_sha256':sha256(canonical(spec)),
         'uncertainty_original_input':inp,
+        'uncertainty_interpretation': (
+            'hypothetical sensitivity assumption; not calibrated to NSRDB measurement accuracy'
+            if (root/DEFAULT_UNCERTAINTY).is_file() and spec == read_json(root/DEFAULT_UNCERTAINTY)
+            else 'user-supplied uncertainty assumptions; calibration status is not inferred'),
+        'dependency_manifest_sha256':dependency_manifest_identity(root),
         'run_layout':'runs/{algorithm}_seed{seed}',
         'repository_workflows':{'training':'MBPO_workspace.workflows.08_monte_carlo_train',
              'evaluation':'MBPO_workspace.workflows.09_monte_carlo_evaluate',
              'sample_complexity':'MBPO_workspace.workflows.05_sample_complexity',
              'model_validation':'MBPO_workspace.workflows.06_model_validation'},
     }
+    dest=base_path(name,root)
+    if dest.exists() and any(dest.iterdir()):
+        raise FileExistsError(f'Experiment destination is nonempty and has no immutable experiment.json: {dest}')
     if not dry_run:
         data['training_runtime']=runtime_identity(root)
         data['dataset_identity']=dataset_identity(root)
-        dest=base_path(name,root)
         dest.mkdir(parents=True,exist_ok=True)
         specpath=dest/'uncertainty_spec.json'
         if specpath.exists():raise FileExistsError(f'Unowned experiment settings file exists: {specpath}')

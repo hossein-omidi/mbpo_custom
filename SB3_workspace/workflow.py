@@ -4,6 +4,7 @@ Each chunk uses official SAC.learn() for all 195 steps and their optimization.
 Only MBPO data generation and PV scientific accounting use callbacks.
 """
 import csv
+from copy import deepcopy
 import time
 import numpy as np
 import torch
@@ -13,6 +14,23 @@ from mbpo.audit_support import envelope_counts
 from .env import PVEnv, validate_reference_grid
 from .policy import NativePolicy
 from .replay import MixedReplay
+
+def restore_exploration_rng(owner, state):
+    """Restore the RNG on the *loaded model's active action space*.
+
+    SB3 reconstructs its model object when loading a checkpoint. Do not rely on
+    an earlier owner.exploration_rng reference still pointing at that object.
+    """
+    space = owner.agent.model.action_space
+    rng = space.np_random
+    if not isinstance(rng, np.random.Generator):
+        raise TypeError("SB3 action-space RNG must be a NumPy Generator")
+    saved = deepcopy(state)
+    if saved.get("bit_generator") != type(rng.bit_generator).__name__:
+        raise ValueError("Checkpoint exploration RNG uses a different bit generator")
+    rng.bit_generator.state = saved
+    owner.exploration_rng = rng
+    return rng
 
 DIAGNOSTICS = ('model_fit_attempted','model_fit_completed','model_skill_pass','envelope_checked','envelope_violations','envelope_irradiance_saturated','raw_weather_outside','raw_power_outside','raw_interval_power_outside','model_support_rejected','model_invalid_prediction_rejected','model_uncertainty_rejected')
 MODEL_METRICS = ('model_val_nll','model_val_dni_rmse_norm','model_val_dhi_rmse_norm','model_val_power_rmse_norm','model_val_interval_mean_power_rmse_norm','model_persistence_interval_mean_power_rmse_norm','model_skill_interval_mean_power_vs_persistence','model_holdout_stochastic_acceptance','model_holdout_accepted_interval_rmse_norm','model_holdout_stochastic_reward_rmse_kwh','model_holdout_persistence_reward_rmse_kwh','model_holdout_stochastic_reward_skill_vs_persistence','model_holdout_min_acceptance_fraction','model_holdout_acceptance_day_fraction','model_holdout_stochastic_reward_skill_bootstrap_lcb','model_holdout_stochastic_reward_skill_bootstrap_ucb','model_holdout_bootstrap_days','model_holdout_bootstrap_replicates','model_holdout_bootstrap_confidence','model_holdout_bootstrap_role','model_selection_rows','model_selection_scenarios','model_acceptance_rows','model_acceptance_scenarios','model_acceptance_split_enabled','model_acceptance_min_required_days','model_sample_draws_per_pool_item','model_reuse_cap_per_episode','model_holdout_stochastic_draws','model_holdout_stochastic_rows','model_holdout_accepted_draws','model_holdout_accepted_days','model_holdout_min_accepted_draws_per_day','model_selection_rows','model_selection_scenarios','model_holdout_rows','model_mean_epistemic_std_norm','model_persistence_power_rmse_norm','model_skill_power_vs_persistence','model_skill_all_channels_vs_persistence','model_holdout_scenarios','model_train_scenarios','gjs_threshold','gjs_selection_days','gjs_selection_rows','gjs_calibration_days','gjs_calibration_rows','gjs_min_required_days','gjs_calibration_acceptance','gjs_calibration_power_rmse','gjs_calibration_accepted_power_rmse','gjs_calibration_interval_rmse','gjs_calibration_accepted_interval_rmse','gjs_rejected','model_expired_transitions')

@@ -1,0 +1,18 @@
+# Modern Geometry10 / Stage A / SB3 / MBPO CPU-only runtime.
+# Install only in the dedicated Python 3.11 pv-experiment environment.
+# The explicit +cpu build prevents accidental installation of CUDA wheels.
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+numpy>=1.24,<2
+pandas>=1.5,<2.3
+scipy>=1.10,<1.14
+matplotlib>=3.7,<3.10
+pvlib>=0.10.4,<0.14
+tables>=3.9,<4
+
+gym==0.26.2
+gymnasium==1.2.2
+stable-baselines3==2.7.1
+torch==2.7.1+cpu
+
+pytest>=7,<9

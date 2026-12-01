@@ -1,0 +1,35 @@
+{
+  "backup_dir": "geometry10_stage5_7_cpu_ready/backups/20261201T091416019034Z",
+  "backups": {
+    "MBPO_workspace/src/trainer.py": "MBPO_workspace/src/trainer.py.before",
+    "MBPO_workspace/tests/test_stage5_training_recovery.py": null,
+    "MBPO_workspace/tests/test_stage6_readiness.py": null,
+    "MBPO_workspace/workflows/08_monte_carlo_train.py": "MBPO_workspace/workflows/08_monte_carlo_train.py.before",
+    "PV_experiments/core.py": "PV_experiments/core.py.before",
+    "PV_experiments/readiness.py": null,
+    "PV_experiments/train.py": "PV_experiments/train.py.before",
+    "SAC_workspace/requirements-sac.txt": "SAC_workspace/requirements-sac.txt.before",
+    "SAC_workspace/src/training/trainer.py": "SAC_workspace/src/training/trainer.py.before",
+    "SAC_workspace/workflows/03_train.py": "SAC_workspace/workflows/03_train.py.before",
+    "SB3_workspace/policy.py": "SB3_workspace/policy.py.before",
+    "SB3_workspace/workflow.py": "SB3_workspace/workflow.py.before",
+    "environment/pv-experiment.yml": null
+  },
+  "created_utc": "20261201T091416019034Z",
+  "installed_hashes": {
+    "MBPO_workspace/src/trainer.py": "1baa3009ed878d0aa50dc4588a69f78863f77e1f6be2f595043dd56fd5562f26",
+    "MBPO_workspace/tests/test_stage5_training_recovery.py": "64ef7c2ce4688b1503b6e8c378789b4ea25677fc422922d440220ce732cd04ef",
+    "MBPO_workspace/tests/test_stage6_readiness.py": "666b50ada749ca03d72e3605e5aa1b8811bf13977eb632ee12b5c88c2f598246",
+    "MBPO_workspace/workflows/08_monte_carlo_train.py": "0fed7c06ee8a617434721276df291bc0a82486ada204c2862ae7a92a94d05c60",
+    "PV_experiments/core.py": "451931523700a9e34520e10baf1eade24a73ac6db8507504d1df126253401422",
+    "PV_experiments/readiness.py": "0a77c7a94f6d9f9fd990fbe6f5e76cf6b29f0c58fe2ec415b412203ea3cdbdcf",
+    "PV_experiments/train.py": "01e9541fad695cc28623e630f1f875a7a932462c6ad64eef9c4a66ab1075e2dc",
+    "SAC_workspace/requirements-sac.txt": "650827ad82daf74250e438eb70aaa8c89a29927102a8647b49357aa7c33341c1",
+    "SAC_workspace/src/training/trainer.py": "93fc787235e5a8ff09eaf53ea7612c7268caf4a93246de6c582c6ced501f2cf3",
+    "SAC_workspace/workflows/03_train.py": "b1b7ed685d8671d785a2899dbdbce12df542d66ff2e3c28bc4ba6134965b4e9e",
+    "SB3_workspace/policy.py": "7c0936b4969c21d30883a95cc741e9232d138a285756e25b127e3b0e3215014d",
+    "SB3_workspace/workflow.py": "b36866b8f4f693c62bb7b1a1818693d946c89762e2d657cee44fb3819a6c1357",
+    "environment/pv-experiment.yml": "4921606b6436ec5474f287b3b80ea80f2cb8420bcbc471d47bb61773ac24df70"
+  },
+  "schema": 1
+}

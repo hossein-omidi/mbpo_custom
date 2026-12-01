@@ -1,0 +1,17 @@
+
+def restore_exploration_rng(owner, state):
+    """Restore the RNG on the *loaded model's active action space*.
+
+    SB3 reconstructs its model object when loading a checkpoint. Do not rely on
+    an earlier owner.exploration_rng reference still pointing at that object.
+    """
+    space = owner.agent.model.action_space
+    rng = space.np_random
+    if not isinstance(rng, np.random.Generator):
+        raise TypeError("SB3 action-space RNG must be a NumPy Generator")
+    saved = deepcopy(state)
+    if saved.get("bit_generator") != type(rng.bit_generator).__name__:
+        raise ValueError("Checkpoint exploration RNG uses a different bit generator")
+    rng.bit_generator.state = saved
+    owner.exploration_rng = rng
+    return rng

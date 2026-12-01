@@ -18,6 +18,8 @@ import torch
 from SAC_workspace.src.config.config import write_snapshot
 from SAC_workspace.src.environment.environment import SACEnvironment
 from SB3_workspace.workflow import attach_native, run_native_episode, restore_replay
+from SB3_workspace.workflow import restore_exploration_rng
+from SB3_workspace.policy import require_cpu_runtime
 from SAC_workspace.src.training.replay_buffer import ReplayBuffer
 from SAC_workspace.src.training.trainer import seed_all
 from MBPO_workspace.src.config import MBPOConfig, config_digest
@@ -28,6 +30,37 @@ from SAC_workspace.src.training.experiment_protocol import (
     prepare_run_metadata, finish_run_metadata, canonical_json_sha256,
 )
 
+
+def _assert_state_equal(actual, expected, label):
+    """Fail closed when duplicated checkpoint replay snapshots disagree."""
+    def equal(left, right):
+        if isinstance(left, np.ndarray) or isinstance(right, np.ndarray):
+            if not isinstance(left, np.ndarray) or not isinstance(right, np.ndarray):
+                return False
+            if left.shape != right.shape or left.dtype != right.dtype:
+                return False
+            return bool(np.array_equal(left, right, equal_nan=True))
+        if isinstance(left, dict) or isinstance(right, dict):
+            if not isinstance(left, dict) or not isinstance(right, dict):
+                return False
+            return (left.keys() == right.keys()
+                    and all(equal(left[key], right[key]) for key in left))
+        if isinstance(left, (list, tuple)) or isinstance(right, (list, tuple)):
+            if not isinstance(left, (list, tuple)) or not isinstance(right, (list, tuple)):
+                return False
+            return (type(left) is type(right) and len(left) == len(right)
+                    and all(equal(a, b) for a, b in zip(left, right)))
+        if isinstance(left, (float, np.floating)) and isinstance(right, (float, np.floating)):
+            if np.isnan(left) and np.isnan(right):
+                return True
+        try:
+            value = left == right
+            return bool(value) if np.ndim(value) == 0 else False
+        except Exception:
+            return False
+
+    if not equal(actual, expected):
+        raise ValueError(f"Restored {label} differs from its independently exported checkpoint snapshot")
 
 def validate_model_fit_frequency(model_train_freq, horizon):
     """Require model refits at complete episode boundaries."""
@@ -44,7 +77,8 @@ def validate_model_fit_frequency(model_train_freq, horizon):
 class MBPOTrainer:
     def __init__(self, cfg: MBPOConfig, outdir, seed=0, device='cpu', resume=None,
                  env_factory=SACEnvironment):
-        seed_all(int(seed), device=device)
+        require_cpu_runtime(device)
+        seed_all(int(seed), device='cpu')
         self.cfg = cfg
         self.seed = int(seed)
         self.device = device
@@ -293,17 +327,15 @@ class MBPOTrainer:
         self.agent.load_state_dict(ck['agent'])
         self.dynamics.load_state_dict(ck['dynamics'])
         restore_replay(self, ck['sb3_replay'], True)
-        if not np.array_equal(self.real_pool.interval_mean_power_norm[:len(self.real_pool)],ck['real_pool']['interval_mean_power_norm']):
-            raise ValueError('Native and exported interval energy labels differ')
-        if len(self.real_pool) != ck['real_pool']['count'] or len(self.model_pool) != ck['model_pool']['count']:
-            raise ValueError('Native replay and scientific exports disagree')
+        _assert_state_equal(self.real_pool.state_dict(), ck['real_pool'], 'real replay')
+        _assert_state_equal(self.model_pool.state_dict(), ck['model_pool'], 'synthetic replay')
         self.epoch = int(ck['epoch'])
         self.env_steps = int(ck['env_steps'])
         self.latest_model_metrics = dict(ck['latest_model_metrics'])
         self.last_model_step = int(ck['last_model_step'])
         self.rng.bit_generator.state = ck['mbpo_rng']
         self.scenario_rng.bit_generator.state = ck['scenario_rng']
-        self.exploration_rng.bit_generator.state = ck['exploration_rng']
+        restore_exploration_rng(self, ck['exploration_rng'])
         torch.set_rng_state(ck['torch_rng'])
         if self.agent.device.type == 'cuda' and ck['torch_cuda_rng'] is not None:
             torch.cuda.set_rng_state_all(ck['torch_cuda_rng'])
@@ -318,7 +350,7 @@ class MBPOTrainer:
                         self.env_steps, self.env.horizon, updates=self.agent.updates)
         self.evaluator.reconcile(self.epoch, self.env.horizon)
 
-    def train(self, epochs=None):
+    def train(self, epochs=None, *, pause_after=None):
         target = self.cfg.sac.algo['epochs'] if epochs is None else int(epochs)
         if target < self.epoch:
             raise ValueError('Cannot train backwards')
@@ -326,6 +358,10 @@ class MBPOTrainer:
         completed = False
         eval_interval = int(self.cfg.sac.protocol['evaluation_interval_episodes'])
         checkpoint_interval = int(self.cfg.sac.algo['checkpoint_interval'])
+        if pause_after is not None:
+            if not self.epoch < pause_after < target or pause_after % eval_interval or pause_after % checkpoint_interval:
+                raise ValueError('Pause must be a future scheduled checkpoint and evaluation boundary before the final epoch')
+        paused = False
         try:
             if (self.epoch > 0 and (self.epoch % eval_interval == 0 or self.epoch == target)
                     and not self.evaluator.has_evaluation(epoch=self.epoch, env_steps=self.env_steps)):
@@ -346,12 +382,15 @@ class MBPOTrainer:
                                                  env_steps=self.env_steps, updates=self.agent.updates)
                     print('  validation: mean_net={:.6f} kWh ({} fixed days; {:.1f}s)'.format(
                         ev['mean_net_energy_kwh'], ev['n_scenarios'], ev['evaluation_seconds']), flush=True)
+                if pause_after is not None and self.epoch == pause_after:
+                    break
             self.save()
-            completed = True
+            paused = pause_after is not None and self.epoch == pause_after
+            completed = not paused
         finally:
             finish_run_metadata(self.outdir, final_epoch=self.epoch, env_steps=self.env_steps,
                                 training_seconds=time.perf_counter() - started,
-                                status='completed' if completed else 'failed')
+                                status='completed' if completed else ('paused' if paused else 'failed'))
             self.env.close()
             if self.eval_env is not None:
                 self.eval_env.close()

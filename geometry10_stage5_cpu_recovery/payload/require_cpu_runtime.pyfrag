@@ -1,0 +1,16 @@
+
+def require_cpu_runtime(device='cpu'):
+    """Require the documented CPU-only runtime; never silently fall back to CUDA."""
+    resolved = torch.device(device)
+    if resolved.type != 'cpu':
+        raise ValueError(
+            "This PV experiment workflow is CPU-only. Use --device cpu; CUDA is not supported."
+        )
+    if getattr(torch.version, 'cuda', None) is not None:
+        raise RuntimeError(
+            "A CUDA-enabled PyTorch build is installed. Install the CPU-only wheel "
+            "from SAC_workspace/requirements-sac.txt before training."
+        )
+    if torch.cuda.is_available():
+        raise RuntimeError("CUDA is unexpectedly available in the CPU-only PV environment")
+    return resolved

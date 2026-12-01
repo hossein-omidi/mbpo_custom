@@ -1,0 +1,7 @@
+# Modern CPU-only SB3/MBPO environment. Deliberately separate from legacy TF1/Ray.
+name: pv-experiment
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip>=23.3

@@ -15,6 +15,8 @@ import torch
 from SAC_workspace.src.config.config import SACConfig, write_snapshot
 from SAC_workspace.src.environment.environment import SACEnvironment
 from SB3_workspace.workflow import attach_native, run_native_episode, restore_replay
+from SB3_workspace.workflow import restore_exploration_rng
+from SB3_workspace.policy import require_cpu_runtime
 from SAC_workspace.src.training.experiment_protocol import (
     PeriodicEvaluator, build_scenario_protocol, persist_scenario_protocol,
     prepare_run_metadata, finish_run_metadata, canonical_json_sha256,
@@ -22,8 +24,9 @@ from SAC_workspace.src.training.experiment_protocol import (
 
 
 def seed_all(seed, device='cpu'):
+    if torch.device(device).type != 'cpu':
+        raise ValueError('The modern PV training workflow is CPU-only')
     random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
-    if torch.device(device).type == 'cuda': torch.cuda.manual_seed_all(seed)
 
 
 def config_hash(cfg):
@@ -32,7 +35,8 @@ def config_hash(cfg):
 
 class SACTrainer:
     def __init__(self, cfg: SACConfig, outdir, seed=0, device='cpu', resume=None):
-        seed_all(seed, device=device)
+        require_cpu_runtime(device)
+        seed_all(seed, device='cpu')
         self.cfg, self.seed = cfg, int(seed)
         self.outdir = Path(outdir).resolve()
         self.outdir.mkdir(parents=True, exist_ok=True)
@@ -147,7 +151,7 @@ class SACTrainer:
         restore_replay(self, ckpt['replay'], False)
         self.epoch, self.env_steps = int(ckpt['epoch']), int(ckpt['env_steps'])
         self.scenario_rng.bit_generator.state = ckpt['scenario_rng']
-        self.exploration_rng.bit_generator.state = ckpt['exploration_rng']
+        restore_exploration_rng(self, ckpt['exploration_rng'])
         torch.set_rng_state(ckpt['torch_rng'])
         if self.agent.device.type == 'cuda' and ckpt.get('torch_cuda_rng') is not None:
             torch.cuda.set_rng_state_all(ckpt['torch_cuda_rng'])
@@ -162,7 +166,7 @@ class SACTrainer:
                         self.env_steps, self.env.horizon, updates=self.agent.updates)
         self.evaluator.reconcile(self.epoch, self.env.horizon)
 
-    def train(self, epochs=None):
+    def train(self, epochs=None, *, pause_after=None):
         until = self.cfg.algo['epochs'] if epochs is None else int(epochs)
         if until < self.epoch:
             raise ValueError('Requested final epoch precedes current epoch')
@@ -170,6 +174,10 @@ class SACTrainer:
         completed = False
         eval_interval = int(self.cfg.protocol['evaluation_interval_episodes'])
         checkpoint_interval = int(self.cfg.algo['checkpoint_interval'])
+        if pause_after is not None:
+            if not self.epoch < pause_after < until or pause_after % eval_interval or pause_after % checkpoint_interval:
+                raise ValueError('Pause must be a future scheduled checkpoint and evaluation boundary before the final epoch')
+        paused = False
         try:
             if (self.epoch > 0 and (self.epoch % eval_interval == 0 or self.epoch == until)
                     and not self.evaluator.has_evaluation(epoch=self.epoch, env_steps=self.env_steps)):
@@ -187,12 +195,15 @@ class SACTrainer:
                                                  env_steps=self.env_steps, updates=self.agent.updates)
                     print(f"  validation: mean_net={ev['mean_net_energy_kwh']:.6f} kWh "
                           f"({ev['n_scenarios']} fixed days; {ev['evaluation_seconds']:.1f}s)", flush=True)
+                if pause_after is not None and self.epoch == pause_after:
+                    break
             self.save()
-            completed = True
+            paused = pause_after is not None and self.epoch == pause_after
+            completed = not paused
         finally:
             finish_run_metadata(self.outdir, final_epoch=self.epoch, env_steps=self.env_steps,
                                 training_seconds=time.perf_counter() - started,
-                                status='completed' if completed else 'failed')
+                                status='completed' if completed else ('paused' if paused else 'failed'))
             self.env.close()
             if self.eval_env is not None:
                 self.eval_env.close()
