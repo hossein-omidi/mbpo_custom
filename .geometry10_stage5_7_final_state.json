@@ -1,0 +1,21 @@
+{
+  "backup": "geometry10_stage5_7_final_backups/20261201T103753133337Z",
+  "original": {
+    "SB3_workspace/replay.py": "e4183e2c2a76fd9727766ea5a10483b78e3b28241a9028a15b117b95d7ace470",
+    "SB3_workspace/workflow.py": "b36866b8f4f693c62bb7b1a1818693d946c89762e2d657cee44fb3819a6c1357",
+    "PV_experiments/readiness.py": "0a77c7a94f6d9f9fd990fbe6f5e76cf6b29f0c58fe2ec415b412203ea3cdbdcf",
+    "MBPO_workspace/tests/test_stage6_readiness.py": "666b50ada749ca03d72e3605e5aa1b8811bf13977eb632ee12b5c88c2f598246",
+    "MBPO_workspace/tests/test_stage5_training_recovery.py": "64ef7c2ce4688b1503b6e8c378789b4ea25677fc422922d440220ce732cd04ef",
+    "MBPO_workspace/src/dynamics.py": "d7d2ae868cec5a36899fc1a23fb83ffea98ebef498b2d5fdd77bc1c3f01a38f7",
+    "MBPO_workspace/tests/test_stage7_native_model_connection.py": null
+  },
+  "installed": {
+    "SB3_workspace/replay.py": "42ac54bbb80ed3fcb3a9d47dbf0a8972b30eba6f417c03d77cf4d0f9b829c528",
+    "SB3_workspace/workflow.py": "6fb001d71365d155b5c5eb702f57ffe80b44da8547b20dbba6e369df486cbf72",
+    "PV_experiments/readiness.py": "db7035bec344deaafb602ab866f50f2dcb24cc38fcb47c803cbff05b34687423",
+    "MBPO_workspace/tests/test_stage6_readiness.py": "78b71fc6af9a02bacb99ea2989a4249f2ae7e16d36d54a179df80f3344fe6c25",
+    "MBPO_workspace/tests/test_stage5_training_recovery.py": "5754cf8671fb244ac70057d5aee7022a47ef66b0d7bdb57eb4a010d183d6a36a",
+    "MBPO_workspace/src/dynamics.py": "829ca3a5e586d38bb4b3de70c434f3aefc7b48af12a452dc7d5965987b88b8e6",
+    "MBPO_workspace/tests/test_stage7_native_model_connection.py": "0040bff57a9f67ae6e15f80cc825af279c2f91b3c6a234c77652c430094b6878"
+  }
+}

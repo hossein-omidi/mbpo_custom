@@ -129,7 +129,7 @@ def test_dynamics_ensemble_checkpoint_restores_networks_optimizers_and_rng():
 
     torch.manual_seed(101)
     model = DynamicsEnsemble(
-        num_models=2, num_elites=2, hidden_dim=8, lr=1e-3, device="cpu", seed=19
+        num_models=3, num_elites=2, hidden_dim=8, lr=1e-3, device="cpu", seed=19
     )
     # Populate Adam moments so this checks optimizer recovery, not just weights.
     for nets, optimizers, input_dim in (
@@ -150,18 +150,18 @@ def test_dynamics_ensemble_checkpoint_restores_networks_optimizers_and_rng():
     model.gjs_quantile = 0.95
     model.gjs_threshold = 0.08
     model.gjs_min_days = 8
-    model.weather_elites = [1]
-    model.power_elites = [0]
+    model.weather_elites = [2, 0]
+    model.power_elites = [1, 2]
     checkpoint = deepcopy(model.state_dict())
 
     restored = DynamicsEnsemble(
-        num_models=2, num_elites=2, hidden_dim=8, lr=1e-3, device="cpu", seed=999
+        num_models=3, num_elites=2, hidden_dim=8, lr=1e-3, device="cpu", seed=999
     )
     restored.load_state_dict(checkpoint)
 
     assert restored.fitted and restored.fit_count == 3
     assert restored.last_metrics == model.last_metrics
-    assert restored.weather_elites == [1] and restored.power_elites == [0]
+    assert restored.weather_elites == [2, 0] and restored.power_elites == [1, 2]
     assert restored.gjs_quantile == 0.95 and restored.gjs_threshold == 0.08
 
     for left_nets, right_nets in (

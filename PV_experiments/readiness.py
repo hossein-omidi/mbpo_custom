@@ -73,8 +73,33 @@ def audit_history(rows, algorithm, sac, model, protocol, epochs, horizon):
                 raise ValueError('Real replay count differs from interaction budget')
             if n['synthetic_samples_used'] > delta*(batch-max(1,int(batch*float(model['real_ratio'])))):
                 raise ValueError('Synthetic sampling exceeds configured ratio')
-            if n['model_fit_completed'] and not n['model_skill_pass'] and count('model_replay_size') != 0:
-                raise ValueError('Rejected model retained synthetic replay')
+            if n['model_fit_attempted'] and not n['model_skill_pass'] and count('model_replay_size') != 0:
+                raise ValueError('Skipped or rejected model retained synthetic replay')
+            if count('model_fits') != totals['model_fit_completed'] + n['model_fit_completed']:
+                raise ValueError('Cumulative fitted-ensemble count mismatch')
+            if count('synthetic_generated') != n['synthetic_accepted']:
+                raise ValueError('Generated synthetic count differs from accepted count')
+            if n['synthetic_attempted'] not in (0, int(model['rollout_batch_size'])) or (n['synthetic_attempted'] and not n['model_skill_pass']):
+                raise ValueError('Synthetic rollout count or acceptance gate mismatch')
+            peak = count('model_peak_sampling_pool_size')
+            generated_to_date = totals['synthetic_accepted'] + n['synthetic_accepted']
+            if max(peak, count('model_replay_size')) > generated_to_date:
+                raise ValueError('Synthetic pool contains more rows than have been generated')
+            if n['synthetic_samples_used'] and not generated_to_date:
+                raise ValueError('Synthetic samples used before any accepted generation')
+            effective_capacity = min(int(model['model_pool_capacity']),
+                int(model['model_retain_epochs'])*int(model['rollout_batch_size'])*int(model['rollout_length']))
+            if peak > effective_capacity or count('model_replay_size') > effective_capacity:
+                raise ValueError('Synthetic replay capacity exceeded')
+            if not delta and peak:
+                raise ValueError('Synthetic sampling pool recorded without optimizer updates')
+            cap = number('model_reuse_cap_per_episode')
+            if cap <= 0 or not math.isclose(cap, float(model['model_max_reuse_per_episode']), rel_tol=0, abs_tol=1e-12):
+                raise ValueError('Synthetic replay cap differs from frozen configuration')
+            if n['synthetic_samples_used'] > math.floor(cap*peak + 1e-9):
+                raise ValueError('Synthetic replay aggregate budget exceeded')
+            if not math.isclose(number('model_sample_draws_per_pool_item'), n['synthetic_samples_used']/max(peak,1), rel_tol=1e-12, abs_tol=1e-12):
+                raise ValueError('Synthetic reuse diagnostic differs from actual sample counts')
             if n['model_skill_pass'] and model['require_model_skill']:
                 from MBPO_workspace.src.ensemble_tools import model_acceptance_passes
                 metrics = {k:float(v) for k,v in row.items() if k.startswith('model_') and v and k not in ('model_holdout_bootstrap_role',)}
@@ -82,6 +107,11 @@ def audit_history(rows, algorithm, sac, model, protocol, epochs, horizon):
                     raise ValueError('Reported model pass fails the independent-day gate')
             for k,v in n.items(): totals[k]+=v
     totals['updates']=prior_updates
+    # Report realized utilization, not merely configured real_ratio or model fitting.
+    if algorithm == 'mbpo':
+        draws = totals['real_samples_used'] + totals['synthetic_samples_used']
+        totals['synthetic_draw_fraction'] = totals['synthetic_samples_used']/max(draws, 1)
+        totals['accepted_fit_fraction'] = totals['model_skill_pass']/max(totals['model_fit_completed'], 1)
     totals.update(unique_train_days=len(observed), min_alpha=min_alpha, max_alpha=max_alpha, episode_seconds=elapsed)
     return totals
 

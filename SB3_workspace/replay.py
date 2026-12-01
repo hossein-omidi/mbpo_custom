@@ -90,6 +90,16 @@ class MixedReplay(NativeReplay):
         self._scenario_index = {}
         self._validation_roles = {}
         self.batch_counts = []
+        self.sampling_pool_sizes = []
+
+    def begin_episode(self, expected_updates):
+        """Use the actual native update budget, including partial warm-up days."""
+        updates = int(expected_updates)
+        if updates < 0 or updates != expected_updates:
+            raise ValueError('Invalid native episode update budget')
+        self.updates_per_episode = updates
+        self.batch_counts.clear()
+        self.sampling_pool_sizes.clear()
 
     def __getstate__(self):
         # NumPy views in the existing ModelStorage object do not retain their
@@ -143,17 +153,19 @@ class MixedReplay(NativeReplay):
         if self.size() < batch_size:
             raise ValueError('Insufficient real experience for MBPO')
         desired = batch_size - max(1, int(batch_size*self.real_ratio))
-        nmodel = min(desired, len(self.model_pool))
+        pool_size = len(self.model_pool)
+        nmodel = min(desired, pool_size)
         if nmodel and self.updates_per_episode is not None:
             draws_used = sum(int(nm) for _, nm in self.batch_counts)
             updates_remaining = max(1, self.updates_per_episode-len(self.batch_counts))
             nmodel = _bounded_model_batch(
-                desired, len(self.model_pool), draws_used, updates_remaining,
+                desired, pool_size, draws_used, updates_remaining,
                 self.max_model_reuse_per_episode)
         nreal = batch_size-nmodel
         real = super().sample(nreal, env=None)
-        self.batch_counts.append((nreal, nmodel))
         if not nmodel:
+            self.batch_counts.append((nreal, 0))
+            self.sampling_pool_sizes.append(pool_size)
             return real
         fake = self.model_pool._storage.sample(nmodel, env=None)
         if real.discounts is not None or fake.discounts is not None:
@@ -165,4 +177,7 @@ class MixedReplay(NativeReplay):
             if name == 'rewards':
                 v = v*self.reward_scale
             fields.append(torch.cat((getattr(real, name), v), dim=0)[order])
-        return ReplayBufferSamples(*fields)
+        batch = ReplayBufferSamples(*fields)
+        self.batch_counts.append((nreal, nmodel))
+        self.sampling_pool_sizes.append(pool_size)
+        return batch

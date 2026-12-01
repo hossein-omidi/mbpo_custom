@@ -8,7 +8,9 @@ from PV_experiments.readiness import audit_history
 def history(algorithm='sac'):
     sac=dict(start_steps=2, updates_per_step=2, batch_size=4, replay_size=10)
     model=dict(model_train_freq=2, real_ratio=.5, require_model_skill=True,
-               min_holdout_scenarios=8, model_min_acceptance_fraction=.25)
+               min_holdout_scenarios=8, model_min_acceptance_fraction=.25,
+               model_pool_capacity=10, model_retain_epochs=2, rollout_batch_size=4,
+               rollout_length=1, model_max_reuse_per_episode=8.)
     rows=[]
     for i in range(1,4):
         steps=2*i; updates=max(0,steps-2)*2
@@ -20,7 +22,9 @@ def history(algorithm='sac'):
                        model_skill_pass=0,synthetic_attempted=0,synthetic_accepted=0,
                        synthetic_rejected=0,synthetic_samples_used=0,
                        real_samples_used=0 if i==1 else 16,real_replay_size=steps,
-                       model_replay_size=0)
+                       model_replay_size=0, model_fits=0, synthetic_generated=0,
+                       model_peak_sampling_pool_size=0, model_reuse_cap_per_episode=8.,
+                       model_sample_draws_per_pool_item=0.)
         rows.append(row)
     return rows,sac,model,{'train_ids':['train-day']}
 

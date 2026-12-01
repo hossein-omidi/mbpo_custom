@@ -152,8 +152,9 @@ def run_native_episode(owner, mbpo):
         raise RuntimeError('Native and managed training counters disagree')
     owner.agent.logger.reset_episode()
     rb = model.replay_buffer
+    expected_updates = max(0, before_steps+horizon-max(before_steps, int(a['start_steps'])))*int(a['updates_per_step'])
     if mbpo:
-        rb.batch_counts.clear()
+        rb.begin_episode(expected_updates)
     callback = EpisodeCallback(owner, mbpo)
     # Native collect_rollouts, replay.sample, train, action sampling, and reset.
     # Episode-sized chunks preserve the existing post-update transaction and
@@ -161,7 +162,6 @@ def run_native_episode(owner, mbpo):
     model.learn(total_timesteps=horizon, reset_num_timesteps=False, callback=callback, progress_bar=False)
     owner.env_steps = int(model.num_timesteps)
     update_delta = owner.agent.updates-before_updates
-    expected_updates = max(0, owner.env_steps-max(before_steps, int(a['start_steps'])))*int(a['updates_per_step'])
     if owner.env_steps != before_steps+horizon or len(callback.infos) != horizon or not callback.done or update_delta != expected_updates:
         raise RuntimeError('Incorrect native step/update budget or episode termination')
     if rb.size() != min(owner.env_steps, rb.buffer_size):
@@ -194,13 +194,22 @@ def run_native_episode(owner, mbpo):
         if len(counts) != update_delta or any(nr+nm != a['batch_size'] for nr,nm in counts):
             raise RuntimeError('Native mixed-replay accounting mismatch')
         nr = [x[0] for x in counts]; nm = [x[1] for x in counts]
+        if len(rb.sampling_pool_sizes) != update_delta:
+            raise RuntimeError('Native mixed-replay pool accounting mismatch')
+        # A terminal refit can replace or clear the pool after earlier updates.
+        # Use the largest pool actually available at a sampling call, not the
+        # end-of-day pool, as the denominator of the aggregate reuse diagnostic.
+        peak_pool = max(rb.sampling_pool_sizes, default=0)
+        if sum(nm) > int(np.floor(rb.max_model_reuse_per_episode*peak_pool + 1e-9)):
+            raise RuntimeError('Native synthetic replay aggregate budget exceeded')
         if callback.attempted != callback.accepted+callback.rejected:
             raise RuntimeError('Synthetic acceptance accounting mismatch')
         e = envelope_counts(np.asarray(callback.real_states), owner.env.unwrapped) if callback.real_states else {'envelope_checked':0,'envelope_violations':0,'envelope_irradiance_saturated':0}
         row.update(real_replay_size=rb.size(),model_replay_size=len(owner.model_pool),model_fits=owner.dynamics.fit_count,
             synthetic_generated=callback.accepted,synthetic_attempted=callback.attempted,synthetic_accepted=callback.accepted,synthetic_rejected=callback.rejected,
             synthetic_samples_used=int(sum(nm)),real_samples_used=int(sum(nr)),
-            model_sample_draws_per_pool_item=(float(sum(nm)/max(len(owner.model_pool),1)) if mbpo else 0.0),
+            model_peak_sampling_pool_size=peak_pool,
+            model_sample_draws_per_pool_item=float(sum(nm)/max(peak_pool,1)),
             model_reuse_cap_per_episode=(float(rb.max_model_reuse_per_episode) if mbpo else 0.0),
             **callback.diagnostic_counts,
             real_envelope_checked=e['envelope_checked'],real_envelope_violations=e['envelope_violations'],real_irradiance_saturated=callback.saturated+e['envelope_irradiance_saturated'],
@@ -218,6 +227,7 @@ def run_native_episode(owner, mbpo):
             # them with missing fit metrics.
             row.setdefault(k, value)
         rb.batch_counts.clear()
+        rb.sampling_pool_sizes.clear()
     path = owner.history_path if mbpo else owner._episode_path
     with path.open('a',newline='',encoding='utf-8') as f:
         writer = csv.DictWriter(f, fieldnames=list(row))

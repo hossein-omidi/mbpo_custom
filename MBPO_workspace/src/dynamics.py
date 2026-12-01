@@ -421,7 +421,9 @@ class DynamicsEnsemble:
             setattr(self, field, saved)
         self.weather_elites = list(map(int,data['weather_elites']))
         self.power_elites = list(map(int,data['power_elites']))
-        if (not self.weather_elites or not self.power_elites
+        if (len(self.weather_elites) != self.num_elites or len(self.power_elites) != self.num_elites
+                or len(set(self.weather_elites)) != self.num_elites
+                or len(set(self.power_elites)) != self.num_elites
                 or any(k<0 or k>=self.num_models for k in self.weather_elites+self.power_elites)):
             raise ValueError('Invalid saved elite network indices')
         self.elites = list(self.weather_elites)
