@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 from .common import Figures,save_csv,style,line,sha,read_json,plt
 from .statistics import check_close,finite
+from .motion_diagnostics import render_fit_history
 
 
 def render_training(cfg,seeds,root,out):
@@ -22,6 +23,13 @@ def render_training(cfg,seeds,root,out):
             frames[alg,seed]=f; sources[f'{alg}_seed{seed}/episodes.csv']=sha(p);sources[f'{alg}_seed{seed}/config.json']=sha(config_path)
     if len(warmups)!=1 or min(warmups)<0:raise ValueError('Inconsistent warm-up configuration')
     warmup=next(iter(warmups))
+    from .common import write_json
+    statuses=[dict(algorithm=a,seed=int(s),real_transitions=int(f.env_steps.iloc[-1]),
+                   optimizer_updates=int(f.updates.iloc[-1]),warmup_steps=warmup,
+                   status='optimized' if f.updates.iloc[-1]>0 else 'warmup_only')
+              for (a,s),f in frames.items()]
+    write_json(out/'optimizer_status.json',dict(runs=statuses, note='Actor/critic losses require actual optimizer updates; entropy and gradient-norm legacy columns are not native measurements.'))
+    no_updates=all(r['optimizer_updates']==0 for r in statuses)
     # Training trajectories can use different days: diagnostic, never controlled performance curve.
     fig,axes=plt.subplots(2,2,figsize=(10,7),sharex=True); stats=[]
     for ax,field in zip(axes.flat,('return_kwh','critic_loss','actor_loss','alpha')):
@@ -30,7 +38,11 @@ def render_training(cfg,seeds,root,out):
             line(ax,steps[valid],mu,alg,sd); stats.extend(dict(algorithm=alg,field=field,env_steps=int(t),mean=v,sd_seed_means=(sd[i] if sd is not None else np.nan)) for i,(t,v) in enumerate(zip(steps[valid],mu)))
         if 0<warmup<=steps[-1]:ax.axvline(warmup,color='k',ls=':',lw=.9,label=f'Warm-up end ({warmup:,})' if field=='return_kwh' else '_nolegend_')
         ax.set_ylabel(field.replace('_',' '));style(ax)
-    axes[0,0].legend();axes[-1,0].set_xlabel('Real simulator transitions');axes[-1,1].set_xlabel('Real simulator transitions');save_csv(out,'training_diagnostics.csv',stats);fig.suptitle('25-episode trailing means' + (' ± sample seed SD' if len(seeds)>1 else ' — one seed'));figs.save(fig,'T01_optimizer_diagnostics','Are optimization and exploratory returns behaving plausibly?','25-episode rolling means within seed, then sample SD across seed curves; only common finite points. Warm-up boundary from saved configuration; loss smoothing is an episode-level average, not update-weighted. Different sampled days; not policy evaluation.','episodes.csv')
+        if no_updates and field in ('critic_loss','actor_loss'):
+            ax.text(.5,.5,'No optimizer updates — warm-up only',transform=ax.transAxes,ha='center',va='center')
+        if no_updates and field=='alpha':
+            ax.set_title('Initial entropy coefficient (not optimized)')
+    axes[0,0].legend();axes[-1,0].set_xlabel('Real simulator transitions');axes[-1,1].set_xlabel('Real simulator transitions');save_csv(out,'training_diagnostics.csv',stats);fig.suptitle(('Warm-up only: ' if no_updates else '')+'25-episode trailing means' + (' ± sample seed SD' if len(seeds)>1 else ' — one seed'));figs.save(fig,'T01_optimizer_diagnostics','Are optimization and exploratory returns behaving plausibly?','25-episode rolling means within seed, then sample SD across seed curves; only common finite points. Warm-up boundary from saved configuration; loss smoothing is an episode-level average, not update-weighted. Different sampled days; not policy evaluation. Missing losses before optimization are not zero.','episodes.csv')
     fig,axes=plt.subplots(2,1,figsize=(9,7),sharex=True); rows=[]
     for seed in seeds:
         f=frames['mbpo',seed]; attempt=finite(f.synthetic_attempted);accepted=finite(f.synthetic_accepted);rejected=finite(f.synthetic_rejected);used=finite(f.synthetic_samples_used);real=finite(f.real_samples_used)
@@ -39,7 +51,10 @@ def render_training(cfg,seeds,root,out):
         den=np.cumsum(used+real); frac=np.divide(np.cumsum(used),den,out=np.full_like(den,np.nan,dtype=float),where=den>0)
         axes[0].plot(f.env_steps,np.cumsum(accepted),label=f'Seed {seed}');axes[0].plot(f.env_steps,np.cumsum(used),ls='--',color=axes[0].lines[-1].get_color());axes[1].plot(f.env_steps,frac,label=f'Seed {seed}')
         rows.extend(dict(seed=seed,env_steps=int(t),cumulative_attempted=a,cumulative_accepted=b,cumulative_rejected=c,cumulative_synthetic_batch_draws=d,cumulative_real_batch_draws=e,synthetic_batch_fraction=g) for t,a,b,c,d,e,g in zip(f.env_steps,np.cumsum(attempt),np.cumsum(accepted),np.cumsum(rejected),np.cumsum(used),np.cumsum(real),frac))
-    axes[0].set_ylabel('Cumulative count\nsolid: accepted; dashed: sampled');axes[1].set(xlabel='Real simulator transitions',ylabel='Synthetic fraction of batch draws');axes[0].legend();style(axes[0]);style(axes[1]);save_csv(out,'synthetic_replay_usage.csv',rows);figs.save(fig,'T02_model_replay_use','Are imagined transitions actually used in actor/critic batches?','Per-seed cumulative counts; repeated replay draws are not unique transitions.','MBPO episodes.csv');figs.finish();return sources
+    if no_updates:axes[1].text(.5,.5,'No optimizer batches — fraction undefined',transform=axes[1].transAxes,ha='center',va='center')
+    axes[0].set_ylabel('Cumulative count\nsolid: accepted; dashed: sampled');axes[1].set(xlabel='Real simulator transitions',ylabel='Synthetic fraction of batch draws');axes[0].legend();style(axes[0]);style(axes[1]);save_csv(out,'synthetic_replay_usage.csv',rows);figs.save(fig,'T02_model_replay_use','Are imagined transitions actually used in actor/critic batches?','Per-seed cumulative counts; repeated replay draws are not unique transitions.','MBPO episodes.csv')
+    render_fit_history(frames,seeds,figs,out)
+    figs.finish();return sources
 
 
 def render_learning(cfg,seeds,root,out):

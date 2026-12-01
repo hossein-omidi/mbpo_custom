@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 from .statistics import METHODS,ORACLE,LABELS,COLORS,clock_grid,check_close,finite,from_day_moments,circular_stats,season,trajectory_clock,cumulative_plot_series
 from .common import Figures,save_csv,write_json,atomic_json,read_json,sha,style,line,plt
+from .motion_diagnostics import signed_azimuth_path, lift_midpoint_azimuth
 from mbpo.geometry10 import (ACTION_SEMANTICS, hold_action,
     action_for_target_orientation, target_orientation_from_action)
 
@@ -247,19 +248,32 @@ def render_rich(directory,data,stage,scope,out):
         if sid in selected:
             # Deterministic, outcome-blind selected seed/draw, no averaged circular coordinates.
             fig,axes=plt.subplots(3,1,figsize=(10,9),sharex=True)
+            # Equal trajectories are explicitly identified rather than overplotted.
+            coincident=np.array_equal(raw[0,0,METHODS.index('sac')],raw[0,0,METHODS.index('mbpo')])
+            initial_azimuth=float(read_json(directory/'baseline_audit.json')['fixed_pose_deg'][1])
+            def draw_path(ax,t,v,method):
+                line(ax,t,v,method)
+                if method=='mbpo' and coincident:ax.lines[-1].set_label('SAC = MBPO (identical)')
+                elif method=='sac':ax.lines[-1].set_linestyle('--')
             for mi,method in enumerate(METHODS):
-                p=raw[0,0,mi];line(axes[0],clock,p[:,0],method);line(axes[1],clock,p[:,4],method);axes[2].scatter(clock,p[:,5],s=6,color=COLORS[method],label=LABELS[method])
-            line(axes[0],clock,oracle[0,:,0],ORACLE);axes[1].plot(clock,w[0,:,6],color='k',ls=':',label='Solar zenith');axes[2].scatter(clock,w[0,:,7],s=5,color='black',label='Sun azimuth');axes[0].set_ylabel('Interval-mean DC power (W)');axes[1].set_ylabel('Tilt (deg)');axes[2].set(ylabel='Azimuth (deg)',xlabel='UTC hour (unwrapped)',ylim=(0,360));axes[0].legend(ncol=2,fontsize=7);axes[1].legend(fontsize=7);axes[2].legend(ncol=2,fontsize=7)
+                if coincident and method=='sac':continue
+                p=raw[0,0,mi]
+                az=signed_azimuth_path(p[:,5],p[:,9],initial_azimuth)
+                draw_path(axes[0],clock,p[:,0],method);draw_path(axes[1],clock,p[:,4],method);draw_path(axes[2],clock,az,method)
+            line(axes[0],clock,oracle[0,:,0],ORACLE);axes[1].plot(clock,w[0,:,6],color='k',ls=':',label='Solar zenith');axes[2].plot(clock,np.unwrap(w[0,:,7],period=360.),color='black',ls=':',label='Sun azimuth');axes[0].set_ylabel('Interval-mean DC power (W)');axes[1].set_ylabel('Tilt (deg)');axes[2].set(ylabel='Continuous azimuth (deg)',xlabel='UTC hour (unwrapped)');axes[0].legend(ncol=2,fontsize=7);axes[1].legend(fontsize=7);axes[2].legend(ncol=2,fontsize=7)
             for ax in axes:style(ax)
-            fig.suptitle(f'{sid} — seed {data["seeds"][0]}, draw 0 (actual trajectory)');figs.save(fig,f'R01_daily_trajectory_{sid}','How does the policy move under the same realized weather?','Interval-mean power and response-boundary orientations; first selected seed/draw. Azimuth shown as points to avoid wrap artifacts.',f'{sid}.npz')
+            fig.suptitle(f'{sid} — seed {data["seeds"][0]}, draw 0 (actual trajectory)');figs.save(fig,f'R01_daily_trajectory_{sid}','How does the policy move under the same realized weather?','Interval-mean power and response-boundary orientations; first selected seed/draw. Continuous azimuth uses cumulative signed executed travel, verified modulo 360 against stored endpoints; sun lifted independently. Identical policies shown together only when recorded trajectories are exactly equal.',f'{sid}.npz')
             fig,axes=plt.subplots(2,1,figsize=(10,6),sharex=True)
             subclock=trajectory_clock('action_tilt')[0][0]+(np.arange(CLOCK.horizon*CLOCK.substeps)+.5)*CLOCK.integration_dt_s/3600.
             for mi,method in enumerate(METHODS):
+                if coincident and method=='sac':continue
                 path=raw[0,0,mi]; b,g=recorded_midpoint_poses(path[:,4],path[:,5],path[:,8],path[:,9],actuator['tilt_rate_deg_s'],actuator['azimuth_rate_deg_s'])
-                line(axes[0],subclock,b.ravel(),method); axes[1].scatter(subclock,g.ravel(),s=2,color=COLORS[method],label=LABELS[method])
-            axes[0].set_ylabel('Physical tilt (deg)');axes[1].set(ylabel='Physical azimuth (deg)',xlabel='UTC hour (unwrapped)',ylim=(0,360));axes[0].legend(ncol=2,fontsize=7)
+                az=signed_azimuth_path(path[:,5],path[:,9],initial_azimuth)
+                lifted=lift_midpoint_azimuth(g,az,initial_azimuth)
+                draw_path(axes[0],subclock,b.ravel(),method);draw_path(axes[1],subclock,lifted.ravel(),method)
+            axes[0].set_ylabel('Physical tilt (deg)');axes[1].set(ylabel='Continuous physical azimuth (deg)',xlabel='UTC hour (unwrapped)');axes[0].legend(ncol=2,fontsize=7);axes[1].legend(ncol=2,fontsize=7)
             for ax in axes:style(ax)
-            figs.save(fig,f'R11_substep_motion_{sid}','How does the tracker physically slew and hold between decisions?','Signed analytic tilt-first trajectory at common quadrature midpoints; same selected seed and draw as R01.',f'{sid}.npz')
+            figs.save(fig,f'R11_substep_motion_{sid}','How does the tracker physically slew and hold between decisions?','Signed analytic tilt-first trajectory at common quadrature midpoints; same selected seed and draw as R01. Continuous azimuth validated against signed endpoints, not a smoothed trajectory.',f'{sid}.npz')
             fig,axes=plt.subplots(2,1,figsize=(9,6),sharex=True)
             for mi,method in enumerate(METHODS):
                 p=raw[:,:,mi]

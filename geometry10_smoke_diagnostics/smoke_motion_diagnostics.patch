@@ -1,0 +1,243 @@
+diff --git a/PV_experiments/representation/motion_diagnostics.py b/PV_experiments/representation/motion_diagnostics.py
+new file mode 100644
+--- /dev/null
++++ b/PV_experiments/representation/motion_diagnostics.py
+@@ -0,0 +1,115 @@
++"""Read-only diagnostics for signed physical motion and actual learning stages."""
++from __future__ import annotations
++import numpy as np
++
++
++def signed_azimuth_path(wrapped, travel, initial):
++    """Lift verified endpoint angles using signed executed travel, not shortest arcs.
++
++    Return response-boundary angles on the real line. Preserve both signs of
++    180-degree commands and count complete revolutions. Never change actions.
++    """
++    w = np.asarray(wrapped, dtype=float)
++    d = np.asarray(travel, dtype=float)
++    if (w.ndim != 1 or not w.size or w.shape != d.shape
++            or not np.isfinite(w).all() or not np.isfinite(d).all()
++            or not np.isfinite(initial) or not 0 <= initial < 360
++            or (w < 0).any() or (w >= 360).any()
++            or (np.abs(d) > 180 + 1e-8).any()):
++        raise ValueError('Invalid signed azimuth trajectory')
++    path = float(initial) + np.cumsum(d, dtype=float)
++    residual = (path - w + 180.) % 360. - 180.
++    if not np.allclose(residual, 0., rtol=0., atol=1e-5):
++        raise ValueError('Signed azimuth travel disagrees with recorded endpoints')
++    return path
++
++
++def lift_midpoint_azimuth(wrapped_nodes, endpoints, initial):
++    """Lift canonical midpoint pose grid; verify against signed endpoint path.
++
++    Reference actuator completes travel by 150s, before the final 15s
++    quadrature midpoint. Adjacent midpoint travel is <180 degrees.
++    """
++    w = np.asarray(wrapped_nodes, dtype=float)
++    e = np.asarray(endpoints, dtype=float)
++    if (w.ndim != 2 or not w.size or e.shape != (w.shape[0],)
++            or not np.isfinite(w).all() or not np.isfinite(e).all()
++            or not np.isfinite(initial) or not 0 <= initial < 360
++            or (w < 0).any() or (w >= 360).any()):
++        raise ValueError('Invalid midpoint azimuth grid')
++    lifted = np.unwrap(np.r_[float(initial), w.ravel()], period=360.)[1:].reshape(w.shape)
++    if not np.allclose(lifted[:, -1], e, rtol=0., atol=1e-5):
++        raise ValueError('Midpoint winding disagrees with signed endpoint travel')
++    return lifted
++
++
++COUNTERS = ('model_fit_attempted', 'model_fit_completed', 'model_skill_pass')
++
++
++def fit_events(attempted, completed, passed):
++    """Mutually exclusive per-episode model decision events, not fit quality."""
++    a, c, p = (np.asarray(x, dtype=float) for x in (attempted, completed, passed))
++    if (a.ndim != 1 or not a.size or a.shape != c.shape or a.shape != p.shape
++            or any(not np.isfinite(x).all() or not np.isin(x, (0, 1)).all() for x in (a,c,p))
++            or (c > a).any() or (p > c).any()):
++        raise ValueError('Invalid per-episode model fit accounting')
++    return np.select([p == 1, c == 1, a == 1],
++                     ['gate_passed', 'fit_rejected', 'fit_deferred'],
++                     default='no_fit_request')
++
++
++def render_fit_history(frames, seeds, figs, out):
++    """Plot actual fit events, held-out day counts and fit-only diagnostics."""
++    import pandas as pd
++    from .common import plt, style, save_csv, write_json
++    fields = (*COUNTERS, 'model_selection_scenarios', 'model_acceptance_scenarios',
++              'model_acceptance_min_required_days', 'model_val_interval_mean_power_rmse_norm',
++              'model_persistence_interval_mean_power_rmse_norm',
++              'model_holdout_stochastic_reward_skill_vs_persistence',
++              'model_holdout_stochastic_reward_skill_bootstrap_lcb')
++    missing = {str(s): [k for k in fields if k not in frames['mbpo',s]] for s in seeds}
++    if any(missing.values()):
++        # Do not silently interpret older logs as zero fits.
++        write_json(out/'model_fit_diagnostics_status.json', dict(status='unavailable_missing_columns', missing=missing))
++        return
++    records = []; summary = []
++    fig, axes = plt.subplots(2, 2, figsize=(11, 7), sharex=True)
++    for seed in seeds:
++        f = frames['mbpo',seed]
++        a, c, p = (f[k].to_numpy(dtype=float) for k in COUNTERS)
++        status = fit_events(a,c,p)
++        x = f.env_steps.to_numpy()
++        for k, v in zip(('requested','fitted','gate passed'), (a,c,p)):
++            axes[0,0].plot(x, np.cumsum(v), label=f'{seed}: {k}')
++        for k, label, ls in [('model_selection_scenarios','selection','-'),
++                             ('model_acceptance_scenarios','acceptance','--'),
++                             ('model_acceptance_min_required_days','required',':')]:
++            v = f[k].to_numpy(dtype=float); mask = (a == 1) & np.isfinite(v)
++            axes[0,1].plot(x[mask], v[mask], ls=ls, label=f'{seed}: {label}')
++        for ax, pairs in [(axes[1,0], [('model_val_interval_mean_power_rmse_norm','ensemble'),
++                                      ('model_persistence_interval_mean_power_rmse_norm','persistence')]),
++                          (axes[1,1], [('model_holdout_stochastic_reward_skill_vs_persistence','skill'),
++                                      ('model_holdout_stochastic_reward_skill_bootstrap_lcb','lower bound')])]:
++            for k,label in pairs:
++                v = f[k].to_numpy(dtype=float); mask = (c == 1) & np.isfinite(v)
++                ax.plot(x[mask], v[mask], 'o-', ms=2, label=f'{seed}: {label}')
++        tab = f[['env_steps','updates',*fields,'synthetic_attempted','synthetic_accepted','synthetic_rejected','synthetic_samples_used','real_samples_used']].copy()
++        tab.insert(0,'seed',seed); tab['fit_event'] = status
++        # Repeated or unavailable fit metrics on non-fit episodes must not appear as new measurements.
++        for k in fields[6:]: tab.loc[c == 0,k] = np.nan
++        records.append(tab)
++        summary.append(dict(seed=int(seed), fit_requests=int(a.sum()), completed_fits=int(c.sum()),
++                            deferred_requests=int((a-c).sum()), rejected_fits=int((c-p).sum()),
++                            gate_passed=int(p.sum()), synthetic_draws_used=int(f.synthetic_samples_used.sum())))
++    for ax, title, ylabel in zip(axes.flat,
++            ('Model fitting lifecycle','Independent-day coverage','Selection interval-power RMSE','Independent acceptance reward skill'),
++            ('Cumulative events','Historical days','Normalized power RMSE','Skill relative to persistence')):
++        ax.set(title=title,ylabel=ylabel); style(ax)
++        if any(len(l.get_xdata()) for l in ax.lines): ax.legend(fontsize=7,ncol=2)
++        else: ax.text(.5,.5,'Not measured at this budget',transform=ax.transAxes,ha='center',va='center')
++    axes[1,1].axhline(0,color='black',lw=.8)
++    for ax in axes[1]: ax.set_xlabel('Committed real training transitions')
++    save_csv(out,'model_fit_history.csv',pd.concat(records,ignore_index=True))
++    write_json(out/'model_fit_diagnostics_status.json',dict(status='available',seeds=summary))
++    figs.save(fig,'T03_ensemble_fit_lifecycle','Did fitting occur, and why was synthetic experience unavailable?',
++              'Requests, completed fits and gate passes are distinct events. Day counts only on requests; RMSE and skill only on completed fits. Selection and acceptance are different scopes; no missing metric is replaced by zero. Gate pass is not equivalent to synthetic use.', 'MBPO episodes.csv')
+diff --git a/PV_experiments/representation/trajectories.py b/PV_experiments/representation/trajectories.py
+--- a/PV_experiments/representation/trajectories.py
++++ b/PV_experiments/representation/trajectories.py
+@@ -10,2 +10,3 @@
+ from .common import Figures,save_csv,write_json,atomic_json,read_json,sha,style,line,plt
++from .motion_diagnostics import signed_azimuth_path, lift_midpoint_azimuth
+ from mbpo.geometry10 import (ACTION_SEMANTICS, hold_action,
+@@ -248,18 +249,31 @@
+         if sid in selected:
+             # Deterministic, outcome-blind selected seed/draw, no averaged circular coordinates.
+             fig,axes=plt.subplots(3,1,figsize=(10,9),sharex=True)
++            # Equal trajectories are explicitly identified rather than overplotted.
++            coincident=np.array_equal(raw[0,0,METHODS.index('sac')],raw[0,0,METHODS.index('mbpo')])
++            initial_azimuth=float(read_json(directory/'baseline_audit.json')['fixed_pose_deg'][1])
++            def draw_path(ax,t,v,method):
++                line(ax,t,v,method)
++                if method=='mbpo' and coincident:ax.lines[-1].set_label('SAC = MBPO (identical)')
++                elif method=='sac':ax.lines[-1].set_linestyle('--')
+             for mi,method in enumerate(METHODS):
+-                p=raw[0,0,mi];line(axes[0],clock,p[:,0],method);line(axes[1],clock,p[:,4],method);axes[2].scatter(clock,p[:,5],s=6,color=COLORS[method],label=LABELS[method])
+-            line(axes[0],clock,oracle[0,:,0],ORACLE);axes[1].plot(clock,w[0,:,6],color='k',ls=':',label='Solar zenith');axes[2].scatter(clock,w[0,:,7],s=5,color='black',label='Sun azimuth');axes[0].set_ylabel('Interval-mean DC power (W)');axes[1].set_ylabel('Tilt (deg)');axes[2].set(ylabel='Azimuth (deg)',xlabel='UTC hour (unwrapped)',ylim=(0,360));axes[0].legend(ncol=2,fontsize=7);axes[1].legend(fontsize=7);axes[2].legend(ncol=2,fontsize=7)
++                if coincident and method=='sac':continue
++                p=raw[0,0,mi]
++                az=signed_azimuth_path(p[:,5],p[:,9],initial_azimuth)
++                draw_path(axes[0],clock,p[:,0],method);draw_path(axes[1],clock,p[:,4],method);draw_path(axes[2],clock,az,method)
++            line(axes[0],clock,oracle[0,:,0],ORACLE);axes[1].plot(clock,w[0,:,6],color='k',ls=':',label='Solar zenith');axes[2].plot(clock,np.unwrap(w[0,:,7],period=360.),color='black',ls=':',label='Sun azimuth');axes[0].set_ylabel('Interval-mean DC power (W)');axes[1].set_ylabel('Tilt (deg)');axes[2].set(ylabel='Continuous azimuth (deg)',xlabel='UTC hour (unwrapped)');axes[0].legend(ncol=2,fontsize=7);axes[1].legend(fontsize=7);axes[2].legend(ncol=2,fontsize=7)
+             for ax in axes:style(ax)
+-            fig.suptitle(f'{sid} — seed {data["seeds"][0]}, draw 0 (actual trajectory)');figs.save(fig,f'R01_daily_trajectory_{sid}','How does the policy move under the same realized weather?','Interval-mean power and response-boundary orientations; first selected seed/draw. Azimuth shown as points to avoid wrap artifacts.',f'{sid}.npz')
++            fig.suptitle(f'{sid} — seed {data["seeds"][0]}, draw 0 (actual trajectory)');figs.save(fig,f'R01_daily_trajectory_{sid}','How does the policy move under the same realized weather?','Interval-mean power and response-boundary orientations; first selected seed/draw. Continuous azimuth uses cumulative signed executed travel, verified modulo 360 against stored endpoints; sun lifted independently. Identical policies shown together only when recorded trajectories are exactly equal.',f'{sid}.npz')
+             fig,axes=plt.subplots(2,1,figsize=(10,6),sharex=True)
+             subclock=trajectory_clock('action_tilt')[0][0]+(np.arange(CLOCK.horizon*CLOCK.substeps)+.5)*CLOCK.integration_dt_s/3600.
+             for mi,method in enumerate(METHODS):
++                if coincident and method=='sac':continue
+                 path=raw[0,0,mi]; b,g=recorded_midpoint_poses(path[:,4],path[:,5],path[:,8],path[:,9],actuator['tilt_rate_deg_s'],actuator['azimuth_rate_deg_s'])
+-                line(axes[0],subclock,b.ravel(),method); axes[1].scatter(subclock,g.ravel(),s=2,color=COLORS[method],label=LABELS[method])
+-            axes[0].set_ylabel('Physical tilt (deg)');axes[1].set(ylabel='Physical azimuth (deg)',xlabel='UTC hour (unwrapped)',ylim=(0,360));axes[0].legend(ncol=2,fontsize=7)
++                az=signed_azimuth_path(path[:,5],path[:,9],initial_azimuth)
++                lifted=lift_midpoint_azimuth(g,az,initial_azimuth)
++                draw_path(axes[0],subclock,b.ravel(),method);draw_path(axes[1],subclock,lifted.ravel(),method)
++            axes[0].set_ylabel('Physical tilt (deg)');axes[1].set(ylabel='Continuous physical azimuth (deg)',xlabel='UTC hour (unwrapped)');axes[0].legend(ncol=2,fontsize=7);axes[1].legend(ncol=2,fontsize=7)
+             for ax in axes:style(ax)
+-            figs.save(fig,f'R11_substep_motion_{sid}','How does the tracker physically slew and hold between decisions?','Signed analytic tilt-first trajectory at common quadrature midpoints; same selected seed and draw as R01.',f'{sid}.npz')
++            figs.save(fig,f'R11_substep_motion_{sid}','How does the tracker physically slew and hold between decisions?','Signed analytic tilt-first trajectory at common quadrature midpoints; same selected seed and draw as R01. Continuous azimuth validated against signed endpoints, not a smoothed trajectory.',f'{sid}.npz')
+             fig,axes=plt.subplots(2,1,figsize=(9,6),sharex=True)
+             for mi,method in enumerate(METHODS):
+diff --git a/PV_experiments/representation/training.py b/PV_experiments/representation/training.py
+--- a/PV_experiments/representation/training.py
++++ b/PV_experiments/representation/training.py
+@@ -6,4 +6,5 @@
+ from .statistics import check_close,finite
++from .motion_diagnostics import render_fit_history
+ 
+ 
+ def render_training(cfg,seeds,root,out):
+@@ -24,2 +25,9 @@
+     warmup=next(iter(warmups))
++    from .common import write_json
++    statuses=[dict(algorithm=a,seed=int(s),real_transitions=int(f.env_steps.iloc[-1]),
++                   optimizer_updates=int(f.updates.iloc[-1]),warmup_steps=warmup,
++                   status='optimized' if f.updates.iloc[-1]>0 else 'warmup_only')
++              for (a,s),f in frames.items()]
++    write_json(out/'optimizer_status.json',dict(runs=statuses, note='Actor/critic losses require actual optimizer updates; entropy and gradient-norm legacy columns are not native measurements.'))
++    no_updates=all(r['optimizer_updates']==0 for r in statuses)
+     # Training trajectories can use different days: diagnostic, never controlled performance curve.
+@@ -32,4 +40,8 @@
+         ax.set_ylabel(field.replace('_',' '));style(ax)
+-    axes[0,0].legend();axes[-1,0].set_xlabel('Real simulator transitions');axes[-1,1].set_xlabel('Real simulator transitions');save_csv(out,'training_diagnostics.csv',stats);fig.suptitle('25-episode trailing means' + (' ± sample seed SD' if len(seeds)>1 else ' — one seed'));figs.save(fig,'T01_optimizer_diagnostics','Are optimization and exploratory returns behaving plausibly?','25-episode rolling means within seed, then sample SD across seed curves; only common finite points. Warm-up boundary from saved configuration; loss smoothing is an episode-level average, not update-weighted. Different sampled days; not policy evaluation.','episodes.csv')
++        if no_updates and field in ('critic_loss','actor_loss'):
++            ax.text(.5,.5,'No optimizer updates — warm-up only',transform=ax.transAxes,ha='center',va='center')
++        if no_updates and field=='alpha':
++            ax.set_title('Initial entropy coefficient (not optimized)')
++    axes[0,0].legend();axes[-1,0].set_xlabel('Real simulator transitions');axes[-1,1].set_xlabel('Real simulator transitions');save_csv(out,'training_diagnostics.csv',stats);fig.suptitle(('Warm-up only: ' if no_updates else '')+'25-episode trailing means' + (' ± sample seed SD' if len(seeds)>1 else ' — one seed'));figs.save(fig,'T01_optimizer_diagnostics','Are optimization and exploratory returns behaving plausibly?','25-episode rolling means within seed, then sample SD across seed curves; only common finite points. Warm-up boundary from saved configuration; loss smoothing is an episode-level average, not update-weighted. Different sampled days; not policy evaluation. Missing losses before optimization are not zero.','episodes.csv')
+     fig,axes=plt.subplots(2,1,figsize=(9,7),sharex=True); rows=[]
+     for seed in seeds:
+@@ -41,5 +53,8 @@
+         rows.extend(dict(seed=seed,env_steps=int(t),cumulative_attempted=a,cumulative_accepted=b,cumulative_rejected=c,cumulative_synthetic_batch_draws=d,cumulative_real_batch_draws=e,synthetic_batch_fraction=g) for t,a,b,c,d,e,g in zip(f.env_steps,np.cumsum(attempt),np.cumsum(accepted),np.cumsum(rejected),np.cumsum(used),np.cumsum(real),frac))
+-    axes[0].set_ylabel('Cumulative count\nsolid: accepted; dashed: sampled');axes[1].set(xlabel='Real simulator transitions',ylabel='Synthetic fraction of batch draws');axes[0].legend();style(axes[0]);style(axes[1]);save_csv(out,'synthetic_replay_usage.csv',rows);figs.save(fig,'T02_model_replay_use','Are imagined transitions actually used in actor/critic batches?','Per-seed cumulative counts; repeated replay draws are not unique transitions.','MBPO episodes.csv');figs.finish();return sources
++    if no_updates:axes[1].text(.5,.5,'No optimizer batches — fraction undefined',transform=axes[1].transAxes,ha='center',va='center')
++    axes[0].set_ylabel('Cumulative count\nsolid: accepted; dashed: sampled');axes[1].set(xlabel='Real simulator transitions',ylabel='Synthetic fraction of batch draws');axes[0].legend();style(axes[0]);style(axes[1]);save_csv(out,'synthetic_replay_usage.csv',rows);figs.save(fig,'T02_model_replay_use','Are imagined transitions actually used in actor/critic batches?','Per-seed cumulative counts; repeated replay draws are not unique transitions.','MBPO episodes.csv')
++    render_fit_history(frames,seeds,figs,out)
++    figs.finish();return sources
+ 
+ 
+ def render_learning(cfg,seeds,root,out):
+diff --git a/MBPO_workspace/tests/test_smoke_motion_diagnostics.py b/MBPO_workspace/tests/test_smoke_motion_diagnostics.py
+new file mode 100644
+--- /dev/null
++++ b/MBPO_workspace/tests/test_smoke_motion_diagnostics.py
+@@ -0,0 +1,34 @@
++"""Pure numerical regressions; no weather dataset, training or GPU required."""
++import numpy as np
++import pytest
++from PV_experiments.representation.motion_diagnostics import (
++    signed_azimuth_path, lift_midpoint_azimuth, fit_events)
++
++
++def test_wrap_and_signed_half_turns():
++    d=np.array([20.,180.,-180.,-20.,-180.,-180.])
++    expected=350.+np.cumsum(d)
++    np.testing.assert_allclose(signed_azimuth_path(expected%360,d,350.),expected)
++    with pytest.raises(ValueError,match='disagrees'):
++        signed_azimuth_path((expected+5.)%360,d,350.)
++
++
++def test_midpoint_winding():
++    d=np.array([180.,-180.,20.,-20.]); initial=350.
++    starts=initial+np.r_[0.,np.cumsum(d)[:-1]]
++    # 15-second nodes, signed travel at 2 deg/s, then hold.
++    u=(np.arange(20)+.5)*15.
++    actual=starts[:,None]+np.sign(d[:,None])*np.minimum(np.abs(d[:,None]),2.*u)
++    end=initial+np.cumsum(d)
++    np.testing.assert_allclose(lift_midpoint_azimuth(actual%360,end,initial),actual)
++    with pytest.raises(ValueError,match='winding'):
++        lift_midpoint_azimuth(actual%360,end+360.,initial)
++
++
++def test_fit_events_do_not_confuse_deferral_and_rejection():
++    np.testing.assert_array_equal(fit_events([0,1,1,1],[0,0,1,1],[0,0,0,1]),
++                                  ['no_fit_request','fit_deferred','fit_rejected','gate_passed'])
++    with pytest.raises(ValueError,match='accounting'):
++        fit_events([0],[1],[1])
++    with pytest.raises(ValueError,match='accounting'):
++        fit_events([1],[0],[1])
