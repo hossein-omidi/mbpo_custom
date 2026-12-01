@@ -160,9 +160,53 @@ def compute(d):
     return dict(rows=rows,pairs=pairs,attainment=attainment,curves=curve_rows,report=summary_dict,seed_curves=curves,times=time_data)
 
 
+def export_acquisition_hours(d, primary, out):
+    """Convert the canonical confirmed/restricted sample counts, not CPU time.
+
+    Astronomical parity is a separate secondary target on the same validation
+    trajectories. No target is selected from final test results.
+    """
+    from mbpo.env.simulation_clock import CLOCK
+    h = float(CLOCK.control_dt_h)
+    if int(d['horizon']) != CLOCK.horizon or not np.isfinite(h) or h <= 0:
+        raise ValueError('Learning horizon differs from the canonical physical clock')
+    secondary = compute(dict(d, target=float(d['dual']), fraction=1.0))
+    pairs, runs, reports = [], [], {}
+    for label, result in [('frozen_relative', primary), ('astronomical_parity', secondary)]:
+        target = float(result['report']['target_kwh_per_episode'])
+        for row in result['rows']:
+            n = row['confirmed_steps']
+            runs.append(dict(target=label, target_kwh_per_episode=target,
+                algorithm=row['algorithm'], seed=row['seed'], confirmed=row['confirmed'],
+                confirmed_steps=n, restricted_steps=row['restricted_steps'],
+                acquisition_hours_to_confirmation=None if n is None else n*h,
+                restricted_acquisition_hours=row['restricted_steps']*h,
+                logged_compute_hours_to_confirmation=None if n is None else row['logged_seconds_to_confirmation']/3600.,
+                committed_budget_acquisition_hours=row['last_observed_steps']*h))
+        for row in result['pairs']:
+            ns,nm=row['sac_confirmed_steps'],row['mbpo_confirmed_steps']
+            pairs.append(dict(target=label, target_kwh_per_episode=target, **row,
+                conditional_acquisition_hours_saved=(ns-nm)*h if ns is not None and nm is not None else None,
+                restricted_acquisition_hours_saved=row['restricted_steps_saved']*h))
+        selected=[p for p in pairs if p['target']==label]
+        both=[p['conditional_acquisition_hours_saved'] for p in selected if p['status']=='both']
+        reports[label]=dict(target_kwh_per_episode=target,
+            confirmation_status_counts=result['report']['confirmation_status_counts'],
+            conditional_sample_reduction_percent=result['report']['conditional_sample_reduction_percent'],
+            restricted_budget_relative_saving_percent=result['report']['restricted_budget_relative_saving_percent'],
+            conditional_acquisition_hours_saved=summary(both) if both else None,
+            restricted_acquisition_hours_saved=summary([p['restricted_acquisition_hours_saved'] for p in selected]))
+    csv_out(out/'acquisition_hours_by_seed.csv',runs)
+    csv_out(out/'paired_acquisition_hours.csv',pairs)
+    write_json(out/'acquisition_hours_summary.json',dict(control_interval_hours=h,
+        episode_acquisition_hours=h*CLOCK.horizon, targets=reports,
+        interpretation='Serial single-tracker equivalent active acquisition time, committed training transitions only; not elapsed calendar time or CPU runtime. Excludes overnight gaps, evaluation interactions, recovery re-execution and parallel acquisition. Historical simulation is not live field training. Restricted savings are budget-capped; conditional savings require both seeds to confirm.'))
+
+
 def render_learning(d,out):
     out=Path(out);out.mkdir(parents=True,exist_ok=True);r=compute(d);rep=r['report'];seeds=d['seeds'];x=np.asarray(d['steps']);scale=1000.;xx=x/scale;df=pd.DataFrame(r['rows']);pr=pd.DataFrame(r['pairs']);c=pd.DataFrame(r['curves']);at=pd.DataFrame(r['attainment'])
     for file,rows in [('learning_curve.csv',r['curves']),('sample_complexity_by_seed.csv',r['rows']),('paired_sample_reduction.csv',r['pairs']),('target_attainment.csv',r['attainment'])]:csv_out(out/file,rows)
+    export_acquisition_hours(d,r,out)
     if d.get('replay'):
         replay=pd.DataFrame(d['replay']);replay.to_csv(out/'mbpo_replay_accounting.csv',index=False,float_format='%.12g');final=replay[replay.env_steps==rep['common_budget_steps']]
         rep['mbpo_replay_at_final_budget']=final.astype(object).where(pd.notna(final),None).to_dict(orient='records')

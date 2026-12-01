@@ -65,8 +65,8 @@ def _load_run(run_dir: str | Path, expected_algorithm: str) -> dict:
         raise ValueError(f"{root}: run is not marked completed; finish training before sample-complexity analysis")
     if metadata.get("algorithm") != expected_algorithm:
         raise ValueError(f"{root}: expected {expected_algorithm}, found {metadata.get('algorithm')}")
-    if metadata.get("run_schema") != 2:
-        raise ValueError(f"{root}: unsupported run schema; retrain with the verified evaluation patch")
+    if metadata.get("run_schema") != 3:
+        raise ValueError(f"{root}: expected sealed Geometry10 run schema 3; incompatible legacy run")
     from PV_experiments.scientific_checks import verify_completed_run
     verify_completed_run(root,metadata)
     eval_root = root / "periodic_evaluation"

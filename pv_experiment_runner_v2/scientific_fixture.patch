@@ -1,0 +1,38 @@
+diff --git a/geometry10_tests/test_scientific_representation.py b/geometry10_tests/test_scientific_representation.py
+--- a/geometry10_tests/test_scientific_representation.py
++++ b/geometry10_tests/test_scientific_representation.py
+@@ -97,7 +97,7 @@
+ def test_model_metrics_and_physical_truth(tmp_path):
+     from mbpo.audit_support import counterfactual_metrics
+     from mbpo.audit_release import equivalent_pose_metrics
+-    days=['2020-01-01']; sid=days[0]; steps=np.arange(195); y=steps*.00001; pred=y+.0001; sd=np.full(195,.001); rows=pd.DataFrame(dict(scenario_id=sid,step=steps,actual_next_power_norm=.05,actual_reward_kwh=.05/6,predicted_reward_kwh=.05/6+.0001/6)); metrics={'n_transitions':195}
++    days=['2020-01-01']; sid=days[0]; steps=np.arange(195); y=steps*.00001; pred=y+.0001; sd=np.full(195,.001); rows=pd.DataFrame(dict(scenario_id=sid,step=steps,actual_next_power_norm=.05,actual_interval_mean_power_norm=.06,predicted_interval_mean_power_norm=.0601,actual_reward_kwh=.05/6,predicted_reward_kwh=.05/6+.0001/6)); metrics={'n_transitions':195}
+     for ch in CHANNELS:
+         for key,v in [('actual',y),('predicted',pred),('error',pred-y),('q025',y-.002),('q05',y-.001),('q95',y+.001),('q975',y+.002)]:rows[f'{key}_delta_{ch}']=v
+         rows[f'predictive_sd_{ch}']=sd;metrics[ch]=dict(rmse=np.sqrt(np.mean((pred-y)**2)),persistence_rmse=np.sqrt(np.mean(y*y)),bias=np.mean(pred-y),mae=np.mean(np.abs(pred-y)),mean_predictive_sd=sd.mean(),coverage_90=1.,coverage_95=1.,skill_vs_persistence=1-np.sqrt(np.mean((pred-y)**2))/max(np.sqrt(np.mean(y*y)),1e-12),rmse_to_mean_predictive_sd=np.sqrt(np.mean((pred-y)**2))/sd.mean())
+@@ -105,13 +105,23 @@
+     rows.to_csv(tmp_path/'external_on_policy_predictions.csv',index=False);rows.to_csv(tmp_path/'internal_holdout_predictions.csv',index=False)
+     cf=[]
+     for j,a in enumerate(ACTIONS):
+-        p=.05+j*.001; q=p+.0001;cf.append(dict(scenario_id=sid,step=0,action_type=a,actual_reward_kwh=p/6,predicted_reward_kwh=q/6,reward_error_kwh=(q-p)/6,actual_next_power_norm=p,predicted_next_power_norm=q,power_error_norm=q-p,next_tilt_norm=.5,next_azimuth_sin=0.,next_azimuth_cos=1.,normalized_epistemic_disagreement=.1))
++        p=.05+j*.001; q=p+.0001;cf.append(dict(scenario_id=sid,step=0,action_type=a,actual_reward_kwh=p/6,predicted_reward_kwh=q/6,reward_error_kwh=(q-p)/6,actual_next_power_norm=p,predicted_next_power_norm=q,actual_interval_mean_power_norm=p+.01,predicted_interval_mean_power_norm=q+.01,power_error_norm=q-p,next_tilt_norm=.5,next_azimuth_sin=0.,next_azimuth_cos=1.,normalized_epistemic_disagreement=.1))
+     pd.DataFrame(cf).to_csv(tmp_path/'counterfactual_predictions.csv',index=False)
+     cm=counterfactual_metrics(cf);cm.update(n_counterfactual_transitions=len(cf),reward_rmse_kwh=np.sqrt(np.mean([r['reward_error_kwh']**2 for r in cf])),power_rmse_norm=np.sqrt(np.mean([r['power_error_norm']**2 for r in cf])))
+     cm.update(equivalent_pose_metrics(cf));cm.update(reward_mae_kwh=np.mean([abs(r['reward_error_kwh']) for r in cf]),reward_bias_kwh=np.mean([r['reward_error_kwh'] for r in cf]),power_mae_norm=np.mean([abs(r['power_error_norm']) for r in cf]),mean_normalized_epistemic_disagreement=.1)
+     d=dict(model_status='fitted',validation_scenario_ids=days,states_per_scenario=1,internal_whole_day_holdout=metrics,external_on_policy_one_step=metrics,counterfactual_action_test=cm)
+     f,_=validate_model_tables(tmp_path,d,days)
+-    e=tmp_path/'periodic_evaluation';e.mkdir();pd.DataFrame([dict(scenario_id=sid,epoch=100,episode_steps=195,net_energy_kwh=195*.05/6,gross_energy_kwh=195*.05/6)]).to_csv(e/'evaluation_days.csv',index=False)
++    # Endpoint power is deliberately distinct from interval power; only the
++    # latter determines energy. Corrupt just the interval prediction and
++    # require the production validator to reject the unchanged reward.
++    cf_path=tmp_path/'counterfactual_predictions.csv'
++    broken=pd.DataFrame(cf)
++    broken.loc[0,'predicted_interval_mean_power_norm']+=.001
++    broken.to_csv(cf_path,index=False)
++    with pytest.raises(ValueError,match='Counterfactual reward/interval power error identity'):
++        validate_model_tables(tmp_path,d,days)
++    pd.DataFrame(cf).to_csv(cf_path,index=False)
++    e=tmp_path/'periodic_evaluation';e.mkdir();pd.DataFrame([dict(scenario_id=sid,epoch=100,episode_steps=195,net_energy_kwh=195*.05/6,gross_energy_kwh=195*.06/6)]).to_csv(e/'evaluation_days.csv',index=False)
+     verify_model_physical_parity(f,tmp_path,100,0)
+     f.loc[0,'actual_reward_kwh']+=.001
+     with pytest.raises(ValueError,match='physical trajectory'):verify_model_physical_parity(f,tmp_path,100,0)
