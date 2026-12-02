@@ -402,7 +402,11 @@ class PVTrackingEnv(gym.Env):
                 self.slew_rate_tilt_deg_s, self.slew_rate_azimuth_deg_s, self.interval_hours)
 
         self.tilt_limits = (PANEL_TILT_DEG_MIN, PANEL_TILT_DEG_MAX)
-        self.azimuth_limits = (0.0, 360.0)
+        if self.observation_mode == 'geometry10':
+            from mbpo.geometry10 import AZIMUTH_MIN_DEG, AZIMUTH_MAX_DEG
+            self.azimuth_limits = (AZIMUTH_MIN_DEG, AZIMUTH_MAX_DEG)
+        else:
+            self.azimuth_limits = (0.0, 360.0)
 
         self.action_space = spaces.Box(
             low=np.array([-1.0, -1.0], dtype=np.float32),
@@ -900,7 +904,7 @@ class PVTrackingEnv(gym.Env):
 
         if self.randomize_initial_orientation:
             self.tilt = float(self.np_random.uniform(*self.tilt_limits))
-            self.azimuth = float(self.np_random.uniform(0.0, 360.0))
+            self.azimuth = float(self.np_random.uniform(*self.azimuth_limits))
         else:
             self.tilt = 30.0
             self.azimuth = 180.0

@@ -13,7 +13,7 @@ from mbpo.env.simulation_clock import CLOCK
 
 
 def mkstate(tau=1., tilt=.4, az=0.,p=.1):
-    return build(800.,500.,p*POWER_NORM,tilt*90.,(180.*(az+1.))%360.,60.,150.,tau)
+    return build(800.,500.,p*POWER_NORM,tilt*90.,180.+135.*az,60.,150.,tau)
 
 
 class FakePredictor:
@@ -38,7 +38,7 @@ class ModelTests(unittest.TestCase):
         b=ScenarioReplayBuffer(500,seed=6,validation_fraction=.25)
         for group in ['2018-01-01','2018-01-02','2019-01-01','2019-01-02']:
             for t in range(60):
-                b.add(mkstate(tau=(CLOCK.horizon-t)/CLOCK.horizon),hold_action(36.),.01,
+                b.add(mkstate(tau=(CLOCK.horizon-t)/CLOCK.horizon),hold_action(36.,180.),.01,
                       mkstate(tau=(CLOCK.horizon-t-1)/CLOCK.horizon),False,group,
                       interval_mean_power_norm=.1)
         a,c=b.scenario_split(.25,seed=4)
@@ -53,8 +53,8 @@ class ModelTests(unittest.TestCase):
         for t in range(80):
             s=mkstate(tau=(CLOCK.horizon-t)/CLOCK.horizon)
             sn=mkstate(tau=(CLOCK.horizon-t-1)/CLOCK.horizon)
-            real.add(s,hold_action(36.),.01,sn,False,'2019-01-01',interval_mean_power_norm=float(s[2]))
-            model.add(s,hold_action(36.),.02,sn,False)
+            real.add(s,hold_action(36.,180.),.01,sn,False,'2019-01-01',interval_mean_power_norm=float(s[2]))
+            model.add(s,hold_action(36.,180.),.02,sn,False)
         batch,nr,nm=mix_batches(real,model,20,.75,np.random.default_rng(4))
         self.assertEqual((nr,nm),(15,5))
         self.assertEqual(int(np.isclose(batch['rewards'],.02).sum()),5)
@@ -72,7 +72,7 @@ class ModelTests(unittest.TestCase):
         self.assertAlmostEqual(float(ns[0,TAU]),0,places=6)
         self.assertAlmostEqual(float(ns[1,TAU]),1-1/CLOCK.horizon,places=6)
         np.testing.assert_allclose(ns[:,3],[1.,0.],atol=1e-6)
-        np.testing.assert_allclose(azimuth(ns[:,4:6]),[178.2,181.8],atol=1e-4)
+        np.testing.assert_allclose(azimuth(ns[:,4:6]),[315.,45.],atol=1e-4)
         self.assertTrue(np.all(valid))
         self.assertAlmostEqual(float(r[0]),.6*POWER_NORM*CLOCK.kwh_per_w,places=6)
 

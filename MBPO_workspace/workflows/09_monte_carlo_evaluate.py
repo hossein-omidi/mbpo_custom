@@ -30,7 +30,7 @@ PAIR_NAMES=(('mbpo','sac'),('mbpo','fixed_no_motion'),('sac','fixed_no_motion'),
 def action_for(method,env,obs,agent):
     u=env.unwrapped
     if method=='fixed_no_motion':
-        return hold_action(float(u.tilt))
+        return hold_action(float(u.tilt), float(u.azimuth))
     if method in ('mbpo','sac'):
         return agent.act(obs,deterministic=True)
     if method!='sun_tracking':

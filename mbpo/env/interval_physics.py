@@ -4,25 +4,26 @@ Native boundary observations are untouched. No new stochastic weather or RL step
 from dataclasses import dataclass
 import numpy as np
 from .simulation_clock import CLOCK, JOULES_PER_KWH
+from mbpo.geometry10 import AZIMUTH_MIN_DEG, AZIMUTH_MAX_DEG, AZIMUTH_SPAN_DEG, validate_daylight_azimuth
 
 NODE_FIELDS = ('solar_zenith_deg','solar_azimuth_deg','dni','ghi','dhi','temperature','wind_speed','surface_albedo')
 
 
 def pose_at_time(initial_tilt, initial_azimuth, delta_tilt, delta_azimuth, elapsed_s,
                  tilt_rate, azimuth_rate, control_dt_s=300):
-    """Signed commanded azimuth, not shortest path reconstructed from endpoints."""
+    """Direct mechanical travel inside the bounded sector; never wrap or take a circular shortcut."""
     vals = np.asarray([initial_tilt, initial_azimuth, delta_tilt, delta_azimuth, tilt_rate, azimuth_rate, control_dt_s], float)
     u = np.asarray(elapsed_s, float)
     if not np.isfinite(vals).all() or not np.isfinite(u).all() or min(tilt_rate,azimuth_rate,control_dt_s)<=0:
         raise ValueError('Invalid actuator input')
-    if not (0 <= initial_tilt <= 90 and -1e-10 <= initial_tilt+delta_tilt <= 90+1e-10 and 0 <= initial_azimuth < 360 and abs(delta_azimuth)<=180):
+    if not (0 <= initial_tilt <= 90 and -1e-10 <= initial_tilt+delta_tilt <= 90+1e-10 and AZIMUTH_MIN_DEG <= initial_azimuth <= AZIMUTH_MAX_DEG and AZIMUTH_MIN_DEG-1e-10 <= initial_azimuth+delta_azimuth <= AZIMUTH_MAX_DEG+1e-10 and abs(delta_azimuth)<=AZIMUTH_SPAN_DEG+1e-10):
         raise ValueError('Invalid commanded pose or signed travel')
     if (u<0).any() or (u>control_dt_s).any(): raise ValueError('Actuator time outside interval')
     t_tilt=abs(delta_tilt)/tilt_rate; t_az=abs(delta_azimuth)/azimuth_rate
     if t_tilt+t_az > control_dt_s+1e-8: raise ValueError('Command cannot finish before next decision')
     beta=initial_tilt+np.sign(delta_tilt)*np.minimum(tilt_rate*u,abs(delta_tilt))
-    az=(initial_azimuth+np.sign(delta_azimuth)*np.minimum(azimuth_rate*np.maximum(u-t_tilt,0),abs(delta_azimuth)))%360
-    return np.clip(beta,0.,90.),np.where(az==360.,0.,az)
+    az=initial_azimuth+np.sign(delta_azimuth)*np.minimum(azimuth_rate*np.maximum(u-t_tilt,0),abs(delta_azimuth))
+    return np.clip(beta,0.,90.),np.clip(az,AZIMUTH_MIN_DEG,AZIMUTH_MAX_DEG)
 
 
 def integrate_power(power_w, dt_s):
@@ -78,6 +79,8 @@ def prepare_grid(env, clock=CLOCK):
     sb=env.location.get_solarposition(times)
     z=np.asarray(solar['zenith'],float).reshape(clock.horizon,clock.substeps)
     az=np.asarray(solar['azimuth'],float).reshape(z.shape)
+    validate_daylight_azimuth(sb['zenith'], sb['azimuth'])
+    validate_daylight_azimuth(z, az)
     w=reconstruct_weather(b,np.asarray(sb['zenith'],float),z,u/clock.control_dt_s)
     nodes=np.concatenate((z[...,None],az[...,None],w),axis=-1)
     nodes.setflags(write=False)
@@ -135,7 +138,12 @@ def recorded_midpoint_poses(final_tilt, final_azimuth, delta_tilt, delta_azimuth
     if (np.abs(db)/tilt_rate+np.abs(da)/azimuth_rate>clock.control_dt_s+1e-8).any():
         raise ValueError('Recorded motion exceeds clock')
     u=(np.arange(clock.substeps)+.5)*clock.integration_dt_s
-    b0=b-db; az0=(az-da)%360
+    b0=b-db; az0=az-da
+    if ((b < -1e-8).any() or (b > 90+1e-8).any() or (b0 < -1e-8).any()
+            or (b0 > 90+1e-8).any() or (az < AZIMUTH_MIN_DEG-1e-8).any()
+            or (az > AZIMUTH_MAX_DEG+1e-8).any() or (az0 < AZIMUTH_MIN_DEG-1e-8).any()
+            or (az0 > AZIMUTH_MAX_DEG+1e-8).any() or (np.abs(da)>AZIMUTH_SPAN_DEG+1e-8).any()):
+        raise ValueError('Recorded motion outside bounded mechanical domain')
     x=b0[...,None]+np.sign(db[...,None])*np.minimum(tilt_rate*u,np.abs(db[...,None]))
-    y=(az0[...,None]+np.sign(da[...,None])*np.minimum(azimuth_rate*np.maximum(u-np.abs(db[...,None])/tilt_rate,0.),np.abs(da[...,None])))%360
-    return np.clip(x,0.,90.),np.where(y==360.,0.,y)
+    y=az0[...,None]+np.sign(da[...,None])*np.minimum(azimuth_rate*np.maximum(u-np.abs(db[...,None])/tilt_rate,0.),np.abs(da[...,None]))
+    return np.clip(x,0.,90.),np.clip(y,AZIMUTH_MIN_DEG,AZIMUTH_MAX_DEG)

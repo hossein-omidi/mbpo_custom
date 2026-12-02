@@ -2,7 +2,7 @@
 from copy import deepcopy
 import numpy as np
 import gymnasium as gym
-from mbpo.geometry10 import LOW, HIGH, STATE_DIM, ACTION_DIM, TAU, check_batch
+from mbpo.geometry10 import LOW, HIGH, STATE_DIM, ACTION_DIM, TAU, PANEL_AZ, check_batch, decode_panel_azimuth
 
 
 def rng_state(rng):
@@ -87,6 +87,7 @@ class PVEnv(gym.Env):
         else:
             self.scenario_id = options.get('scenario_id')
         obs = check_batch(self.physical.reset(**options))
+        decode_panel_azimuth(obs[PANEL_AZ])
         if obs.shape != (STATE_DIM,) or not np.isclose(obs[TAU], 1., atol=1e-6):
             raise ValueError('Invalid initial Geometry10 observation')
         self.steps, self.terminal = 0, False
@@ -100,6 +101,7 @@ class PVEnv(gym.Env):
             raise ValueError('Invalid normalized action')
         obs, reward, done, info = self.physical.step(a)
         obs = check_batch(obs)
+        decode_panel_azimuth(obs[PANEL_AZ])
         self.steps += 1
         self.terminal = bool(done)
         if self.terminal != (self.steps == self.physical.horizon) or not np.isclose(obs[TAU], (self.physical.horizon-self.steps)/self.physical.horizon, atol=1e-6):

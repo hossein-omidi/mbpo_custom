@@ -20,10 +20,12 @@ All angles are in **degrees** unless noted.
 
 * **Solar azimuth** (pvlib): compass bearing **to the sun**, same N/E/S/W rule.
 
-* **Control actions** ``a = [a_tilt, a_az]`` in ``[-1, 1]``: normalized
-  **increments** ``Δtilt = a_tilt * max_delta_tilt``,
-  ``Δaz = a_az * max_delta_azimuth`` — **not** absolute angles. Negative
-  ``a_tilt`` means "decrease tilt toward horizontal", not "negative tilt".
+* **Geometry10 control actions** ``a = [a_tilt, a_az]`` in ``[-1, 1]``:
+  absolute targets ``tilt = 45*(a_tilt+1)`` and ``azimuth = 180+135*a_az``.
+  The active mechanical azimuth sector is [45°, 315°]; direct signed motor
+  travel is target minus current angle. Legacy non-Geometry10 environments
+  retain their historical incremental commands. The generic pvlib power
+  functions and unconstrained instantaneous oracle retain circular geometry.
 
 * **Observation** ``panel_tilt_norm = tilt_deg / 90`` ∈ [0, 1];
   ``solar_zenith_norm = clip(zenith_deg / 180, 0, 1)``.

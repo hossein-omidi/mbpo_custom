@@ -320,7 +320,7 @@ def one_episode(env, sid, rid):
     for t in range(CLOCK.horizon):
         before = np.asarray(obs, dtype=np.float32).copy()
         action = np.array(
-            [.7, .8] if t % 4 == 0 else [-.5, -.6] if t % 4 == 1 else [0., 0.],
+            [1., 1.] if t % 4 == 0 else [-1., -1.] if t % 4 == 1 else [0., 0.],
             dtype=np.float32,
         )
         tilt, panel_azimuth, tau, state_delta_tilt, state_delta_azimuth, terminal = pose_transition(
@@ -615,7 +615,7 @@ def main(argv=None):
         from mbpo.geometry10 import hold_action
         nominal_energy = 0.0
         for _ in range(CLOCK.horizon):
-            _obs, _reward, _done, info = baseline.step(hold_action(physical.tilt))
+            _obs, _reward, _done, info = baseline.step(hold_action(physical.tilt, physical.azimuth))
             nominal_energy += float(info['energy_kwh'])
         if not raw.equals(physical.weather_profile):
             raise AssertionError('Unperturbed NSRDB weather changed during nominal episode')

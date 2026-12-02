@@ -14,7 +14,7 @@ from mbpo.env.pvlib_physics import actuator_movement_cost_kwh
 def _physical_env(**overrides):
     values = dict(
         tilt=45.0 * (1.0 + float(np.float32(0.7))),
-        azimuth=180.0 + 180.0 * float(np.float32(0.8)),
+        azimuth=180.0 + 135.0 * float(np.float32(0.8)),
         movement_cost_mode="geometry",
         movement_penalty=0.01,
         actuator_power_w=30.0,
@@ -36,9 +36,10 @@ def test_actuator_audit_uses_full_precision_pose_not_float32_observation():
     expected_delta_tilt = expected_target_tilt - env.tilt
     assert result["target_tilt_deg"] == pytest.approx(expected_target_tilt, abs=1e-12)
     assert result["delta_tilt_deg"] == pytest.approx(expected_delta_tilt, abs=1e-12)
-    expected_delta_azimuth = 180.0 * float(action[1])
+    expected_target_azimuth = 180.0 + 135.0 * float(action[1])
+    expected_delta_azimuth = expected_target_azimuth - env.azimuth
     assert result["delta_azimuth_deg"] == expected_delta_azimuth
-    assert result["target_azimuth_deg"] == pytest.approx((env.azimuth + expected_delta_azimuth) % 360.0, abs=1e-12)
+    assert result["target_azimuth_deg"] == pytest.approx(expected_target_azimuth, abs=1e-12)
     expected_seconds = abs(expected_delta_tilt) / 1.5 + abs(expected_delta_azimuth) / 2.0
     assert result["movement_seconds"] == pytest.approx(expected_seconds, abs=1e-12)
     assert result["movement_cost_kwh"] == pytest.approx(
@@ -83,7 +84,7 @@ def test_actuator_audit_keeps_duration_when_energy_penalty_is_zero():
     result = expected_actuator_motion(env, np.asarray([-0.5, -0.6], dtype=np.float32))
     expected_target_tilt = 45.0 * (1.0 + float(np.float32(-0.5)))
     expected_delta_tilt = expected_target_tilt - env.tilt
-    expected_seconds = abs(expected_delta_tilt) / 1.5 + abs(180.0 * float(np.float32(-0.6))) / 2.0
+    expected_seconds = abs(expected_delta_tilt) / 1.5 + abs(180.0 + 135.0 * float(np.float32(-0.6)) - env.azimuth) / 2.0
     assert result["movement_seconds"] == pytest.approx(expected_seconds, abs=1e-12)
     assert result["movement_cost_kwh"] == 0.0
 

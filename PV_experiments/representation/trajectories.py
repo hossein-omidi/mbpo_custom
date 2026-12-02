@@ -8,9 +8,10 @@ import numpy as np
 import pandas as pd
 from .statistics import METHODS,ORACLE,LABELS,COLORS,clock_grid,check_close,finite,from_day_moments,circular_stats,season,trajectory_clock,cumulative_plot_series
 from .common import Figures,save_csv,write_json,atomic_json,read_json,sha,style,line,plt
-from .motion_diagnostics import signed_azimuth_path, lift_midpoint_azimuth
+from .motion_diagnostics import bounded_azimuth_path
 from mbpo.geometry10 import (ACTION_SEMANTICS, hold_action,
-    action_for_target_orientation, target_orientation_from_action)
+    action_for_target_orientation, target_orientation_from_action,
+    AZIMUTH_MIN_DEG, AZIMUTH_MAX_DEG)
 
 FIELDS=('power_w','gross_kwh','movement_kwh','net_kwh','tilt_deg','azimuth_deg','action_tilt','action_azimuth','delta_tilt_deg','delta_azimuth_deg','poa_wm2','cell_temp_c','boundary_power_w','movement_seconds')
 WEATHER=('dni_wm2','ghi_wm2','dhi_wm2','ambient_temperature_c','wind_speed_m_s','surface_albedo','solar_zenith_deg','solar_azimuth_deg')
@@ -44,11 +45,11 @@ class Recorder:
         if a.shape!=(2,) or (np.abs(a)>1.0).any():
             raise ValueError('Invalid command')
         if self.method=='fixed_no_motion':
-            check_close(a,hold_action(previous[0]),'Fixed baseline hold action')
+            check_close(a,hold_action(*previous),'Fixed baseline hold action')
         if self.method=='sun_tracking':
             sp=u._solar_position(u.current_time)
             if sp.zenith>=90:
-                expected=hold_action(previous[0])
+                expected=hold_action(*previous)
             else:
                 from mbpo.env.pvlib_physics import dual_axis_tracking_targets
                 target_tilt,target_azimuth=dual_axis_tracking_targets(
@@ -64,18 +65,17 @@ class Recorder:
         da=float(info['delta_azimuth_deg'])
         tilt=float(info['tilt'])
         az=float(info['azimuth'])
-        if not (0<=tilt<=90 and 0<=az<360):
+        if not (0<=tilt<=90 and AZIMUTH_MIN_DEG<=az<=AZIMUTH_MAX_DEG):
             raise ValueError('Panel orientation outside valid domain')
 
         target_tilt,target_azimuth,expected_dt,expected_da=target_orientation_from_action(
             previous[0],previous[1],a)
         check_close([dt,da],[expected_dt,expected_da],'Executed target displacement')
-        check_close([tilt,shortest(az,target_azimuth)],[target_tilt,0.],
+        check_close([tilt,az],[target_tilt,target_azimuth],
                     'Action-to-target pose mapping',atol=1e-5)
 
-        # The target is instantaneous in the MDP; motor energy still reflects
-        # physical travel time. The maximum possible sequential travel is
-        # 90/tilt_rate + 180/azimuth_rate and must fit the five-minute interval.
+        # Boundary targets are reached by finite-rate motion. Maximum travel
+        # 90/tilt_rate + 270/azimuth_rate fits the five-minute interval.
         seconds=abs(dt)/u.slew_rate_tilt_deg_s+abs(da)/u.slew_rate_azimuth_deg_s
         if seconds>CLOCK.control_dt_s+1e-7:
             raise ValueError('Sequential actuator time exceeds interval')
@@ -209,6 +209,16 @@ def load_rich_day(directory,manifest,data,sid):
         check_close(raw[:,:,:,0].mean(axis=0),data['moments'][si,di,:,:,0],'Stored rich power mean',atol=1e-5)
         check_close(raw[:,:,:,0].std(axis=0,ddof=1),data['moments'][si,di,:,:,1],'Stored rich power SD',atol=1e-5)
         check_close(raw[:,:,:,0]*CLOCK.kwh_per_w,raw[:,:,:,1],'Rich per-step power to gross energy')
+        if ((raw[...,4]<0).any() or (raw[...,4]>90).any()
+                or (raw[...,5]<AZIMUTH_MIN_DEG).any() or (raw[...,5]>AZIMUTH_MAX_DEG).any()
+                or (np.abs(raw[...,6:8])>1).any()):
+            raise ValueError('Stored trajectory outside bounded MDP')
+        check_close(raw[...,4],45*(raw[...,6]+1),'Stored absolute tilt target',atol=1e-7)
+        check_close(raw[...,5],180+135*raw[...,7],'Stored absolute azimuth target',atol=1e-7)
+        start_b=np.concatenate([np.full_like(raw[:,:,:1,4],30.),raw[:,:,:-1,4]],axis=2)
+        start_g=np.concatenate([np.full_like(raw[:,:,:1,5],180.),raw[:,:,:-1,5]],axis=2)
+        check_close(raw[...,8],raw[...,4]-start_b,'Stored signed tilt displacement',atol=1e-7)
+        check_close(raw[...,9],raw[...,5]-start_g,'Stored signed azimuth displacement',atol=1e-7)
         check_close(o[:,:,0]*CLOCK.kwh_per_w,o[:,:,1],'Oracle per-step power to gross energy')
         if (o[:,None,:,0]+np.maximum(1e-5,1e-7*np.abs(raw[:,:,:,0]))<raw[:,:,:,0]).any():raise ValueError('Oracle below feasible generation')
         if weather is None:weather=w;oracle=o
@@ -237,7 +247,18 @@ def render_rich(directory,data,stage,scope,out):
             tilt_nodes,az_nodes=recorded_midpoint_poses(p[:,:,:,4],p[:,:,:,5],p[:,:,:,8],p[:,:,:,9],actuator['tilt_rate_deg_s'],actuator['azimuth_rate_deg_s'])
             hist,_,_=np.histogram2d(tilt_nodes.ravel(),az_nodes.ravel(),bins=(np.linspace(0,90,19),np.linspace(0,360,37)));occupancy[method]+=hist
             for si,seed in enumerate(data['seeds']):
-                for draw in range(M):effort.append(dict(seed=seed,scenario_id=sid,draw=draw,method=method,tilt_travel_deg=np.abs(p[si,draw,:,8]).sum(),azimuth_travel_deg=np.abs(p[si,draw,:,9]).sum(),movement_kwh=p[si,draw,:,2].sum(),gross_kwh=p[si,draw,:,1].sum(),net_kwh=p[si,draw,:,3].sum(),diffuse_fraction=w[draw,:,2].sum()/w[draw,:,1].sum() if w[draw,:,1].sum()>0 else np.nan,oracle_gross_kwh=oracle[draw,:,1].sum()))
+                for draw in range(M):
+                    # Boundary-only directionality, not interval-energy estimates.
+                    from pvlib.irradiance import aoi_projection
+                    z=w[draw,:,6];sun=w[draw,:,7];dn=w[draw,:,0]
+                    daylight=z<90.; beam_weight=np.where(daylight,dn,0.)
+                    cos_aoi=np.asarray(aoi_projection(p[si,draw,:,4],p[si,draw,:,5],z,sun),float)
+                    front=cos_aoi>=-1e-10
+                    front_fraction=float(front[daylight].mean()) if daylight.any() else np.nan
+                    beam_total=float(beam_weight.sum())
+                    weighted_front=float(beam_weight[front].sum()/beam_total) if beam_total>0 else np.nan
+                    beam_alignment=float(np.dot(beam_weight,np.clip(cos_aoi,0.,1.))/beam_total) if beam_total>0 else np.nan
+                    effort.append(dict(seed=seed,scenario_id=sid,draw=draw,method=method,tilt_travel_deg=np.abs(p[si,draw,:,8]).sum(),azimuth_travel_deg=np.abs(p[si,draw,:,9]).sum(),movement_kwh=p[si,draw,:,2].sum(),gross_kwh=p[si,draw,:,1].sum(),net_kwh=p[si,draw,:,3].sum(),diffuse_fraction=w[draw,:,2].sum()/w[draw,:,1].sum() if w[draw,:,1].sum()>0 else np.nan,daylight_front_facing_boundary_fraction=front_fraction,dni_weighted_front_facing_boundary_fraction=weighted_front,dni_weighted_boundary_beam_projection=beam_alignment,oracle_gross_kwh=oracle[draw,:,1].sum()))
         for name,a in [('power_w',oracle[:,:,0]),('cumulative_gross_kwh',np.cumsum(oracle[:,:,1],axis=-1))]:
             a=np.broadcast_to(a,(S,)+a.shape);moments.setdefault((ORACLE,name),[]).append((a.mean(axis=1),a.std(axis=1,ddof=1)))
         for a,b in [('mbpo','sac'),('mbpo','sun_tracking')]:
@@ -258,22 +279,23 @@ def render_rich(directory,data,stage,scope,out):
             for mi,method in enumerate(METHODS):
                 if coincident and method=='sac':continue
                 p=raw[0,0,mi]
-                az=signed_azimuth_path(p[:,5],p[:,9],initial_azimuth)
+                az=bounded_azimuth_path(p[:,5],p[:,9],initial_azimuth)
                 draw_path(axes[0],clock,p[:,0],method);draw_path(axes[1],clock,p[:,4],method);draw_path(axes[2],clock,az,method)
-            line(axes[0],clock,oracle[0,:,0],ORACLE);axes[1].plot(clock,w[0,:,6],color='k',ls=':',label='Solar zenith');axes[2].plot(clock,np.unwrap(w[0,:,7],period=360.),color='black',ls=':',label='Sun azimuth');axes[0].set_ylabel('Interval-mean DC power (W)');axes[1].set_ylabel('Tilt (deg)');axes[2].set(ylabel='Continuous azimuth (deg)',xlabel='UTC hour (unwrapped)');axes[0].legend(ncol=2,fontsize=7);axes[1].legend(fontsize=7);axes[2].legend(ncol=2,fontsize=7)
+            line(axes[0],clock,oracle[0,:,0],ORACLE);axes[1].plot(clock,w[0,:,6],color='k',ls=':',label='Solar zenith');axes[2].plot(clock,np.where(w[0,:,6]<90.,w[0,:,7],np.nan),color='black',ls=':',label='Sun azimuth');axes[0].set_ylabel('Interval-mean DC power (W)');axes[1].set_ylabel('Tilt (deg)');axes[2].set(ylabel='Mechanical azimuth (deg)',xlabel='UTC hour (unwrapped)',ylim=(AZIMUTH_MIN_DEG-5,AZIMUTH_MAX_DEG+5));axes[0].legend(ncol=2,fontsize=7);axes[1].legend(fontsize=7);axes[2].legend(ncol=2,fontsize=7)
             for ax in axes:style(ax)
-            fig.suptitle(f'{sid} — seed {data["seeds"][0]}, draw 0 (actual trajectory)');figs.save(fig,f'R01_daily_trajectory_{sid}','How does the policy move under the same realized weather?','Interval-mean power and response-boundary orientations; first selected seed/draw. Continuous azimuth uses cumulative signed executed travel, verified modulo 360 against stored endpoints; sun lifted independently. Identical policies shown together only when recorded trajectories are exactly equal.',f'{sid}.npz')
+            fig.suptitle(f'{sid} — seed {data["seeds"][0]}, draw 0 (actual trajectory)');figs.save(fig,f'R01_daily_trajectory_{sid}','How does the policy move under the same realized weather?','Interval-mean power and response-boundary orientations; first selected seed/draw. Bounded mechanical azimuth, verified against signed direct travel; solar azimuth shown during geometric daylight. Identical policies shown together only when recorded trajectories are exactly equal.',f'{sid}.npz')
             fig,axes=plt.subplots(2,1,figsize=(10,6),sharex=True)
             subclock=trajectory_clock('action_tilt')[0][0]+(np.arange(CLOCK.horizon*CLOCK.substeps)+.5)*CLOCK.integration_dt_s/3600.
             for mi,method in enumerate(METHODS):
                 if coincident and method=='sac':continue
                 path=raw[0,0,mi]; b,g=recorded_midpoint_poses(path[:,4],path[:,5],path[:,8],path[:,9],actuator['tilt_rate_deg_s'],actuator['azimuth_rate_deg_s'])
-                az=signed_azimuth_path(path[:,5],path[:,9],initial_azimuth)
-                lifted=lift_midpoint_azimuth(g,az,initial_azimuth)
+                az=bounded_azimuth_path(path[:,5],path[:,9],initial_azimuth)
+                check_close(g[:,-1],az,'Midpoint endpoint pose',atol=1e-5)
+                lifted=g
                 draw_path(axes[0],subclock,b.ravel(),method);draw_path(axes[1],subclock,lifted.ravel(),method)
-            axes[0].set_ylabel('Physical tilt (deg)');axes[1].set(ylabel='Continuous physical azimuth (deg)',xlabel='UTC hour (unwrapped)');axes[0].legend(ncol=2,fontsize=7);axes[1].legend(ncol=2,fontsize=7)
+            axes[0].set_ylabel('Physical tilt (deg)');axes[1].set(ylabel='Mechanical azimuth (deg)',xlabel='UTC hour (unwrapped)',ylim=(AZIMUTH_MIN_DEG-5,AZIMUTH_MAX_DEG+5));axes[0].legend(ncol=2,fontsize=7);axes[1].legend(ncol=2,fontsize=7)
             for ax in axes:style(ax)
-            figs.save(fig,f'R11_substep_motion_{sid}','How does the tracker physically slew and hold between decisions?','Signed analytic tilt-first trajectory at common quadrature midpoints; same selected seed and draw as R01. Continuous azimuth validated against signed endpoints, not a smoothed trajectory.',f'{sid}.npz')
+            figs.save(fig,f'R11_substep_motion_{sid}','How does the tracker physically slew and hold between decisions?','Signed analytic tilt-first trajectory at common quadrature midpoints; same selected seed and draw as R01. Direct mechanical azimuth validated against signed endpoints, not a smoothed trajectory.',f'{sid}.npz')
             fig,axes=plt.subplots(2,1,figsize=(9,6),sharex=True)
             for mi,method in enumerate(METHODS):
                 p=raw[:,:,mi]
@@ -281,7 +303,7 @@ def render_rich(directory,data,stage,scope,out):
                     a=p[:,:,:,field].reshape(S*M,195);line(ax,trajectory_clock('action_tilt')[0],a.mean(axis=0),method,a.std(axis=0,ddof=0))
             axes[0].set_ylabel('Normalized tilt command');axes[1].set(ylabel='Normalized azimuth command',xlabel='Decision UTC hour (unwrapped)');axes[0].legend(ncol=2,fontsize=8)
             for ax in axes:style(ax)
-            fig.suptitle(f'{sid} — signed commands, mean ± empirical seed/draw SD');figs.save(fig,f'R02_daily_actions_{sid}','What are the signed control commands during the day?','Same historical day; equal seed/draw empirical mean ± population SD. Commands timestamped at decision time; normalized tilt-target and relative-azimuth coordinates, not executed angles.',f'{sid}.npz')
+            fig.suptitle(f'{sid} — signed commands, mean ± empirical seed/draw SD');figs.save(fig,f'R02_daily_actions_{sid}','What are the signed control commands during the day?','Same historical day; equal seed/draw empirical mean ± population SD. Commands timestamped at decision time; normalized absolute tilt and azimuth targets, not executed angles.',f'{sid}.npz')
     # Compact sufficient statistics over all collected historical days.
     summary={}; rows=[]
     for (method,key),pairs in moments.items():

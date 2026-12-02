@@ -100,7 +100,7 @@ def _run_connection(directory, monkeypatch, interval, accepted=True):
     # Every transition has valid Geometry10 tau, action, reward and interval label.
     states = np.stack([build(100.,40.,20.,30.,180.,70.,100.,(CLOCK.horizon-t)/CLOCK.horizon)
                        for t in range(CLOCK.periods)])
-    action = np.asarray(hold_action(30.), np.float32).reshape(1,-1)
+    action = np.asarray(hold_action(30.,180.), np.float32).reshape(1,-1)
     gross = .01
     for sid in days:
         info = dict(scenario_id=sid, physical_reward_kwh=gross, energy_kwh=gross,

@@ -95,25 +95,25 @@ def test_actual_external_skill_metric(persist,error,expected_sign):
 
 def test_angle_wrap_and_pose_parity_dense():
     rng=np.random.default_rng(2026); n=40000
-    az0=rng.uniform(0,360,n); tilt0=rng.uniform(0,90,n)
-    az0[:8]=[359.99999,0.00001,359,1,0,180,270,90]
+    az0=rng.uniform(45,315,n); tilt0=rng.uniform(0,90,n)
+    az0[:8]=[314.99999,45.00001,315,45,135,180,270,90]
     tilt0[:8]=[0,90,89,1,90,0,45,30]
     rem=rng.integers(1,196,n); rem[:2]=1
     a=rng.uniform(-1,1,(n,2)).astype(np.float32); a[:4]=[[1,1],[-1,-1],[1,1],[-1,-1]]
     states=np.stack([build(100,20,12,t,g,70,1,k/195) for t,g,k in zip(tilt0,az0,rem)])
     tilt,pair,tau,dt,da,done=pose_transition(states,a,195)
     expected_tilt=45*(1+a[:,0].astype(float))
-    expected_az=(az0+a[:,1].astype(float)*180)%360
+    expected_az=180+135*a[:,1].astype(float)
     np.testing.assert_allclose(tilt*90,expected_tilt,atol=5e-6,rtol=0)
     np.testing.assert_allclose(pair,circular(expected_az),atol=1e-7,rtol=0)
     np.testing.assert_allclose(dt,expected_tilt-tilt0,atol=5e-6,rtol=0)
-    np.testing.assert_allclose(da,a[:,1].astype(float)*180,atol=1e-10,rtol=0)
+    np.testing.assert_allclose(da,expected_az-az0,atol=5e-6,rtol=0)
     np.testing.assert_array_equal(done,rem==1)
     np.testing.assert_allclose(tau,(rem-1)/195,atol=1e-12,rtol=0)
     assert np.linalg.norm(circular(359.999)-circular(.001))<4e-5
     np.testing.assert_allclose(np.linalg.norm(pair,axis=1),1,atol=1e-12)
     cost=30*(abs(dt)/1.5+abs(da)/2)/3.6e6
-    assert (cost>=0).all() and cost.max()<=30*(90/1.5+180/2)/3.6e6+1e-12
+    assert (cost>=0).all() and cost.max()<=30*(90/1.5+270/2)/3.6e6+1e-12
 
 
 def test_budget_arithmetic_and_batch_fraction():
@@ -152,9 +152,9 @@ def test_real_environment_angular_boundaries_when_data_available():
         s=env.reset(scenario_id=sid,realization_id=0);u=env.unwrapped
         crossed_forward=crossed_backward=upper=lower=False
         for i in range(env.horizon):
-            # Start at (30,180); move through 360, reverse through 0, repeat.
+            # Start at (30,180); move between both mechanical stops.
             direction=1. if (i//20)%2==0 else -1.
-            a=np.array([direction,0.4*direction],np.float32)
+            a=np.array([direction,direction],np.float32)
             old_az=float(u.azimuth)
             tilt,pair,tau,dt,da,done=pose_transition(s[None,:],a[None,:],env.horizon)
             n,r,terminal,info=env.step(a)
@@ -162,13 +162,13 @@ def test_real_environment_angular_boundaries_when_data_available():
             np.testing.assert_allclose(n[TAU],tau[0],atol=1e-7,rtol=0)
             assert bool(terminal)==bool(done[0])==(i==env.horizon-1)
             new_az=float(info['azimuth'])
-            crossed_forward |= new_az < old_az-180. and direction>0
-            crossed_backward |= new_az > old_az+180. and direction<0
+            crossed_forward |= new_az-old_az>180. and direction>0
+            crossed_backward |= old_az-new_az>180. and direction<0
             upper |= float(info['tilt'])==90.
             lower |= float(info['tilt'])==0.
             expected=actuator_movement_cost_kwh(dt[0],da[0],u.actuator_power_w,u.slew_rate_tilt_deg_s,u.slew_rate_azimuth_deg_s,u.movement_penalty)
             assert np.isclose(info['movement_cost'],expected,atol=1e-8,rtol=0)
-            assert np.isclose(info['energy_kwh'],info['power_dc_w']*u.interval_hours/1000.,atol=1e-10,rtol=0)
+            assert np.isclose(info['energy_kwh'],info['interval_mean_power_w']*u.interval_hours/1000.,atol=1e-10,rtol=0)
             assert np.isclose(r,info['energy_kwh']-info['movement_cost'],atol=1e-10,rtol=0)
             s=n
         assert crossed_forward and crossed_backward and upper and lower

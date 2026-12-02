@@ -109,6 +109,10 @@ class SACEnvironment:
             'observation_contract_sha256': __import__('hashlib').sha256(__import__('pathlib').Path(__import__('mbpo.geometry10',fromlist=['build']).__file__).read_bytes()).hexdigest(),
             'horizon': self.horizon,
             'action_semantics': ACTION_SEMANTICS,
+            'mechanical_tilt_bounds_deg': list(source.tilt_limits),
+            'mechanical_azimuth_bounds_deg': list(source.azimuth_limits),
+            'mechanical_azimuth_path': 'direct_bounded_no_wrap',
+            'legacy_increment_limits_active': False,
         }
         if source.weather_source == 'nsrdb_multiyear':
             from mbpo.env.stage_a_data_contract import nsrdb_dataset_fingerprint

@@ -386,7 +386,7 @@ class PeriodicEvaluator:
             if controller == "policy":
                 action = policy.act(obs, deterministic=True)
             elif controller == "fixed":
-                action = hold_action(float(underlying.tilt))
+                action = hold_action(float(underlying.tilt), float(underlying.azimuth))
             elif controller == "dual_axis_instantaneous":
                 action = astronomical_action(underlying)
             else:

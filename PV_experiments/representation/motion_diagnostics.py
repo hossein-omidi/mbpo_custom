@@ -43,6 +43,20 @@ def lift_midpoint_azimuth(wrapped_nodes, endpoints, initial):
     return lifted
 
 
+
+def bounded_azimuth_path(position, travel, initial):
+    """Verify direct mechanical angles; no unwrapping or modulo correction."""
+    from mbpo.geometry10 import AZIMUTH_MIN_DEG as lo, AZIMUTH_MAX_DEG as hi
+    p, d = np.asarray(position,float), np.asarray(travel,float)
+    if (p.ndim!=1 or not p.size or p.shape!=d.shape or not np.isfinite(p).all()
+            or not np.isfinite(d).all() or not np.isfinite(initial)
+            or not lo<=initial<=hi or (p<lo).any() or (p>hi).any()):
+        raise ValueError('Invalid bounded azimuth trajectory')
+    if not np.allclose(np.diff(np.r_[initial,p]),d,rtol=0.,atol=1e-7):
+        raise ValueError('Signed travel disagrees with direct mechanical positions')
+    return p.copy()
+
+
 COUNTERS = ('model_fit_attempted', 'model_fit_completed', 'model_skill_pass')
 
 

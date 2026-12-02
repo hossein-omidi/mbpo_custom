@@ -9,7 +9,12 @@ import numpy as np
 MODE = 'geometry10'
 STATE_DIM = 10
 ACTION_DIM = 2
-ACTION_SEMANTICS = 'instantaneous_target_tilt_absolute_azimuth_relative_v1'
+ACTION_SEMANTICS = 'geometry10_bounded_absolute_tilt_0_90_azimuth_45_315_v1'
+TILT_MIN_DEG, TILT_MAX_DEG = 0., 90.
+AZIMUTH_MIN_DEG, AZIMUTH_MAX_DEG = 45., 315.
+AZIMUTH_CENTER_DEG = (AZIMUTH_MIN_DEG + AZIMUTH_MAX_DEG) / 2.
+AZIMUTH_HALF_RANGE_DEG = (AZIMUTH_MAX_DEG - AZIMUTH_MIN_DEG) / 2.
+AZIMUTH_SPAN_DEG = AZIMUTH_MAX_DEG - AZIMUTH_MIN_DEG
 TAU = 9
 PANEL_AZ = slice(4, 6)
 SOLAR = slice(6, 9)
@@ -39,75 +44,88 @@ def validate_target_actuation(mode, penalty, power_w, tilt_rate, azimuth_rate, i
     """Validate the complete Geometry10 target domain against one control interval.
 
     This is a physical configuration check, not a policy action limiter. At the
-    reference rates, the maximum sequential travel is 150 s within a 300 s step.
+    reference rates, the maximum sequential travel is 195 s within a 300 s step.
     """
     if mode != 'geometry':
         raise ValueError('Geometry10 target actions require geometry movement cost')
     vals = np.asarray([penalty, power_w, tilt_rate, azimuth_rate, interval_hours], dtype=float)
     if not np.isfinite(vals).all() or vals[0] < 0 or np.any(vals[1:] <= 0):
         raise ValueError('Invalid Geometry10 actuator parameters')
-    worst_seconds = 90.0 / vals[2] + 180.0 / vals[3]
+    worst_seconds = (TILT_MAX_DEG - TILT_MIN_DEG) / vals[2] + AZIMUTH_SPAN_DEG / vals[3]
     if worst_seconds > 3600.0 * vals[4] + 1e-9:
         raise ValueError('Full Geometry10 target domain cannot fit the control interval')
     return float(worst_seconds)
 
 
+def _validate_pose(tilt, azimuth_deg):
+    b, g = np.broadcast_arrays(np.asarray(tilt, dtype=np.float64),
+                               np.asarray(azimuth_deg, dtype=np.float64))
+    if (not np.isfinite(b).all() or not np.isfinite(g).all()
+            or np.any((b < TILT_MIN_DEG) | (b > TILT_MAX_DEG))
+            or np.any((g < AZIMUTH_MIN_DEG) | (g > AZIMUTH_MAX_DEG))):
+        raise ValueError('Current or target panel pose outside bounded mechanical domain')
+    return b, g
+
+
+def decode_panel_azimuth(pair):
+    # Float32 sin/cos observations may decode a mechanical endpoint a few
+    # microdegrees outside its exact bound. Only correct that roundoff.
+    a = azimuth(np.asarray(pair, dtype=np.float64))
+    if (not np.isfinite(a).all() or np.any(a < AZIMUTH_MIN_DEG - 2e-5)
+            or np.any(a > AZIMUTH_MAX_DEG + 2e-5)):
+        raise ValueError('Panel azimuth observation outside bounded mechanical domain')
+    return np.clip(a, AZIMUTH_MIN_DEG, AZIMUTH_MAX_DEG)
+
+
+def validate_daylight_azimuth(zenith_deg, solar_azimuth_deg):
+    """Site coverage contract, not a policy action filter. Never clip the sun."""
+    z, g = np.broadcast_arrays(np.asarray(zenith_deg, float),
+                               np.asarray(solar_azimuth_deg, float))
+    if (not np.isfinite(z).all() or not np.isfinite(g).all()
+            or np.any((z < 0) | (z > 180)) or np.any((g < 0) | (g >= 360))):
+        raise ValueError('Invalid solar ephemeris')
+    daylight = z < 90.
+    if np.any(daylight & ((g < AZIMUTH_MIN_DEG) | (g > AZIMUTH_MAX_DEG))):
+        raise ValueError('Daylight sun outside mechanical domain; site/bounds must be reviewed')
+
+
 def target_orientation_from_action(current_tilt_deg, current_azimuth_deg, actions):
-    # Decode target actions: absolute tilt and relative circular azimuth.
+    """Affine absolute targets. Direct signed motor travel, no modulo or shortest arc."""
     a = np.asarray(actions, dtype=np.float64)
     if (a.ndim < 1 or a.shape[-1] != ACTION_DIM
             or not np.isfinite(a).all() or np.any(np.abs(a) > 1.0)):
-        raise ValueError("Actions must be finite and inside [-1, 1]")
-    old_tilt = np.asarray(current_tilt_deg, dtype=np.float64)
-    old_azimuth = np.asarray(current_azimuth_deg, dtype=np.float64)
+        raise ValueError('Actions must be finite and inside [-1, 1]')
+    old_tilt, old_azimuth = _validate_pose(current_tilt_deg, current_azimuth_deg)
     try:
         old_tilt, old_azimuth, a_tilt, a_azimuth = np.broadcast_arrays(
             old_tilt, old_azimuth, a[..., 0], a[..., 1])
     except ValueError as exc:
-        raise ValueError("Current pose and action batch shapes are incompatible") from exc
-    if (not np.isfinite(old_tilt).all() or not np.isfinite(old_azimuth).all()
-            or np.any((old_tilt < 0.0) | (old_tilt > 90.0))
-            or np.any((old_azimuth < 0.0) | (old_azimuth >= 360.0))):
-        raise ValueError("Current panel pose is outside its physical domain")
+        raise ValueError('Current pose and action batch shapes are incompatible') from exc
     target_tilt = 45.0 * (a_tilt + 1.0)
-    delta_azimuth = 180.0 * a_azimuth
-    target_azimuth = (old_azimuth + delta_azimuth) % 360.0
-    target_azimuth = np.where(target_azimuth == 360.0, 0.0, target_azimuth)
+    target_azimuth = AZIMUTH_CENTER_DEG + AZIMUTH_HALF_RANGE_DEG * a_azimuth
+    target_tilt = np.where(np.abs(target_tilt-old_tilt) <= 1e-12, old_tilt, target_tilt)
+    target_azimuth = np.where(np.abs(target_azimuth-old_azimuth) <= 1e-12, old_azimuth, target_azimuth)
     delta_tilt = target_tilt - old_tilt
+    delta_azimuth = target_azimuth - old_azimuth
     if np.ndim(target_tilt) == 0:
-        return (float(target_tilt), float(target_azimuth),
-                float(delta_tilt), float(delta_azimuth))
+        return tuple(map(float, (target_tilt, target_azimuth, delta_tilt, delta_azimuth)))
     return target_tilt, target_azimuth, delta_tilt, delta_azimuth
 
 
 def action_for_target_orientation(current_tilt_deg, current_azimuth_deg,
                                   target_tilt_deg, target_azimuth_deg):
-    # Encode a physical target pose using the Geometry10 action convention.
-    current_tilt, current_azimuth, target_tilt, target_azimuth = np.broadcast_arrays(
-        np.asarray(current_tilt_deg, dtype=np.float64),
-        np.asarray(current_azimuth_deg, dtype=np.float64),
-        np.asarray(target_tilt_deg, dtype=np.float64),
-        np.asarray(target_azimuth_deg, dtype=np.float64))
-    if not all(np.isfinite(v).all() for v in
-               (current_tilt, current_azimuth, target_tilt, target_azimuth)):
-        raise ValueError("Current and target poses must be finite")
-    if (np.any((current_tilt < 0.0) | (current_tilt > 90.0))
-            or np.any((target_tilt < 0.0) | (target_tilt > 90.0))
-            or np.any((current_azimuth < 0.0) | (current_azimuth >= 360.0))
-            or np.any((target_azimuth < 0.0) | (target_azimuth >= 360.0))):
-        raise ValueError("Current and target poses must lie in the physical domain")
-    delta_azimuth = (target_azimuth - current_azimuth + 180.0) % 360.0 - 180.0
-    return np.stack((target_tilt / 45.0 - 1.0, delta_azimuth / 180.0),
-                    axis=-1).astype(np.float32)
+    """Inverse mapping for physical references. Float64 avoids spurious hold cost."""
+    b, g = _validate_pose(current_tilt_deg, current_azimuth_deg)
+    tb, tg = _validate_pose(target_tilt_deg, target_azimuth_deg)
+    _, _, tb, tg = np.broadcast_arrays(b, g, tb, tg)
+    return np.stack((tb / 45.0 - 1.0,
+                     (tg - AZIMUTH_CENTER_DEG) / AZIMUTH_HALF_RANGE_DEG), axis=-1)
 
 
-def hold_action(current_tilt_deg):
-    # Return the command that leaves both panel angles unchanged.
-    tilt = np.asarray(current_tilt_deg, dtype=np.float64)
-    if not np.isfinite(tilt).all() or np.any((tilt < 0.0) | (tilt > 90.0)):
-        raise ValueError("Current tilt must be finite and inside [0, 90] degrees")
-    return np.stack((tilt / 45.0 - 1.0, np.zeros_like(tilt)),
-                    axis=-1)
+def hold_action(current_tilt_deg, current_azimuth_deg):
+    """Both absolute coordinates are required to leave the pose unchanged."""
+    return action_for_target_orientation(current_tilt_deg, current_azimuth_deg,
+                                         current_tilt_deg, current_azimuth_deg)
 
 
 def solar_features(zenith, solar_azimuth):
@@ -163,7 +181,7 @@ def pose_transition(states, actions, horizon):
     if (not np.isfinite(horizon) or horizon <= 0 or np.any(x[:, TAU] <= 0)):
         raise ValueError("Invalid horizon or terminal starting state")
     old_tilt = x[:, 3].astype(float) * 90.0
-    old_azimuth = azimuth(x[:, PANEL_AZ].astype(float)) % 360.0
+    old_azimuth = decode_panel_azimuth(x[:, PANEL_AZ])
     new_tilt, new_azimuth, delta_tilt, delta_azimuth = target_orientation_from_action(
         old_tilt, old_azimuth, a)
     remaining = np.rint(x[:, TAU].astype(float) * horizon).astype(int)

@@ -28,7 +28,7 @@ def actions_and_poses(u,method,seed):
     b,g=float(u.tilt),float(u.azimuth); rows=[]
     for k in range(CLOCK.horizon):
         if method=='random':a=rng.uniform(-1,1,2).astype(np.float32)
-        elif method=='fixed' or solar.iloc[k].zenith>=90:a=hold_action(b)
+        elif method=='fixed' or solar.iloc[k].zenith>=90:a=hold_action(b, g)
         else:
             tb,tg=dual_axis_tracking_targets(float(solar.iloc[k].zenith),float(solar.iloc[k].azimuth));a=action_for_target_orientation(b,g,tb,tg)
         b0,g0=b,g;b,g,db,dg=target_orientation_from_action(b,g,a)
@@ -51,8 +51,8 @@ def costs(u,poses):
 def probes(poses):
     indices=np.unique(np.linspace(0,CLOCK.horizon-1,12,dtype=int));rows=[]
     for k in indices:
-        b,g=poses[k,4:6]; hold=hold_action(b)
-        for a in (hold,[hold[0],1.],[hold[0],-1.],[1,0],[-1,0],[1,.5],[-1,-.5]):
+        b,g=poses[k,4:6]; hold=hold_action(b, g)
+        for a in (hold,[hold[0],1.],[hold[0],-1.],[1,hold[1]],[-1,hold[1]],[1,1],[-1,-1]):
             target=target_orientation_from_action(b,g,a);rows.append((*target,b,g))
     return indices,np.asarray(rows)
 

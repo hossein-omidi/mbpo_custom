@@ -109,12 +109,12 @@ def equivalent_pose_metrics(rows, pose_tolerance=1e-5):
     contrast=[]; actual_contrast=[]
     for block in groups.values():
         by_name={r.get('action_type'):r for r in block}
-        a=by_name.get('azimuth_halfturn_positive'); b=by_name.get('azimuth_halfturn_negative')
+        a=by_name.get('azimuth_upper_bound'); b=by_name.get('azimuth_lower_bound')
         if a is not None and b is not None:
             actual_gap=a['actual_reward_kwh']-b['actual_reward_kwh']
             predicted_gap=a['predicted_reward_kwh']-b['predicted_reward_kwh']
             contrast.append(predicted_gap-actual_gap); actual_contrast.append(actual_gap)
-    return {'halfturn_pair_count':len(contrast),'halfturn_reward_contrast_rmse_kwh':float(np.sqrt(np.mean(np.square(contrast)))) if contrast else None,'halfturn_mean_absolute_actual_reward_gap_kwh':float(np.mean(np.abs(actual_contrast))) if contrast else None,'n_equivalent_pose_pairs':len(diff),'alias_predicted_power_rmse_w':float(np.sqrt(np.mean(np.square(diff)))) if diff else None,
+    return {'azimuth_bound_pair_count':len(contrast),'azimuth_bound_reward_contrast_rmse_kwh':float(np.sqrt(np.mean(np.square(contrast)))) if contrast else None,'azimuth_bound_mean_absolute_actual_reward_gap_kwh':float(np.mean(np.abs(actual_contrast))) if contrast else None,'n_equivalent_pose_pairs':len(diff),'alias_predicted_power_rmse_w':float(np.sqrt(np.mean(np.square(diff)))) if diff else None,
             'alias_actual_power_max_abs_difference_w':float(np.max(np.abs(actual))) if actual else None,'pose_tolerance_normalized':pose_tolerance}
 
 

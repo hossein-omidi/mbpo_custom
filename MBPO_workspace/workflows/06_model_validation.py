@@ -6,7 +6,7 @@ replay the same policy prefix to reconstruct each observed state, then compare
 several alternative actions against the real next transition.
 """
 from __future__ import annotations
-from mbpo.geometry10 import TAU, PANEL_AZ, SOLAR, angular_rmse_deg, hold_action
+from mbpo.geometry10 import TAU, PANEL_AZ, SOLAR, angular_rmse_deg, hold_action, decode_panel_azimuth
 from mbpo.geometry10 import POWER_NORM
 from mbpo.env.simulation_clock import CLOCK
 
@@ -155,20 +155,16 @@ def _run_policy_trajectory(env, agent, scenario_id, realization_id=0):
 
 
 def _counterfactual_actions(policy_action, state):
-    # Action probes with independent tilt/azimuth effects under target semantics.
-    hold = hold_action(float(state[3]) * 90.0)
-    return [
-        ("policy", np.asarray(policy_action, dtype=np.float32)),
-        ("hold", hold),
-        ("tilt_positive", np.asarray([1.0, 0.0], dtype=np.float32)),
-        ("tilt_negative", np.asarray([-1.0, 0.0], dtype=np.float32)),
-        ("azimuth_positive", np.asarray([hold[0], 0.5], dtype=np.float32)),
-        ("azimuth_negative", np.asarray([hold[0], -0.5], dtype=np.float32)),
-        ("diagonal_positive", np.asarray([1.0, 0.5], dtype=np.float32)),
-        ("diagonal_negative", np.asarray([-1.0, -0.5], dtype=np.float32)),
-        ("azimuth_halfturn_positive", np.asarray([hold[0], 1.0],dtype=np.float32)),
-        ("azimuth_halfturn_negative", np.asarray([hold[0],-1.0],dtype=np.float32)),
-    ]
+    hold = hold_action(float(state[3]) * 90., float(decode_panel_azimuth(state[PANEL_AZ])))
+    b, g = hold
+    hi, lo = (g + 1.) / 2., (g - 1.) / 2.
+    return [(name, np.asarray(a, dtype=np.float32)) for name, a in (
+        ('policy', policy_action), ('hold', hold),
+        ('tilt_positive', [1., g]), ('tilt_negative', [-1., g]),
+        ('azimuth_positive', [b, hi]), ('azimuth_negative', [b, lo]),
+        ('diagonal_positive', [1., hi]), ('diagonal_negative', [-1., lo]),
+        ('azimuth_upper_bound', [b, 1.]), ('azimuth_lower_bound', [b, -1.]),
+    )]
 
 
 def run_validation(args):

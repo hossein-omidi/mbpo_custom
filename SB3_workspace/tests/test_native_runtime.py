@@ -72,7 +72,7 @@ def test_gymnasium_contract_and_native_learning():
     b=m.replay_buffer
     assert b.size()==3 and b.dones[:3,0].tolist()==[0.,0.,1.]
     assert np.isclose(b.next_observations[2,0,TAU],0.) and not b.timeouts[:3].any()
-    assert np.allclose(b.rewards[:3,0], [100*(.01-actuator_movement_cost_kwh(float((b.next_observations[i,0,3]-b.observations[i,0,3])*90), float(b.actions[i,0,1]*180))) for i in range(3)], atol=2e-6)
+    assert np.allclose(b.rewards[:3,0], [100*(.01-actuator_movement_cost_kwh(float((b.next_observations[i,0,3]-b.observations[i,0,3])*90), float(135*b.actions[i,0,1]+180 - (np.degrees(np.arctan2(float(b.observations[i,0,4]),float(b.observations[i,0,5]))) % 360)))) for i in range(3)], atol=2e-6)
     assert any(not torch.equal(v,before[k]) for k,v in m.actor.state_dict().items())
     assert np.isfinite(a.logger.means()['critic_loss'])
     assert np.isfinite(a.alpha) and a.alpha>0
@@ -114,9 +114,9 @@ def test_linear_angle_movement_cost_is_sample_time_invariant():
         duration_based = 30. * (abs(dt)/1.5 + abs(da)/2.) / 3.6e6
         assert np.isclose(linear, duration_based, rtol=0, atol=1e-15)
     assert np.isclose(actuator_movement_cost_kwh(90.,180.), .00125, atol=1e-15)
-    # A full-domain command requires 150 s of sequential motion, within 300 s.
-    assert np.isclose(90./1.5 + 180./2., 150.)
-    assert 150. <= 300.
+    # A full-domain command requires 195 s of sequential motion, within 300 s.
+    assert np.isclose(90./1.5 + 270./2., 195.)
+    assert 195. <= 300.
 
 
 def test_reference_time_grid_is_strictly_five_minutes():
@@ -222,7 +222,7 @@ def test_ensemble_fits_only_native_real_rows_and_supplies_mixed_updates():
         optimize_memory_usage=False,handle_timeout_termination=True,real_ratio=.85,model_capacity=1600,
         reward_scale=100.,scenario_seed=17,model_seed=8,validation_fraction=.2)
     for day in range(30):
-        tilt,az,w=30.,359.,100.+day
+        tilt,az,w=30.,315.,100.+day
         for t in range(195):
             a=rng.uniform(-1,1,2).astype(np.float32)
             z,sun=80.-t/4,30.+t

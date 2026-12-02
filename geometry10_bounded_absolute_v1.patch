@@ -1,0 +1,1114 @@
+diff --git a/mbpo/geometry10.py b/mbpo/geometry10.py
+--- a/mbpo/geometry10.py
++++ b/mbpo/geometry10.py
+@@ -9,7 +9,12 @@
+ MODE = 'geometry10'
+ STATE_DIM = 10
+ ACTION_DIM = 2
+-ACTION_SEMANTICS = 'instantaneous_target_tilt_absolute_azimuth_relative_v1'
++ACTION_SEMANTICS = 'geometry10_bounded_absolute_tilt_0_90_azimuth_45_315_v1'
++TILT_MIN_DEG, TILT_MAX_DEG = 0., 90.
++AZIMUTH_MIN_DEG, AZIMUTH_MAX_DEG = 45., 315.
++AZIMUTH_CENTER_DEG = (AZIMUTH_MIN_DEG + AZIMUTH_MAX_DEG) / 2.
++AZIMUTH_HALF_RANGE_DEG = (AZIMUTH_MAX_DEG - AZIMUTH_MIN_DEG) / 2.
++AZIMUTH_SPAN_DEG = AZIMUTH_MAX_DEG - AZIMUTH_MIN_DEG
+ TAU = 9
+ PANEL_AZ = slice(4, 6)
+ SOLAR = slice(6, 9)
+@@ -39,75 +44,88 @@
+     """Validate the complete Geometry10 target domain against one control interval.
+ 
+     This is a physical configuration check, not a policy action limiter. At the
+-    reference rates, the maximum sequential travel is 150 s within a 300 s step.
++    reference rates, the maximum sequential travel is 195 s within a 300 s step.
+     """
+     if mode != 'geometry':
+         raise ValueError('Geometry10 target actions require geometry movement cost')
+     vals = np.asarray([penalty, power_w, tilt_rate, azimuth_rate, interval_hours], dtype=float)
+     if not np.isfinite(vals).all() or vals[0] < 0 or np.any(vals[1:] <= 0):
+         raise ValueError('Invalid Geometry10 actuator parameters')
+-    worst_seconds = 90.0 / vals[2] + 180.0 / vals[3]
++    worst_seconds = (TILT_MAX_DEG - TILT_MIN_DEG) / vals[2] + AZIMUTH_SPAN_DEG / vals[3]
+     if worst_seconds > 3600.0 * vals[4] + 1e-9:
+         raise ValueError('Full Geometry10 target domain cannot fit the control interval')
+     return float(worst_seconds)
+ 
+ 
++def _validate_pose(tilt, azimuth_deg):
++    b, g = np.broadcast_arrays(np.asarray(tilt, dtype=np.float64),
++                               np.asarray(azimuth_deg, dtype=np.float64))
++    if (not np.isfinite(b).all() or not np.isfinite(g).all()
++            or np.any((b < TILT_MIN_DEG) | (b > TILT_MAX_DEG))
++            or np.any((g < AZIMUTH_MIN_DEG) | (g > AZIMUTH_MAX_DEG))):
++        raise ValueError('Current or target panel pose outside bounded mechanical domain')
++    return b, g
++
++
++def decode_panel_azimuth(pair):
++    # Float32 sin/cos observations may decode a mechanical endpoint a few
++    # microdegrees outside its exact bound. Only correct that roundoff.
++    a = azimuth(np.asarray(pair, dtype=np.float64))
++    if (not np.isfinite(a).all() or np.any(a < AZIMUTH_MIN_DEG - 2e-5)
++            or np.any(a > AZIMUTH_MAX_DEG + 2e-5)):
++        raise ValueError('Panel azimuth observation outside bounded mechanical domain')
++    return np.clip(a, AZIMUTH_MIN_DEG, AZIMUTH_MAX_DEG)
++
++
++def validate_daylight_azimuth(zenith_deg, solar_azimuth_deg):
++    """Site coverage contract, not a policy action filter. Never clip the sun."""
++    z, g = np.broadcast_arrays(np.asarray(zenith_deg, float),
++                               np.asarray(solar_azimuth_deg, float))
++    if (not np.isfinite(z).all() or not np.isfinite(g).all()
++            or np.any((z < 0) | (z > 180)) or np.any((g < 0) | (g >= 360))):
++        raise ValueError('Invalid solar ephemeris')
++    daylight = z < 90.
++    if np.any(daylight & ((g < AZIMUTH_MIN_DEG) | (g > AZIMUTH_MAX_DEG))):
++        raise ValueError('Daylight sun outside mechanical domain; site/bounds must be reviewed')
++
++
+ def target_orientation_from_action(current_tilt_deg, current_azimuth_deg, actions):
+-    # Decode target actions: absolute tilt and relative circular azimuth.
++    """Affine absolute targets. Direct signed motor travel, no modulo or shortest arc."""
+     a = np.asarray(actions, dtype=np.float64)
+     if (a.ndim < 1 or a.shape[-1] != ACTION_DIM
+             or not np.isfinite(a).all() or np.any(np.abs(a) > 1.0)):
+-        raise ValueError("Actions must be finite and inside [-1, 1]")
+-    old_tilt = np.asarray(current_tilt_deg, dtype=np.float64)
+-    old_azimuth = np.asarray(current_azimuth_deg, dtype=np.float64)
++        raise ValueError('Actions must be finite and inside [-1, 1]')
++    old_tilt, old_azimuth = _validate_pose(current_tilt_deg, current_azimuth_deg)
+     try:
+         old_tilt, old_azimuth, a_tilt, a_azimuth = np.broadcast_arrays(
+             old_tilt, old_azimuth, a[..., 0], a[..., 1])
+     except ValueError as exc:
+-        raise ValueError("Current pose and action batch shapes are incompatible") from exc
+-    if (not np.isfinite(old_tilt).all() or not np.isfinite(old_azimuth).all()
+-            or np.any((old_tilt < 0.0) | (old_tilt > 90.0))
+-            or np.any((old_azimuth < 0.0) | (old_azimuth >= 360.0))):
+-        raise ValueError("Current panel pose is outside its physical domain")
++        raise ValueError('Current pose and action batch shapes are incompatible') from exc
+     target_tilt = 45.0 * (a_tilt + 1.0)
+-    delta_azimuth = 180.0 * a_azimuth
+-    target_azimuth = (old_azimuth + delta_azimuth) % 360.0
+-    target_azimuth = np.where(target_azimuth == 360.0, 0.0, target_azimuth)
++    target_azimuth = AZIMUTH_CENTER_DEG + AZIMUTH_HALF_RANGE_DEG * a_azimuth
++    target_tilt = np.where(np.abs(target_tilt-old_tilt) <= 1e-12, old_tilt, target_tilt)
++    target_azimuth = np.where(np.abs(target_azimuth-old_azimuth) <= 1e-12, old_azimuth, target_azimuth)
+     delta_tilt = target_tilt - old_tilt
++    delta_azimuth = target_azimuth - old_azimuth
+     if np.ndim(target_tilt) == 0:
+-        return (float(target_tilt), float(target_azimuth),
+-                float(delta_tilt), float(delta_azimuth))
++        return tuple(map(float, (target_tilt, target_azimuth, delta_tilt, delta_azimuth)))
+     return target_tilt, target_azimuth, delta_tilt, delta_azimuth
+ 
+ 
+ def action_for_target_orientation(current_tilt_deg, current_azimuth_deg,
+                                   target_tilt_deg, target_azimuth_deg):
+-    # Encode a physical target pose using the Geometry10 action convention.
+-    current_tilt, current_azimuth, target_tilt, target_azimuth = np.broadcast_arrays(
+-        np.asarray(current_tilt_deg, dtype=np.float64),
+-        np.asarray(current_azimuth_deg, dtype=np.float64),
+-        np.asarray(target_tilt_deg, dtype=np.float64),
+-        np.asarray(target_azimuth_deg, dtype=np.float64))
+-    if not all(np.isfinite(v).all() for v in
+-               (current_tilt, current_azimuth, target_tilt, target_azimuth)):
+-        raise ValueError("Current and target poses must be finite")
+-    if (np.any((current_tilt < 0.0) | (current_tilt > 90.0))
+-            or np.any((target_tilt < 0.0) | (target_tilt > 90.0))
+-            or np.any((current_azimuth < 0.0) | (current_azimuth >= 360.0))
+-            or np.any((target_azimuth < 0.0) | (target_azimuth >= 360.0))):
+-        raise ValueError("Current and target poses must lie in the physical domain")
+-    delta_azimuth = (target_azimuth - current_azimuth + 180.0) % 360.0 - 180.0
+-    return np.stack((target_tilt / 45.0 - 1.0, delta_azimuth / 180.0),
+-                    axis=-1).astype(np.float32)
+-
+-
+-def hold_action(current_tilt_deg):
+-    # Return the command that leaves both panel angles unchanged.
+-    tilt = np.asarray(current_tilt_deg, dtype=np.float64)
+-    if not np.isfinite(tilt).all() or np.any((tilt < 0.0) | (tilt > 90.0)):
+-        raise ValueError("Current tilt must be finite and inside [0, 90] degrees")
+-    return np.stack((tilt / 45.0 - 1.0, np.zeros_like(tilt)),
+-                    axis=-1)
++    """Inverse mapping for physical references. Float64 avoids spurious hold cost."""
++    b, g = _validate_pose(current_tilt_deg, current_azimuth_deg)
++    tb, tg = _validate_pose(target_tilt_deg, target_azimuth_deg)
++    _, _, tb, tg = np.broadcast_arrays(b, g, tb, tg)
++    return np.stack((tb / 45.0 - 1.0,
++                     (tg - AZIMUTH_CENTER_DEG) / AZIMUTH_HALF_RANGE_DEG), axis=-1)
++
++
++def hold_action(current_tilt_deg, current_azimuth_deg):
++    """Both absolute coordinates are required to leave the pose unchanged."""
++    return action_for_target_orientation(current_tilt_deg, current_azimuth_deg,
++                                         current_tilt_deg, current_azimuth_deg)
+ 
+ 
+ def solar_features(zenith, solar_azimuth):
+@@ -163,7 +181,7 @@
+     if (not np.isfinite(horizon) or horizon <= 0 or np.any(x[:, TAU] <= 0)):
+         raise ValueError("Invalid horizon or terminal starting state")
+     old_tilt = x[:, 3].astype(float) * 90.0
+-    old_azimuth = azimuth(x[:, PANEL_AZ].astype(float)) % 360.0
++    old_azimuth = decode_panel_azimuth(x[:, PANEL_AZ])
+     new_tilt, new_azimuth, delta_tilt, delta_azimuth = target_orientation_from_action(
+         old_tilt, old_azimuth, a)
+     remaining = np.rint(x[:, TAU].astype(float) * horizon).astype(int)
+diff --git a/mbpo/env/pv_tracking.py b/mbpo/env/pv_tracking.py
+--- a/mbpo/env/pv_tracking.py
++++ b/mbpo/env/pv_tracking.py
+@@ -402,7 +402,11 @@
+                 self.slew_rate_tilt_deg_s, self.slew_rate_azimuth_deg_s, self.interval_hours)
+ 
+         self.tilt_limits = (PANEL_TILT_DEG_MIN, PANEL_TILT_DEG_MAX)
+-        self.azimuth_limits = (0.0, 360.0)
++        if self.observation_mode == 'geometry10':
++            from mbpo.geometry10 import AZIMUTH_MIN_DEG, AZIMUTH_MAX_DEG
++            self.azimuth_limits = (AZIMUTH_MIN_DEG, AZIMUTH_MAX_DEG)
++        else:
++            self.azimuth_limits = (0.0, 360.0)
+ 
+         self.action_space = spaces.Box(
+             low=np.array([-1.0, -1.0], dtype=np.float32),
+@@ -900,7 +904,7 @@
+ 
+         if self.randomize_initial_orientation:
+             self.tilt = float(self.np_random.uniform(*self.tilt_limits))
+-            self.azimuth = float(self.np_random.uniform(0.0, 360.0))
++            self.azimuth = float(self.np_random.uniform(*self.azimuth_limits))
+         else:
+             self.tilt = 30.0
+             self.azimuth = 180.0
+diff --git a/mbpo/env/pvlib_physics.py b/mbpo/env/pvlib_physics.py
+--- a/mbpo/env/pvlib_physics.py
++++ b/mbpo/env/pvlib_physics.py
+@@ -20,10 +20,12 @@
+ 
+ * **Solar azimuth** (pvlib): compass bearing **to the sun**, same N/E/S/W rule.
+ 
+-* **Control actions** ``a = [a_tilt, a_az]`` in ``[-1, 1]``: normalized
+-  **increments** ``Δtilt = a_tilt * max_delta_tilt``,
+-  ``Δaz = a_az * max_delta_azimuth`` — **not** absolute angles. Negative
+-  ``a_tilt`` means "decrease tilt toward horizontal", not "negative tilt".
++* **Geometry10 control actions** ``a = [a_tilt, a_az]`` in ``[-1, 1]``:
++  absolute targets ``tilt = 45*(a_tilt+1)`` and ``azimuth = 180+135*a_az``.
++  The active mechanical azimuth sector is [45°, 315°]; direct signed motor
++  travel is target minus current angle. Legacy non-Geometry10 environments
++  retain their historical incremental commands. The generic pvlib power
++  functions and unconstrained instantaneous oracle retain circular geometry.
+ 
+ * **Observation** ``panel_tilt_norm = tilt_deg / 90`` ∈ [0, 1];
+   ``solar_zenith_norm = clip(zenith_deg / 180, 0, 1)``.
+diff --git a/SAC_workspace/src/environment/environment.py b/SAC_workspace/src/environment/environment.py
+--- a/SAC_workspace/src/environment/environment.py
++++ b/SAC_workspace/src/environment/environment.py
+@@ -109,6 +109,10 @@
+             'observation_contract_sha256': __import__('hashlib').sha256(__import__('pathlib').Path(__import__('mbpo.geometry10',fromlist=['build']).__file__).read_bytes()).hexdigest(),
+             'horizon': self.horizon,
+             'action_semantics': ACTION_SEMANTICS,
++            'mechanical_tilt_bounds_deg': list(source.tilt_limits),
++            'mechanical_azimuth_bounds_deg': list(source.azimuth_limits),
++            'mechanical_azimuth_path': 'direct_bounded_no_wrap',
++            'legacy_increment_limits_active': False,
+         }
+         if source.weather_source == 'nsrdb_multiyear':
+             from mbpo.env.stage_a_data_contract import nsrdb_dataset_fingerprint
+diff --git a/SB3_workspace/env.py b/SB3_workspace/env.py
+--- a/SB3_workspace/env.py
++++ b/SB3_workspace/env.py
+@@ -2,7 +2,7 @@
+ from copy import deepcopy
+ import numpy as np
+ import gymnasium as gym
+-from mbpo.geometry10 import LOW, HIGH, STATE_DIM, ACTION_DIM, TAU, check_batch
++from mbpo.geometry10 import LOW, HIGH, STATE_DIM, ACTION_DIM, TAU, PANEL_AZ, check_batch, decode_panel_azimuth
+ 
+ 
+ def rng_state(rng):
+@@ -87,6 +87,7 @@
+         else:
+             self.scenario_id = options.get('scenario_id')
+         obs = check_batch(self.physical.reset(**options))
++        decode_panel_azimuth(obs[PANEL_AZ])
+         if obs.shape != (STATE_DIM,) or not np.isclose(obs[TAU], 1., atol=1e-6):
+             raise ValueError('Invalid initial Geometry10 observation')
+         self.steps, self.terminal = 0, False
+@@ -100,6 +101,7 @@
+             raise ValueError('Invalid normalized action')
+         obs, reward, done, info = self.physical.step(a)
+         obs = check_batch(obs)
++        decode_panel_azimuth(obs[PANEL_AZ])
+         self.steps += 1
+         self.terminal = bool(done)
+         if self.terminal != (self.steps == self.physical.horizon) or not np.isclose(obs[TAU], (self.physical.horizon-self.steps)/self.physical.horizon, atol=1e-6):
+diff --git a/mbpo/env/interval_physics.py b/mbpo/env/interval_physics.py
+--- a/mbpo/env/interval_physics.py
++++ b/mbpo/env/interval_physics.py
+@@ -4,25 +4,26 @@
+ from dataclasses import dataclass
+ import numpy as np
+ from .simulation_clock import CLOCK, JOULES_PER_KWH
++from mbpo.geometry10 import AZIMUTH_MIN_DEG, AZIMUTH_MAX_DEG, AZIMUTH_SPAN_DEG, validate_daylight_azimuth
+ 
+ NODE_FIELDS = ('solar_zenith_deg','solar_azimuth_deg','dni','ghi','dhi','temperature','wind_speed','surface_albedo')
+ 
+ 
+ def pose_at_time(initial_tilt, initial_azimuth, delta_tilt, delta_azimuth, elapsed_s,
+                  tilt_rate, azimuth_rate, control_dt_s=300):
+-    """Signed commanded azimuth, not shortest path reconstructed from endpoints."""
++    """Direct mechanical travel inside the bounded sector; never wrap or take a circular shortcut."""
+     vals = np.asarray([initial_tilt, initial_azimuth, delta_tilt, delta_azimuth, tilt_rate, azimuth_rate, control_dt_s], float)
+     u = np.asarray(elapsed_s, float)
+     if not np.isfinite(vals).all() or not np.isfinite(u).all() or min(tilt_rate,azimuth_rate,control_dt_s)<=0:
+         raise ValueError('Invalid actuator input')
+-    if not (0 <= initial_tilt <= 90 and -1e-10 <= initial_tilt+delta_tilt <= 90+1e-10 and 0 <= initial_azimuth < 360 and abs(delta_azimuth)<=180):
++    if not (0 <= initial_tilt <= 90 and -1e-10 <= initial_tilt+delta_tilt <= 90+1e-10 and AZIMUTH_MIN_DEG <= initial_azimuth <= AZIMUTH_MAX_DEG and AZIMUTH_MIN_DEG-1e-10 <= initial_azimuth+delta_azimuth <= AZIMUTH_MAX_DEG+1e-10 and abs(delta_azimuth)<=AZIMUTH_SPAN_DEG+1e-10):
+         raise ValueError('Invalid commanded pose or signed travel')
+     if (u<0).any() or (u>control_dt_s).any(): raise ValueError('Actuator time outside interval')
+     t_tilt=abs(delta_tilt)/tilt_rate; t_az=abs(delta_azimuth)/azimuth_rate
+     if t_tilt+t_az > control_dt_s+1e-8: raise ValueError('Command cannot finish before next decision')
+     beta=initial_tilt+np.sign(delta_tilt)*np.minimum(tilt_rate*u,abs(delta_tilt))
+-    az=(initial_azimuth+np.sign(delta_azimuth)*np.minimum(azimuth_rate*np.maximum(u-t_tilt,0),abs(delta_azimuth)))%360
+-    return np.clip(beta,0.,90.),np.where(az==360.,0.,az)
++    az=initial_azimuth+np.sign(delta_azimuth)*np.minimum(azimuth_rate*np.maximum(u-t_tilt,0),abs(delta_azimuth))
++    return np.clip(beta,0.,90.),np.clip(az,AZIMUTH_MIN_DEG,AZIMUTH_MAX_DEG)
+ 
+ 
+ def integrate_power(power_w, dt_s):
+@@ -78,6 +79,8 @@
+     sb=env.location.get_solarposition(times)
+     z=np.asarray(solar['zenith'],float).reshape(clock.horizon,clock.substeps)
+     az=np.asarray(solar['azimuth'],float).reshape(z.shape)
++    validate_daylight_azimuth(sb['zenith'], sb['azimuth'])
++    validate_daylight_azimuth(z, az)
+     w=reconstruct_weather(b,np.asarray(sb['zenith'],float),z,u/clock.control_dt_s)
+     nodes=np.concatenate((z[...,None],az[...,None],w),axis=-1)
+     nodes.setflags(write=False)
+@@ -135,7 +138,12 @@
+     if (np.abs(db)/tilt_rate+np.abs(da)/azimuth_rate>clock.control_dt_s+1e-8).any():
+         raise ValueError('Recorded motion exceeds clock')
+     u=(np.arange(clock.substeps)+.5)*clock.integration_dt_s
+-    b0=b-db; az0=(az-da)%360
++    b0=b-db; az0=az-da
++    if ((b < -1e-8).any() or (b > 90+1e-8).any() or (b0 < -1e-8).any()
++            or (b0 > 90+1e-8).any() or (az < AZIMUTH_MIN_DEG-1e-8).any()
++            or (az > AZIMUTH_MAX_DEG+1e-8).any() or (az0 < AZIMUTH_MIN_DEG-1e-8).any()
++            or (az0 > AZIMUTH_MAX_DEG+1e-8).any() or (np.abs(da)>AZIMUTH_SPAN_DEG+1e-8).any()):
++        raise ValueError('Recorded motion outside bounded mechanical domain')
+     x=b0[...,None]+np.sign(db[...,None])*np.minimum(tilt_rate*u,np.abs(db[...,None]))
+-    y=(az0[...,None]+np.sign(da[...,None])*np.minimum(azimuth_rate*np.maximum(u-np.abs(db[...,None])/tilt_rate,0.),np.abs(da[...,None])))%360
+-    return np.clip(x,0.,90.),np.where(y==360.,0.,y)
++    y=az0[...,None]+np.sign(da[...,None])*np.minimum(azimuth_rate*np.maximum(u-np.abs(db[...,None])/tilt_rate,0.),np.abs(da[...,None]))
++    return np.clip(x,0.,90.),np.clip(y,AZIMUTH_MIN_DEG,AZIMUTH_MAX_DEG)
+diff --git a/mbpo/env/baseline_contract.py b/mbpo/env/baseline_contract.py
+--- a/mbpo/env/baseline_contract.py
++++ b/mbpo/env/baseline_contract.py
+@@ -28,7 +28,7 @@
+ 
+     sun = env._solar_position(env.current_time)
+     if sun.zenith >= 90.0:
+-        return hold_action(env.tilt)
++        return hold_action(env.tilt, env.azimuth)
+     tilt, azimuth = dual_axis_tracking_targets(sun.zenith, sun.azimuth)
+     return action_for_target_orientation(env.tilt, env.azimuth, tilt, azimuth)
+ 
+@@ -115,7 +115,7 @@
+         raise ValueError('Invalid fixed-mount orientation')
+ 
+     from mbpo.geometry10 import ACTION_SEMANTICS, hold_action
+-    command = (hold_action(initial[0]) if fixed['infos'][0].get('action_semantics') == ACTION_SEMANTICS
++    command = (hold_action(initial[0], initial[1]) if fixed['infos'][0].get('action_semantics') == ACTION_SEMANTICS
+                else np.zeros(2))
+     for t in range(n):
+         if not np.allclose(
+diff --git a/SAC_workspace/src/evaluation/evaluation.py b/SAC_workspace/src/evaluation/evaluation.py
+--- a/SAC_workspace/src/evaluation/evaluation.py
++++ b/SAC_workspace/src/evaluation/evaluation.py
+@@ -48,7 +48,7 @@
+     from mbpo.geometry10 import hold_action
+     from mbpo.env.baseline_contract import astronomical_action
+     if method=='sac': return agent.act(env.state,deterministic=True)
+-    if method=='fixed_no_motion': return hold_action(env.unwrapped.tilt)
++    if method=='fixed_no_motion': return hold_action(env.unwrapped.tilt, env.unwrapped.azimuth)
+     if method=='dual_axis_slew_limited': return astronomical_action(env.unwrapped)
+     raise ValueError(f'Unknown controller {method}')
+ 
+diff --git a/SAC_workspace/src/training/experiment_protocol.py b/SAC_workspace/src/training/experiment_protocol.py
+--- a/SAC_workspace/src/training/experiment_protocol.py
++++ b/SAC_workspace/src/training/experiment_protocol.py
+@@ -386,7 +386,7 @@
+             if controller == "policy":
+                 action = policy.act(obs, deterministic=True)
+             elif controller == "fixed":
+-                action = hold_action(float(underlying.tilt))
++                action = hold_action(float(underlying.tilt), float(underlying.azimuth))
+             elif controller == "dual_axis_instantaneous":
+                 action = astronomical_action(underlying)
+             else:
+diff --git a/MBPO_workspace/workflows/09_monte_carlo_evaluate.py b/MBPO_workspace/workflows/09_monte_carlo_evaluate.py
+--- a/MBPO_workspace/workflows/09_monte_carlo_evaluate.py
++++ b/MBPO_workspace/workflows/09_monte_carlo_evaluate.py
+@@ -30,7 +30,7 @@
+ def action_for(method,env,obs,agent):
+     u=env.unwrapped
+     if method=='fixed_no_motion':
+-        return hold_action(float(u.tilt))
++        return hold_action(float(u.tilt), float(u.azimuth))
+     if method in ('mbpo','sac'):
+         return agent.act(obs,deterministic=True)
+     if method!='sun_tracking':
+diff --git a/PostProcessing_MC_patch/tools/verify_mc_environment.py b/PostProcessing_MC_patch/tools/verify_mc_environment.py
+--- a/PostProcessing_MC_patch/tools/verify_mc_environment.py
++++ b/PostProcessing_MC_patch/tools/verify_mc_environment.py
+@@ -320,7 +320,7 @@
+     for t in range(CLOCK.horizon):
+         before = np.asarray(obs, dtype=np.float32).copy()
+         action = np.array(
+-            [.7, .8] if t % 4 == 0 else [-.5, -.6] if t % 4 == 1 else [0., 0.],
++            [1., 1.] if t % 4 == 0 else [-1., -1.] if t % 4 == 1 else [0., 0.],
+             dtype=np.float32,
+         )
+         tilt, panel_azimuth, tau, state_delta_tilt, state_delta_azimuth, terminal = pose_transition(
+@@ -615,7 +615,7 @@
+         from mbpo.geometry10 import hold_action
+         nominal_energy = 0.0
+         for _ in range(CLOCK.horizon):
+-            _obs, _reward, _done, info = baseline.step(hold_action(physical.tilt))
++            _obs, _reward, _done, info = baseline.step(hold_action(physical.tilt, physical.azimuth))
+             nominal_energy += float(info['energy_kwh'])
+         if not raw.equals(physical.weather_profile):
+             raise AssertionError('Unperturbed NSRDB weather changed during nominal episode')
+diff --git a/geometry10_multirate_v1/verify_convergence.py b/geometry10_multirate_v1/verify_convergence.py
+--- a/geometry10_multirate_v1/verify_convergence.py
++++ b/geometry10_multirate_v1/verify_convergence.py
+@@ -28,7 +28,7 @@
+     b,g=float(u.tilt),float(u.azimuth); rows=[]
+     for k in range(CLOCK.horizon):
+         if method=='random':a=rng.uniform(-1,1,2).astype(np.float32)
+-        elif method=='fixed' or solar.iloc[k].zenith>=90:a=hold_action(b)
++        elif method=='fixed' or solar.iloc[k].zenith>=90:a=hold_action(b, g)
+         else:
+             tb,tg=dual_axis_tracking_targets(float(solar.iloc[k].zenith),float(solar.iloc[k].azimuth));a=action_for_target_orientation(b,g,tb,tg)
+         b0,g0=b,g;b,g,db,dg=target_orientation_from_action(b,g,a)
+@@ -51,8 +51,8 @@
+ def probes(poses):
+     indices=np.unique(np.linspace(0,CLOCK.horizon-1,12,dtype=int));rows=[]
+     for k in indices:
+-        b,g=poses[k,4:6]; hold=hold_action(b)
+-        for a in (hold,[hold[0],1.],[hold[0],-1.],[1,0],[-1,0],[1,.5],[-1,-.5]):
++        b,g=poses[k,4:6]; hold=hold_action(b, g)
++        for a in (hold,[hold[0],1.],[hold[0],-1.],[1,hold[1]],[-1,hold[1]],[1,1],[-1,-1]):
+             target=target_orientation_from_action(b,g,a);rows.append((*target,b,g))
+     return indices,np.asarray(rows)
+ 
+diff --git a/PV_experiments/representation/trajectories.py b/PV_experiments/representation/trajectories.py
+--- a/PV_experiments/representation/trajectories.py
++++ b/PV_experiments/representation/trajectories.py
+@@ -8,9 +8,10 @@
+ import pandas as pd
+ from .statistics import METHODS,ORACLE,LABELS,COLORS,clock_grid,check_close,finite,from_day_moments,circular_stats,season,trajectory_clock,cumulative_plot_series
+ from .common import Figures,save_csv,write_json,atomic_json,read_json,sha,style,line,plt
+-from .motion_diagnostics import signed_azimuth_path, lift_midpoint_azimuth
++from .motion_diagnostics import bounded_azimuth_path
+ from mbpo.geometry10 import (ACTION_SEMANTICS, hold_action,
+-    action_for_target_orientation, target_orientation_from_action)
++    action_for_target_orientation, target_orientation_from_action,
++    AZIMUTH_MIN_DEG, AZIMUTH_MAX_DEG)
+ 
+ FIELDS=('power_w','gross_kwh','movement_kwh','net_kwh','tilt_deg','azimuth_deg','action_tilt','action_azimuth','delta_tilt_deg','delta_azimuth_deg','poa_wm2','cell_temp_c','boundary_power_w','movement_seconds')
+ WEATHER=('dni_wm2','ghi_wm2','dhi_wm2','ambient_temperature_c','wind_speed_m_s','surface_albedo','solar_zenith_deg','solar_azimuth_deg')
+@@ -44,11 +45,11 @@
+         if a.shape!=(2,) or (np.abs(a)>1.0).any():
+             raise ValueError('Invalid command')
+         if self.method=='fixed_no_motion':
+-            check_close(a,hold_action(previous[0]),'Fixed baseline hold action')
++            check_close(a,hold_action(*previous),'Fixed baseline hold action')
+         if self.method=='sun_tracking':
+             sp=u._solar_position(u.current_time)
+             if sp.zenith>=90:
+-                expected=hold_action(previous[0])
++                expected=hold_action(*previous)
+             else:
+                 from mbpo.env.pvlib_physics import dual_axis_tracking_targets
+                 target_tilt,target_azimuth=dual_axis_tracking_targets(
+@@ -64,18 +65,17 @@
+         da=float(info['delta_azimuth_deg'])
+         tilt=float(info['tilt'])
+         az=float(info['azimuth'])
+-        if not (0<=tilt<=90 and 0<=az<360):
++        if not (0<=tilt<=90 and AZIMUTH_MIN_DEG<=az<=AZIMUTH_MAX_DEG):
+             raise ValueError('Panel orientation outside valid domain')
+ 
+         target_tilt,target_azimuth,expected_dt,expected_da=target_orientation_from_action(
+             previous[0],previous[1],a)
+         check_close([dt,da],[expected_dt,expected_da],'Executed target displacement')
+-        check_close([tilt,shortest(az,target_azimuth)],[target_tilt,0.],
++        check_close([tilt,az],[target_tilt,target_azimuth],
+                     'Action-to-target pose mapping',atol=1e-5)
+ 
+-        # The target is instantaneous in the MDP; motor energy still reflects
+-        # physical travel time. The maximum possible sequential travel is
+-        # 90/tilt_rate + 180/azimuth_rate and must fit the five-minute interval.
++        # Boundary targets are reached by finite-rate motion. Maximum travel
++        # 90/tilt_rate + 270/azimuth_rate fits the five-minute interval.
+         seconds=abs(dt)/u.slew_rate_tilt_deg_s+abs(da)/u.slew_rate_azimuth_deg_s
+         if seconds>CLOCK.control_dt_s+1e-7:
+             raise ValueError('Sequential actuator time exceeds interval')
+@@ -209,6 +209,16 @@
+         check_close(raw[:,:,:,0].mean(axis=0),data['moments'][si,di,:,:,0],'Stored rich power mean',atol=1e-5)
+         check_close(raw[:,:,:,0].std(axis=0,ddof=1),data['moments'][si,di,:,:,1],'Stored rich power SD',atol=1e-5)
+         check_close(raw[:,:,:,0]*CLOCK.kwh_per_w,raw[:,:,:,1],'Rich per-step power to gross energy')
++        if ((raw[...,4]<0).any() or (raw[...,4]>90).any()
++                or (raw[...,5]<AZIMUTH_MIN_DEG).any() or (raw[...,5]>AZIMUTH_MAX_DEG).any()
++                or (np.abs(raw[...,6:8])>1).any()):
++            raise ValueError('Stored trajectory outside bounded MDP')
++        check_close(raw[...,4],45*(raw[...,6]+1),'Stored absolute tilt target',atol=1e-7)
++        check_close(raw[...,5],180+135*raw[...,7],'Stored absolute azimuth target',atol=1e-7)
++        start_b=np.concatenate([np.full_like(raw[:,:,:1,4],30.),raw[:,:,:-1,4]],axis=2)
++        start_g=np.concatenate([np.full_like(raw[:,:,:1,5],180.),raw[:,:,:-1,5]],axis=2)
++        check_close(raw[...,8],raw[...,4]-start_b,'Stored signed tilt displacement',atol=1e-7)
++        check_close(raw[...,9],raw[...,5]-start_g,'Stored signed azimuth displacement',atol=1e-7)
+         check_close(o[:,:,0]*CLOCK.kwh_per_w,o[:,:,1],'Oracle per-step power to gross energy')
+         if (o[:,None,:,0]+np.maximum(1e-5,1e-7*np.abs(raw[:,:,:,0]))<raw[:,:,:,0]).any():raise ValueError('Oracle below feasible generation')
+         if weather is None:weather=w;oracle=o
+@@ -237,7 +247,18 @@
+             tilt_nodes,az_nodes=recorded_midpoint_poses(p[:,:,:,4],p[:,:,:,5],p[:,:,:,8],p[:,:,:,9],actuator['tilt_rate_deg_s'],actuator['azimuth_rate_deg_s'])
+             hist,_,_=np.histogram2d(tilt_nodes.ravel(),az_nodes.ravel(),bins=(np.linspace(0,90,19),np.linspace(0,360,37)));occupancy[method]+=hist
+             for si,seed in enumerate(data['seeds']):
+-                for draw in range(M):effort.append(dict(seed=seed,scenario_id=sid,draw=draw,method=method,tilt_travel_deg=np.abs(p[si,draw,:,8]).sum(),azimuth_travel_deg=np.abs(p[si,draw,:,9]).sum(),movement_kwh=p[si,draw,:,2].sum(),gross_kwh=p[si,draw,:,1].sum(),net_kwh=p[si,draw,:,3].sum(),diffuse_fraction=w[draw,:,2].sum()/w[draw,:,1].sum() if w[draw,:,1].sum()>0 else np.nan,oracle_gross_kwh=oracle[draw,:,1].sum()))
++                for draw in range(M):
++                    # Boundary-only directionality, not interval-energy estimates.
++                    from pvlib.irradiance import aoi_projection
++                    z=w[draw,:,6];sun=w[draw,:,7];dn=w[draw,:,0]
++                    daylight=z<90.; beam_weight=np.where(daylight,dn,0.)
++                    cos_aoi=np.asarray(aoi_projection(p[si,draw,:,4],p[si,draw,:,5],z,sun),float)
++                    front=cos_aoi>=-1e-10
++                    front_fraction=float(front[daylight].mean()) if daylight.any() else np.nan
++                    beam_total=float(beam_weight.sum())
++                    weighted_front=float(beam_weight[front].sum()/beam_total) if beam_total>0 else np.nan
++                    beam_alignment=float(np.dot(beam_weight,np.clip(cos_aoi,0.,1.))/beam_total) if beam_total>0 else np.nan
++                    effort.append(dict(seed=seed,scenario_id=sid,draw=draw,method=method,tilt_travel_deg=np.abs(p[si,draw,:,8]).sum(),azimuth_travel_deg=np.abs(p[si,draw,:,9]).sum(),movement_kwh=p[si,draw,:,2].sum(),gross_kwh=p[si,draw,:,1].sum(),net_kwh=p[si,draw,:,3].sum(),diffuse_fraction=w[draw,:,2].sum()/w[draw,:,1].sum() if w[draw,:,1].sum()>0 else np.nan,daylight_front_facing_boundary_fraction=front_fraction,dni_weighted_front_facing_boundary_fraction=weighted_front,dni_weighted_boundary_beam_projection=beam_alignment,oracle_gross_kwh=oracle[draw,:,1].sum()))
+         for name,a in [('power_w',oracle[:,:,0]),('cumulative_gross_kwh',np.cumsum(oracle[:,:,1],axis=-1))]:
+             a=np.broadcast_to(a,(S,)+a.shape);moments.setdefault((ORACLE,name),[]).append((a.mean(axis=1),a.std(axis=1,ddof=1)))
+         for a,b in [('mbpo','sac'),('mbpo','sun_tracking')]:
+@@ -258,22 +279,23 @@
+             for mi,method in enumerate(METHODS):
+                 if coincident and method=='sac':continue
+                 p=raw[0,0,mi]
+-                az=signed_azimuth_path(p[:,5],p[:,9],initial_azimuth)
++                az=bounded_azimuth_path(p[:,5],p[:,9],initial_azimuth)
+                 draw_path(axes[0],clock,p[:,0],method);draw_path(axes[1],clock,p[:,4],method);draw_path(axes[2],clock,az,method)
+-            line(axes[0],clock,oracle[0,:,0],ORACLE);axes[1].plot(clock,w[0,:,6],color='k',ls=':',label='Solar zenith');axes[2].plot(clock,np.unwrap(w[0,:,7],period=360.),color='black',ls=':',label='Sun azimuth');axes[0].set_ylabel('Interval-mean DC power (W)');axes[1].set_ylabel('Tilt (deg)');axes[2].set(ylabel='Continuous azimuth (deg)',xlabel='UTC hour (unwrapped)');axes[0].legend(ncol=2,fontsize=7);axes[1].legend(fontsize=7);axes[2].legend(ncol=2,fontsize=7)
++            line(axes[0],clock,oracle[0,:,0],ORACLE);axes[1].plot(clock,w[0,:,6],color='k',ls=':',label='Solar zenith');axes[2].plot(clock,np.where(w[0,:,6]<90.,w[0,:,7],np.nan),color='black',ls=':',label='Sun azimuth');axes[0].set_ylabel('Interval-mean DC power (W)');axes[1].set_ylabel('Tilt (deg)');axes[2].set(ylabel='Mechanical azimuth (deg)',xlabel='UTC hour (unwrapped)',ylim=(AZIMUTH_MIN_DEG-5,AZIMUTH_MAX_DEG+5));axes[0].legend(ncol=2,fontsize=7);axes[1].legend(fontsize=7);axes[2].legend(ncol=2,fontsize=7)
+             for ax in axes:style(ax)
+-            fig.suptitle(f'{sid} — seed {data["seeds"][0]}, draw 0 (actual trajectory)');figs.save(fig,f'R01_daily_trajectory_{sid}','How does the policy move under the same realized weather?','Interval-mean power and response-boundary orientations; first selected seed/draw. Continuous azimuth uses cumulative signed executed travel, verified modulo 360 against stored endpoints; sun lifted independently. Identical policies shown together only when recorded trajectories are exactly equal.',f'{sid}.npz')
++            fig.suptitle(f'{sid} — seed {data["seeds"][0]}, draw 0 (actual trajectory)');figs.save(fig,f'R01_daily_trajectory_{sid}','How does the policy move under the same realized weather?','Interval-mean power and response-boundary orientations; first selected seed/draw. Bounded mechanical azimuth, verified against signed direct travel; solar azimuth shown during geometric daylight. Identical policies shown together only when recorded trajectories are exactly equal.',f'{sid}.npz')
+             fig,axes=plt.subplots(2,1,figsize=(10,6),sharex=True)
+             subclock=trajectory_clock('action_tilt')[0][0]+(np.arange(CLOCK.horizon*CLOCK.substeps)+.5)*CLOCK.integration_dt_s/3600.
+             for mi,method in enumerate(METHODS):
+                 if coincident and method=='sac':continue
+                 path=raw[0,0,mi]; b,g=recorded_midpoint_poses(path[:,4],path[:,5],path[:,8],path[:,9],actuator['tilt_rate_deg_s'],actuator['azimuth_rate_deg_s'])
+-                az=signed_azimuth_path(path[:,5],path[:,9],initial_azimuth)
+-                lifted=lift_midpoint_azimuth(g,az,initial_azimuth)
++                az=bounded_azimuth_path(path[:,5],path[:,9],initial_azimuth)
++                check_close(g[:,-1],az,'Midpoint endpoint pose',atol=1e-5)
++                lifted=g
+                 draw_path(axes[0],subclock,b.ravel(),method);draw_path(axes[1],subclock,lifted.ravel(),method)
+-            axes[0].set_ylabel('Physical tilt (deg)');axes[1].set(ylabel='Continuous physical azimuth (deg)',xlabel='UTC hour (unwrapped)');axes[0].legend(ncol=2,fontsize=7);axes[1].legend(ncol=2,fontsize=7)
++            axes[0].set_ylabel('Physical tilt (deg)');axes[1].set(ylabel='Mechanical azimuth (deg)',xlabel='UTC hour (unwrapped)',ylim=(AZIMUTH_MIN_DEG-5,AZIMUTH_MAX_DEG+5));axes[0].legend(ncol=2,fontsize=7);axes[1].legend(ncol=2,fontsize=7)
+             for ax in axes:style(ax)
+-            figs.save(fig,f'R11_substep_motion_{sid}','How does the tracker physically slew and hold between decisions?','Signed analytic tilt-first trajectory at common quadrature midpoints; same selected seed and draw as R01. Continuous azimuth validated against signed endpoints, not a smoothed trajectory.',f'{sid}.npz')
++            figs.save(fig,f'R11_substep_motion_{sid}','How does the tracker physically slew and hold between decisions?','Signed analytic tilt-first trajectory at common quadrature midpoints; same selected seed and draw as R01. Direct mechanical azimuth validated against signed endpoints, not a smoothed trajectory.',f'{sid}.npz')
+             fig,axes=plt.subplots(2,1,figsize=(9,6),sharex=True)
+             for mi,method in enumerate(METHODS):
+                 p=raw[:,:,mi]
+@@ -281,7 +303,7 @@
+                     a=p[:,:,:,field].reshape(S*M,195);line(ax,trajectory_clock('action_tilt')[0],a.mean(axis=0),method,a.std(axis=0,ddof=0))
+             axes[0].set_ylabel('Normalized tilt command');axes[1].set(ylabel='Normalized azimuth command',xlabel='Decision UTC hour (unwrapped)');axes[0].legend(ncol=2,fontsize=8)
+             for ax in axes:style(ax)
+-            fig.suptitle(f'{sid} — signed commands, mean ± empirical seed/draw SD');figs.save(fig,f'R02_daily_actions_{sid}','What are the signed control commands during the day?','Same historical day; equal seed/draw empirical mean ± population SD. Commands timestamped at decision time; normalized tilt-target and relative-azimuth coordinates, not executed angles.',f'{sid}.npz')
++            fig.suptitle(f'{sid} — signed commands, mean ± empirical seed/draw SD');figs.save(fig,f'R02_daily_actions_{sid}','What are the signed control commands during the day?','Same historical day; equal seed/draw empirical mean ± population SD. Commands timestamped at decision time; normalized absolute tilt and azimuth targets, not executed angles.',f'{sid}.npz')
+     # Compact sufficient statistics over all collected historical days.
+     summary={}; rows=[]
+     for (method,key),pairs in moments.items():
+diff --git a/MBPO_workspace/workflows/06_model_validation.py b/MBPO_workspace/workflows/06_model_validation.py
+--- a/MBPO_workspace/workflows/06_model_validation.py
++++ b/MBPO_workspace/workflows/06_model_validation.py
+@@ -6,7 +6,7 @@
+ several alternative actions against the real next transition.
+ """
+ from __future__ import annotations
+-from mbpo.geometry10 import TAU, PANEL_AZ, SOLAR, angular_rmse_deg, hold_action
++from mbpo.geometry10 import TAU, PANEL_AZ, SOLAR, angular_rmse_deg, hold_action, decode_panel_azimuth
+ from mbpo.geometry10 import POWER_NORM
+ from mbpo.env.simulation_clock import CLOCK
+ 
+@@ -155,20 +155,16 @@
+ 
+ 
+ def _counterfactual_actions(policy_action, state):
+-    # Action probes with independent tilt/azimuth effects under target semantics.
+-    hold = hold_action(float(state[3]) * 90.0)
+-    return [
+-        ("policy", np.asarray(policy_action, dtype=np.float32)),
+-        ("hold", hold),
+-        ("tilt_positive", np.asarray([1.0, 0.0], dtype=np.float32)),
+-        ("tilt_negative", np.asarray([-1.0, 0.0], dtype=np.float32)),
+-        ("azimuth_positive", np.asarray([hold[0], 0.5], dtype=np.float32)),
+-        ("azimuth_negative", np.asarray([hold[0], -0.5], dtype=np.float32)),
+-        ("diagonal_positive", np.asarray([1.0, 0.5], dtype=np.float32)),
+-        ("diagonal_negative", np.asarray([-1.0, -0.5], dtype=np.float32)),
+-        ("azimuth_halfturn_positive", np.asarray([hold[0], 1.0],dtype=np.float32)),
+-        ("azimuth_halfturn_negative", np.asarray([hold[0],-1.0],dtype=np.float32)),
+-    ]
++    hold = hold_action(float(state[3]) * 90., float(decode_panel_azimuth(state[PANEL_AZ])))
++    b, g = hold
++    hi, lo = (g + 1.) / 2., (g - 1.) / 2.
++    return [(name, np.asarray(a, dtype=np.float32)) for name, a in (
++        ('policy', policy_action), ('hold', hold),
++        ('tilt_positive', [1., g]), ('tilt_negative', [-1., g]),
++        ('azimuth_positive', [b, hi]), ('azimuth_negative', [b, lo]),
++        ('diagonal_positive', [1., hi]), ('diagonal_negative', [-1., lo]),
++        ('azimuth_upper_bound', [b, 1.]), ('azimuth_lower_bound', [b, -1.]),
++    )]
+ 
+ 
+ def run_validation(args):
+diff --git a/PV_experiments/scientific_checks.py b/PV_experiments/scientific_checks.py
+--- a/PV_experiments/scientific_checks.py
++++ b/PV_experiments/scientific_checks.py
+@@ -9,7 +9,7 @@
+ 
+ METHODS=('fixed_no_motion','sun_tracking','sac','mbpo')
+ FIELDS=('gross_kwh','movement_kwh','net_kwh')
+-ACTIONS=('policy','hold','tilt_positive','tilt_negative','azimuth_positive','azimuth_negative','diagonal_positive','diagonal_negative','azimuth_halfturn_positive','azimuth_halfturn_negative')
++ACTIONS=('policy','hold','tilt_positive','tilt_negative','azimuth_positive','azimuth_negative','diagonal_positive','diagonal_negative','azimuth_upper_bound','azimuth_lower_bound')
+ CHANNELS=('dni_norm','dhi_norm','power_norm','interval_mean_power_norm')
+ 
+ 
+diff --git a/mbpo/audit_release.py b/mbpo/audit_release.py
+--- a/mbpo/audit_release.py
++++ b/mbpo/audit_release.py
+@@ -109,12 +109,12 @@
+     contrast=[]; actual_contrast=[]
+     for block in groups.values():
+         by_name={r.get('action_type'):r for r in block}
+-        a=by_name.get('azimuth_halfturn_positive'); b=by_name.get('azimuth_halfturn_negative')
++        a=by_name.get('azimuth_upper_bound'); b=by_name.get('azimuth_lower_bound')
+         if a is not None and b is not None:
+             actual_gap=a['actual_reward_kwh']-b['actual_reward_kwh']
+             predicted_gap=a['predicted_reward_kwh']-b['predicted_reward_kwh']
+             contrast.append(predicted_gap-actual_gap); actual_contrast.append(actual_gap)
+-    return {'halfturn_pair_count':len(contrast),'halfturn_reward_contrast_rmse_kwh':float(np.sqrt(np.mean(np.square(contrast)))) if contrast else None,'halfturn_mean_absolute_actual_reward_gap_kwh':float(np.mean(np.abs(actual_contrast))) if contrast else None,'n_equivalent_pose_pairs':len(diff),'alias_predicted_power_rmse_w':float(np.sqrt(np.mean(np.square(diff)))) if diff else None,
++    return {'azimuth_bound_pair_count':len(contrast),'azimuth_bound_reward_contrast_rmse_kwh':float(np.sqrt(np.mean(np.square(contrast)))) if contrast else None,'azimuth_bound_mean_absolute_actual_reward_gap_kwh':float(np.mean(np.abs(actual_contrast))) if contrast else None,'n_equivalent_pose_pairs':len(diff),'alias_predicted_power_rmse_w':float(np.sqrt(np.mean(np.square(diff)))) if diff else None,
+             'alias_actual_power_max_abs_difference_w':float(np.max(np.abs(actual))) if actual else None,'pose_tolerance_normalized':pose_tolerance}
+ 
+ 
+diff --git a/PV_experiments/core.py b/PV_experiments/core.py
+--- a/PV_experiments/core.py
++++ b/PV_experiments/core.py
+@@ -253,6 +253,9 @@
+     meta=read_json(p)
+     if meta.get('seed')!=seed or meta.get('algorithm')!=algorithm or meta.get('run_schema')!=3:
+         raise ValueError(f'Run metadata identity mismatch: {p}')
++    from mbpo.geometry10 import ACTION_SEMANTICS
++    if cfg.get('training_runtime') is not None and meta.get('action_semantics') != ACTION_SEMANTICS:
++        raise ValueError(f'Run uses an incompatible action contract: {d}. Use a fresh experiment name.')
+     if meta.get('observation_mode')!=MODE or meta.get('state_dim')!=STATE_DIM:
+         raise ValueError(f'Run uses an incompatible observation contract: {d}. Use a fresh experiment name.')
+     identity_path=d/'training_identity.json'
+diff --git a/PV_experiments/representation/motion_diagnostics.py b/PV_experiments/representation/motion_diagnostics.py
+--- a/PV_experiments/representation/motion_diagnostics.py
++++ b/PV_experiments/representation/motion_diagnostics.py
+@@ -41,6 +41,20 @@
+     if not np.allclose(lifted[:, -1], e, rtol=0., atol=1e-5):
+         raise ValueError('Midpoint winding disagrees with signed endpoint travel')
+     return lifted
++
++
++
++def bounded_azimuth_path(position, travel, initial):
++    """Verify direct mechanical angles; no unwrapping or modulo correction."""
++    from mbpo.geometry10 import AZIMUTH_MIN_DEG as lo, AZIMUTH_MAX_DEG as hi
++    p, d = np.asarray(position,float), np.asarray(travel,float)
++    if (p.ndim!=1 or not p.size or p.shape!=d.shape or not np.isfinite(p).all()
++            or not np.isfinite(d).all() or not np.isfinite(initial)
++            or not lo<=initial<=hi or (p<lo).any() or (p>hi).any()):
++        raise ValueError('Invalid bounded azimuth trajectory')
++    if not np.allclose(np.diff(np.r_[initial,p]),d,rtol=0.,atol=1e-7):
++        raise ValueError('Signed travel disagrees with direct mechanical positions')
++    return p.copy()
+ 
+ 
+ COUNTERS = ('model_fit_attempted', 'model_fit_completed', 'model_skill_pass')
+diff --git a/SB3_workspace/tests/test_multirate_physics.py b/SB3_workspace/tests/test_multirate_physics.py
+--- a/SB3_workspace/tests/test_multirate_physics.py
++++ b/SB3_workspace/tests/test_multirate_physics.py
+@@ -9,19 +9,30 @@
+ from MBPO_workspace.src.dynamics import DynamicsEnsemble,StructuredFakeEnv
+ 
+ 
+-def test_signed_halfturn_actual_geometry_and_pvlib_path_energy():
+-    start=(30.,0.); a=np.array([hold_action(30.)[0],1.]);b=a.copy();b[1]=-1
+-    p=target_orientation_from_action(*start,a);m=target_orientation_from_action(*start,b)
+-    np.testing.assert_allclose(p[:2],m[:2],rtol=0,atol=1e-10)
+-    assert p[3]==180 and m[3]==-180
++def test_bounded_full_slew_actual_geometry_and_pvlib_path_energy():
++    # The longest mechanical move must pass through south, not wrap north.
++    start=(0.,45.); p=target_orientation_from_action(*start,[1.,1.])
++    m=target_orientation_from_action(p[0],p[1],[-1.,-1.])
++    np.testing.assert_allclose(p,[90.,315.,90.,270.])
++    np.testing.assert_allclose(m,[0.,45.,-90.,-270.])
++    assert actuator_movement_cost_kwh(*p[2:])==pytest.approx(30*195/3.6e6)
+     assert actuator_movement_cost_kwh(*p[2:])==actuator_movement_cost_kwh(*m[2:])
+     t=(np.arange(CLOCK.substeps)+.5)*CLOCK.integration_dt_s
+-    bp,gp=pose_at_time(*start,*p[2:],t,1.5,2.);bm,gm=pose_at_time(*start,*m[2:],t,1.5,2.)
++    bp,gp=pose_at_time(*start,*p[2:],t,1.5,2.)
++    bm,gm=pose_at_time(p[0],p[1],*m[2:],t,1.5,2.)
++    assert (np.diff(gp)>=0).all() and (np.diff(gm)<=0).all()
++    assert gp.min()>=45 and gp.max()<=315 and gm.min()>=45 and gm.max()<=315
++    rb,rg=recorded_midpoint_poses([p[0],m[0]],[p[1],m[1]],[p[2],m[2]],[270,-270],1.5,2.)
++    np.testing.assert_allclose(rg,[gp,gm],atol=1e-10)
++    np.testing.assert_allclose(rb,[bp,bm],atol=1e-10)
+     kw=dict(area=1.,efficiency=.18,power_model='pvwatts_sapm',temp_air_c=20.,wind_speed_ms=2.,wind_reference_height_m=2.,gamma_pdc=-.004,sapm_mount='open_rack_glass_polymer',wind_powerlaw_exponent=.14,surface_albedo=.2)
+-    pp,*_=compute_pv_power_batch(bp,gp,60.,90.,800.,500.,100.,**kw);pm,*_=compute_pv_power_batch(bm,gm,60.,90.,800.,500.,100.,**kw)
+-    assert integrate_power(pp,CLOCK.integration_dt_s)>integrate_power(pm,CLOCK.integration_dt_s)
+-    rb,rg=recorded_midpoint_poses([p[0],m[0]],[p[1],m[1]],[p[2],m[2]],[180,-180],1.5,2.)
+-    np.testing.assert_allclose(rg,[gp,gm],atol=1e-10)
++    pp,*_=compute_pv_power_batch(bp,gp,60.,90.,800.,500.,100.,**kw)
++    pm,*_=compute_pv_power_batch(bm,gm,60.,90.,800.,500.,100.,**kw)
++    # Check integrated path energy against independent scalar pvlib backend.
++    for betas, azimuths, powers in ((bp,gp,pp),(bm,gm,pm)):
++        scalar=[compute_pv_power(b,g,60.,90.,800.,500.,100.,**kw).power_w for b,g in zip(betas,azimuths)]
++        np.testing.assert_allclose(powers,scalar,atol=1e-9,rtol=0)
++        assert integrate_power(powers,CLOCK.integration_dt_s)==pytest.approx(sum(scalar)*CLOCK.integration_dt_s/3.6e6)
+ 
+ 
+ @pytest.mark.parametrize('model',['legacy','pvwatts_sapm'])
+@@ -55,7 +66,7 @@
+ 
+ def test_fake_reward_depends_on_interval_not_endpoint_and_rejects_bad_support():
+     e=ExactOutcome();e.means=[.03,.05,1.1];f=StructuredFakeEnv(e,Ref());f.solar_context=Ephemeris()
+-    s=np.repeat(build(100.,40.,20.,30.,180.,70.,100.,1.)[None],3,axis=0);a=np.repeat(hold_action(30.)[None],3,axis=0)
++    s=np.repeat(build(100.,40.,20.,30.,180.,70.,100.,1.)[None],3,axis=0);a=np.repeat(hold_action(30.,180.)[None],3,axis=0)
+     n,r,d,u,mask=f.step(s,a,scenario_ids=['a']*3,project_to_bounds=False)
+     assert mask.tolist()==[True,True,False]
+     np.testing.assert_allclose(n[:2,2],[.03,.03],atol=1e-7)
+@@ -66,7 +77,7 @@
+ def test_model_supervised_label_not_endpoint_and_schema():
+     from types import SimpleNamespace
+     s=build(100.,40.,20.,30.,180.,70.,100.,1.)[None];n=s.copy();n[:,2]=.04;n[:,-1]=194/195
+-    replay=SimpleNamespace(states=s,actions=hold_action(30.)[None],next_states=n,interval_mean_power_norm=np.array([.07]))
++    replay=SimpleNamespace(states=s,actions=hold_action(30.,180.)[None],next_states=n,interval_mean_power_norm=np.array([.07]))
+     xw,yw,xp,yp=DynamicsEnsemble.make_xy(replay,np.array([0]))
+     assert yp.shape==(1,2);np.testing.assert_allclose(yp,[ [.03,.07] ],atol=1e-7)
+     m=DynamicsEnsemble(num_models=3,num_elites=2,hidden_dim=8,seed=8,device='cpu')
+diff --git a/MBPO_workspace/tests/test_stage7_native_model_connection.py b/MBPO_workspace/tests/test_stage7_native_model_connection.py
+--- a/MBPO_workspace/tests/test_stage7_native_model_connection.py
++++ b/MBPO_workspace/tests/test_stage7_native_model_connection.py
+@@ -100,7 +100,7 @@
+     # Every transition has valid Geometry10 tau, action, reward and interval label.
+     states = np.stack([build(100.,40.,20.,30.,180.,70.,100.,(CLOCK.horizon-t)/CLOCK.horizon)
+                        for t in range(CLOCK.periods)])
+-    action = np.asarray(hold_action(30.), np.float32).reshape(1,-1)
++    action = np.asarray(hold_action(30.,180.), np.float32).reshape(1,-1)
+     gross = .01
+     for sid in days:
+         info = dict(scenario_id=sid, physical_reward_kwh=gross, energy_kwh=gross,
+diff --git a/MBPO_workspace/tests/test_stage2_acceptance.py b/MBPO_workspace/tests/test_stage2_acceptance.py
+--- a/MBPO_workspace/tests/test_stage2_acceptance.py
++++ b/MBPO_workspace/tests/test_stage2_acceptance.py
+@@ -253,7 +253,7 @@
+     s = build(400., 80., 200., 30., 180., 60., 170., 1.)
+     sn = build(402., 81., 200., 30., 180., 59.9, 170.2,
+                (CLOCK.horizon-1)/CLOCK.horizon)
+-    action = np.asarray(hold_action(30.), np.float32)
++    action = np.asarray(hold_action(30.,180.), np.float32)
+     gross = 200.*CLOCK.kwh_per_w
+     start = date(2020, 1, 1)
+     def add(i):
+diff --git a/MBPO_workspace/tests/test_model_math.py b/MBPO_workspace/tests/test_model_math.py
+--- a/MBPO_workspace/tests/test_model_math.py
++++ b/MBPO_workspace/tests/test_model_math.py
+@@ -13,7 +13,7 @@
+ 
+ 
+ def mkstate(tau=1., tilt=.4, az=0.,p=.1):
+-    return build(800.,500.,p*POWER_NORM,tilt*90.,(180.*(az+1.))%360.,60.,150.,tau)
++    return build(800.,500.,p*POWER_NORM,tilt*90.,180.+135.*az,60.,150.,tau)
+ 
+ 
+ class FakePredictor:
+@@ -38,7 +38,7 @@
+         b=ScenarioReplayBuffer(500,seed=6,validation_fraction=.25)
+         for group in ['2018-01-01','2018-01-02','2019-01-01','2019-01-02']:
+             for t in range(60):
+-                b.add(mkstate(tau=(CLOCK.horizon-t)/CLOCK.horizon),hold_action(36.),.01,
++                b.add(mkstate(tau=(CLOCK.horizon-t)/CLOCK.horizon),hold_action(36.,180.),.01,
+                       mkstate(tau=(CLOCK.horizon-t-1)/CLOCK.horizon),False,group,
+                       interval_mean_power_norm=.1)
+         a,c=b.scenario_split(.25,seed=4)
+@@ -53,8 +53,8 @@
+         for t in range(80):
+             s=mkstate(tau=(CLOCK.horizon-t)/CLOCK.horizon)
+             sn=mkstate(tau=(CLOCK.horizon-t-1)/CLOCK.horizon)
+-            real.add(s,hold_action(36.),.01,sn,False,'2019-01-01',interval_mean_power_norm=float(s[2]))
+-            model.add(s,hold_action(36.),.02,sn,False)
++            real.add(s,hold_action(36.,180.),.01,sn,False,'2019-01-01',interval_mean_power_norm=float(s[2]))
++            model.add(s,hold_action(36.,180.),.02,sn,False)
+         batch,nr,nm=mix_batches(real,model,20,.75,np.random.default_rng(4))
+         self.assertEqual((nr,nm),(15,5))
+         self.assertEqual(int(np.isclose(batch['rewards'],.02).sum()),5)
+@@ -72,7 +72,7 @@
+         self.assertAlmostEqual(float(ns[0,TAU]),0,places=6)
+         self.assertAlmostEqual(float(ns[1,TAU]),1-1/CLOCK.horizon,places=6)
+         np.testing.assert_allclose(ns[:,3],[1.,0.],atol=1e-6)
+-        np.testing.assert_allclose(azimuth(ns[:,4:6]),[178.2,181.8],atol=1e-4)
++        np.testing.assert_allclose(azimuth(ns[:,4:6]),[315.,45.],atol=1e-4)
+         self.assertTrue(np.all(valid))
+         self.assertAlmostEqual(float(r[0]),.6*POWER_NORM*CLOCK.kwh_per_w,places=6)
+ 
+diff --git a/SB3_workspace/tests/test_native_runtime.py b/SB3_workspace/tests/test_native_runtime.py
+--- a/SB3_workspace/tests/test_native_runtime.py
++++ b/SB3_workspace/tests/test_native_runtime.py
+@@ -72,7 +72,7 @@
+     b=m.replay_buffer
+     assert b.size()==3 and b.dones[:3,0].tolist()==[0.,0.,1.]
+     assert np.isclose(b.next_observations[2,0,TAU],0.) and not b.timeouts[:3].any()
+-    assert np.allclose(b.rewards[:3,0], [100*(.01-actuator_movement_cost_kwh(float((b.next_observations[i,0,3]-b.observations[i,0,3])*90), float(b.actions[i,0,1]*180))) for i in range(3)], atol=2e-6)
++    assert np.allclose(b.rewards[:3,0], [100*(.01-actuator_movement_cost_kwh(float((b.next_observations[i,0,3]-b.observations[i,0,3])*90), float(135*b.actions[i,0,1]+180 - (np.degrees(np.arctan2(float(b.observations[i,0,4]),float(b.observations[i,0,5]))) % 360)))) for i in range(3)], atol=2e-6)
+     assert any(not torch.equal(v,before[k]) for k,v in m.actor.state_dict().items())
+     assert np.isfinite(a.logger.means()['critic_loss'])
+     assert np.isfinite(a.alpha) and a.alpha>0
+@@ -114,9 +114,9 @@
+         duration_based = 30. * (abs(dt)/1.5 + abs(da)/2.) / 3.6e6
+         assert np.isclose(linear, duration_based, rtol=0, atol=1e-15)
+     assert np.isclose(actuator_movement_cost_kwh(90.,180.), .00125, atol=1e-15)
+-    # A full-domain command requires 150 s of sequential motion, within 300 s.
+-    assert np.isclose(90./1.5 + 180./2., 150.)
+-    assert 150. <= 300.
++    # A full-domain command requires 195 s of sequential motion, within 300 s.
++    assert np.isclose(90./1.5 + 270./2., 195.)
++    assert 195. <= 300.
+ 
+ 
+ def test_reference_time_grid_is_strictly_five_minutes():
+@@ -222,7 +222,7 @@
+         optimize_memory_usage=False,handle_timeout_termination=True,real_ratio=.85,model_capacity=1600,
+         reward_scale=100.,scenario_seed=17,model_seed=8,validation_fraction=.2)
+     for day in range(30):
+-        tilt,az,w=30.,359.,100.+day
++        tilt,az,w=30.,315.,100.+day
+         for t in range(195):
+             a=rng.uniform(-1,1,2).astype(np.float32)
+             z,sun=80.-t/4,30.+t
+diff --git a/MBPO_workspace/tests/test_stage5_training_recovery.py b/MBPO_workspace/tests/test_stage5_training_recovery.py
+--- a/MBPO_workspace/tests/test_stage5_training_recovery.py
++++ b/MBPO_workspace/tests/test_stage5_training_recovery.py
+@@ -12,7 +12,7 @@
+ import torch
+ 
+ from mbpo.geometry10 import (
+-    build, azimuth as decode_azimuth, target_orientation_from_action,
++    build, decode_panel_azimuth as decode_azimuth, target_orientation_from_action,
+     WEATHER_DIM, POWER_DIM,
+ )
+ from mbpo.env.pvlib_physics import actuator_movement_cost_kwh
+diff --git a/MBPO_workspace/tests/test_stage4_actuator_audit.py b/MBPO_workspace/tests/test_stage4_actuator_audit.py
+--- a/MBPO_workspace/tests/test_stage4_actuator_audit.py
++++ b/MBPO_workspace/tests/test_stage4_actuator_audit.py
+@@ -14,7 +14,7 @@
+ def _physical_env(**overrides):
+     values = dict(
+         tilt=45.0 * (1.0 + float(np.float32(0.7))),
+-        azimuth=180.0 + 180.0 * float(np.float32(0.8)),
++        azimuth=180.0 + 135.0 * float(np.float32(0.8)),
+         movement_cost_mode="geometry",
+         movement_penalty=0.01,
+         actuator_power_w=30.0,
+@@ -36,9 +36,10 @@
+     expected_delta_tilt = expected_target_tilt - env.tilt
+     assert result["target_tilt_deg"] == pytest.approx(expected_target_tilt, abs=1e-12)
+     assert result["delta_tilt_deg"] == pytest.approx(expected_delta_tilt, abs=1e-12)
+-    expected_delta_azimuth = 180.0 * float(action[1])
++    expected_target_azimuth = 180.0 + 135.0 * float(action[1])
++    expected_delta_azimuth = expected_target_azimuth - env.azimuth
+     assert result["delta_azimuth_deg"] == expected_delta_azimuth
+-    assert result["target_azimuth_deg"] == pytest.approx((env.azimuth + expected_delta_azimuth) % 360.0, abs=1e-12)
++    assert result["target_azimuth_deg"] == pytest.approx(expected_target_azimuth, abs=1e-12)
+     expected_seconds = abs(expected_delta_tilt) / 1.5 + abs(expected_delta_azimuth) / 2.0
+     assert result["movement_seconds"] == pytest.approx(expected_seconds, abs=1e-12)
+     assert result["movement_cost_kwh"] == pytest.approx(
+@@ -83,7 +84,7 @@
+     result = expected_actuator_motion(env, np.asarray([-0.5, -0.6], dtype=np.float32))
+     expected_target_tilt = 45.0 * (1.0 + float(np.float32(-0.5)))
+     expected_delta_tilt = expected_target_tilt - env.tilt
+-    expected_seconds = abs(expected_delta_tilt) / 1.5 + abs(180.0 * float(np.float32(-0.6))) / 2.0
++    expected_seconds = abs(expected_delta_tilt) / 1.5 + abs(180.0 + 135.0 * float(np.float32(-0.6)) - env.azimuth) / 2.0
+     assert result["movement_seconds"] == pytest.approx(expected_seconds, abs=1e-12)
+     assert result["movement_cost_kwh"] == 0.0
+ 
+diff --git a/geometry10_tests/test_target_action_integration.py b/geometry10_tests/test_target_action_integration.py
+--- a/geometry10_tests/test_target_action_integration.py
++++ b/geometry10_tests/test_target_action_integration.py
+@@ -10,12 +10,12 @@
+ 
+ 
+ def test_inverse_and_domain():
+-    action = action_for_target_orientation(30., 359., 72., 1.)
+-    tilt, az, dt, da = target_orientation_from_action(30., 359., action)
+-    np.testing.assert_allclose([tilt, az, dt, da], [72., 1., 42., 2.], atol=2e-6)
++    action = action_for_target_orientation(30., 315., 72., 45.)
++    tilt, az, dt, da = target_orientation_from_action(30., 315., action)
++    np.testing.assert_allclose([tilt, az, dt, da], [72., 45., 42., -270.], atol=2e-6)
+     for invalid in ([0., np.nan], [1.001, 0.], [0.]):
+         with pytest.raises(ValueError):
+-            target_orientation_from_action(30., 359., invalid)
++            target_orientation_from_action(30., 315., invalid)
+ 
+ 
+ def test_replay_rejects_checkpoint_without_action_semantics():
+diff --git a/geometry10_tests/test_schema.py b/geometry10_tests/test_schema.py
+--- a/geometry10_tests/test_schema.py
++++ b/geometry10_tests/test_schema.py
+@@ -6,7 +6,7 @@
+     solar_features, weather_features, pose_transition, SolarContext, angular_rmse_deg)
+ 
+ 
+-def state(az=359., tilt=30., tau=1., zenith=45., sun_az=90.):
++def state(az=180., tilt=30., tau=1., zenith=45., sun_az=90.):
+     return build(600.,120.,150.,tilt,az,zenith,sun_az,tau)
+ 
+ 
+@@ -41,13 +41,13 @@
+ 
+ 
+ def test_target_extremes_and_wrap():
+-    x=np.stack([state(359,89,1/195),state(1,1,2/195)])
++    x=np.stack([state(45,89,1/195),state(315,1,2/195)])
+     a=np.array([[1,1],[-1,-1]],dtype=float)
+     tilt,az,tau,dt,da,done=pose_transition(x,a,195)
+     assert np.allclose(tilt,[1,0])
+-    assert np.allclose(azimuth(az),[179,181],atol=1e-4)
++    assert np.allclose(azimuth(az),[315,45],atol=1e-4)
+     assert np.allclose(dt,[1,-1],atol=1e-5)
+-    assert np.allclose(da,[180,-180],atol=1e-5)
++    assert np.allclose(da,[270,-270],atol=1e-5)
+     assert np.allclose(tau,[0,1/195]) and done.tolist()==[True,False]
+ 
+ 
+diff --git a/geometry10_tests/test_training_numerics.py b/geometry10_tests/test_training_numerics.py
+--- a/geometry10_tests/test_training_numerics.py
++++ b/geometry10_tests/test_training_numerics.py
+@@ -95,25 +95,25 @@
+ 
+ def test_angle_wrap_and_pose_parity_dense():
+     rng=np.random.default_rng(2026); n=40000
+-    az0=rng.uniform(0,360,n); tilt0=rng.uniform(0,90,n)
+-    az0[:8]=[359.99999,0.00001,359,1,0,180,270,90]
++    az0=rng.uniform(45,315,n); tilt0=rng.uniform(0,90,n)
++    az0[:8]=[314.99999,45.00001,315,45,135,180,270,90]
+     tilt0[:8]=[0,90,89,1,90,0,45,30]
+     rem=rng.integers(1,196,n); rem[:2]=1
+     a=rng.uniform(-1,1,(n,2)).astype(np.float32); a[:4]=[[1,1],[-1,-1],[1,1],[-1,-1]]
+     states=np.stack([build(100,20,12,t,g,70,1,k/195) for t,g,k in zip(tilt0,az0,rem)])
+     tilt,pair,tau,dt,da,done=pose_transition(states,a,195)
+     expected_tilt=45*(1+a[:,0].astype(float))
+-    expected_az=(az0+a[:,1].astype(float)*180)%360
++    expected_az=180+135*a[:,1].astype(float)
+     np.testing.assert_allclose(tilt*90,expected_tilt,atol=5e-6,rtol=0)
+     np.testing.assert_allclose(pair,circular(expected_az),atol=1e-7,rtol=0)
+     np.testing.assert_allclose(dt,expected_tilt-tilt0,atol=5e-6,rtol=0)
+-    np.testing.assert_allclose(da,a[:,1].astype(float)*180,atol=1e-10,rtol=0)
++    np.testing.assert_allclose(da,expected_az-az0,atol=5e-6,rtol=0)
+     np.testing.assert_array_equal(done,rem==1)
+     np.testing.assert_allclose(tau,(rem-1)/195,atol=1e-12,rtol=0)
+     assert np.linalg.norm(circular(359.999)-circular(.001))<4e-5
+     np.testing.assert_allclose(np.linalg.norm(pair,axis=1),1,atol=1e-12)
+     cost=30*(abs(dt)/1.5+abs(da)/2)/3.6e6
+-    assert (cost>=0).all() and cost.max()<=30*(90/1.5+180/2)/3.6e6+1e-12
++    assert (cost>=0).all() and cost.max()<=30*(90/1.5+270/2)/3.6e6+1e-12
+ 
+ 
+ def test_budget_arithmetic_and_batch_fraction():
+@@ -152,9 +152,9 @@
+         s=env.reset(scenario_id=sid,realization_id=0);u=env.unwrapped
+         crossed_forward=crossed_backward=upper=lower=False
+         for i in range(env.horizon):
+-            # Start at (30,180); move through 360, reverse through 0, repeat.
++            # Start at (30,180); move between both mechanical stops.
+             direction=1. if (i//20)%2==0 else -1.
+-            a=np.array([direction,0.4*direction],np.float32)
++            a=np.array([direction,direction],np.float32)
+             old_az=float(u.azimuth)
+             tilt,pair,tau,dt,da,done=pose_transition(s[None,:],a[None,:],env.horizon)
+             n,r,terminal,info=env.step(a)
+@@ -162,13 +162,13 @@
+             np.testing.assert_allclose(n[TAU],tau[0],atol=1e-7,rtol=0)
+             assert bool(terminal)==bool(done[0])==(i==env.horizon-1)
+             new_az=float(info['azimuth'])
+-            crossed_forward |= new_az < old_az-180. and direction>0
+-            crossed_backward |= new_az > old_az+180. and direction<0
++            crossed_forward |= new_az-old_az>180. and direction>0
++            crossed_backward |= old_az-new_az>180. and direction<0
+             upper |= float(info['tilt'])==90.
+             lower |= float(info['tilt'])==0.
+             expected=actuator_movement_cost_kwh(dt[0],da[0],u.actuator_power_w,u.slew_rate_tilt_deg_s,u.slew_rate_azimuth_deg_s,u.movement_penalty)
+             assert np.isclose(info['movement_cost'],expected,atol=1e-8,rtol=0)
+-            assert np.isclose(info['energy_kwh'],info['power_dc_w']*u.interval_hours/1000.,atol=1e-10,rtol=0)
++            assert np.isclose(info['energy_kwh'],info['interval_mean_power_w']*u.interval_hours/1000.,atol=1e-10,rtol=0)
+             assert np.isclose(r,info['energy_kwh']-info['movement_cost'],atol=1e-10,rtol=0)
+             s=n
+         assert crossed_forward and crossed_backward and upper and lower
+diff --git a/MBPO_workspace/tests/test_bounded_absolute_mdp.py b/MBPO_workspace/tests/test_bounded_absolute_mdp.py
+new file mode 100644
+--- /dev/null
++++ b/MBPO_workspace/tests/test_bounded_absolute_mdp.py
+@@ -0,0 +1,146 @@
++"""Regression tests for the new joint-position MDP, no NSRDB weather required."""
++import numpy as np
++import pytest
++from mbpo.geometry10 import (
++    ACTION_SEMANTICS, AZIMUTH_MIN_DEG, AZIMUTH_MAX_DEG,
++    target_orientation_from_action, action_for_target_orientation, hold_action,
++    validate_target_actuation, validate_daylight_azimuth,
++    decode_panel_azimuth, pose_transition, build,
++)
++from mbpo.env.interval_physics import pose_at_time, recorded_midpoint_poses
++from mbpo.env.simulation_clock import CLOCK
++
++
++def test_domain_inverse_and_repeat_action():
++    rng=np.random.default_rng(20261201)
++    x=rng.uniform(-1,1,(4096,2)).astype(np.float32)
++    x[:4]=[[-1,-1],[-1,1],[1,-1],[1,1]]
++    b=rng.uniform(0,90,len(x)); g=rng.uniform(45,315,len(x))
++    tb,tg,db,dg=target_orientation_from_action(b,g,x)
++    np.testing.assert_array_equal(tb,45*(x[:,0].astype(float)+1))
++    np.testing.assert_array_equal(tg,180+135*x[:,1].astype(float))
++    np.testing.assert_allclose(action_for_target_orientation(b,g,tb,tg),x,rtol=0,atol=1e-14)
++    np.testing.assert_allclose(db,tb-b,rtol=0,atol=1e-12)
++    np.testing.assert_allclose(dg,tg-g,rtol=0,atol=1e-12)
++    for _ in range(195):
++        tb,tg,db,dg=target_orientation_from_action(tb,tg,x)
++        assert not db.any() and not dg.any()
++    for b,g in ((30.,180.),(0.,45.),(90.,315.),(42.123456,287.123456)):
++        np.testing.assert_array_equal(target_orientation_from_action(b,g,hold_action(b,g)),[b,g,0.,0.])
++    assert ACTION_SEMANTICS=='geometry10_bounded_absolute_tilt_0_90_azimuth_45_315_v1'
++    for bad in ([1.00001,0],[0,-1.00001],[np.nan,0]):
++        with pytest.raises(ValueError):target_orientation_from_action(30,180,bad)
++    with pytest.raises(ValueError):target_orientation_from_action(30,359,[0,0])
++    with pytest.raises(ValueError):action_for_target_orientation(30,180,30,0)
++
++
++def test_mechanical_path_and_full_range_duration():
++    assert validate_target_actuation('geometry',1.,30.,1.5,2.,CLOCK.control_dt_h)==195.
++    start=np.array([[0.,45.],[90.,315.]])
++    action=np.array([[1.,1.],[-1.,-1.]])
++    b,g,db,dg=target_orientation_from_action(start[:,0],start[:,1],action)
++    np.testing.assert_array_equal(dg,[270.,-270.])
++    t=(np.arange(CLOCK.substeps)+.5)*CLOCK.integration_dt_s
++    x,y=recorded_midpoint_poses(b,g,db,dg,1.5,2.)
++    for i in range(2):
++        beta,az=pose_at_time(*start[i],db[i],dg[i],t,1.5,2.)
++        np.testing.assert_allclose(x[i],beta,atol=1e-12,rtol=0)
++        np.testing.assert_allclose(y[i],az,atol=1e-12,rtol=0)
++    assert y.min()>=45 and y.max()<=315
++    assert (np.diff(y[0])>=0).all() and (np.diff(y[1])<=0).all()
++    assert y[0,-1]==315 and y[1,-1]==45
++    # The circular shortcut through north is physically prohibited.
++    with pytest.raises(ValueError):pose_at_time(30,315,0,90,t,1.5,2.)
++    with pytest.raises(ValueError):recorded_midpoint_poses(30,45,0,90,1.5,2.)
++    with pytest.raises(ValueError):validate_target_actuation('geometry',1.,30.,1.5,1.,CLOCK.control_dt_h)
++
++
++def test_real_fake_geometry_parity_at_edges():
++    rng=np.random.default_rng(17)
++    n=4096
++    b=rng.uniform(0,90,n);g=rng.uniform(45,315,n)
++    b[:4]=[0,90,0,90];g[:4]=[45,315,315,45]
++    remaining=rng.integers(1,CLOCK.horizon+1,n)
++    a=rng.uniform(-1,1,(n,2)).astype(np.float32)
++    a[:4]=[[1,1],[-1,-1],[1,-1],[-1,1]]
++    states=np.stack([build(120.,40.,20.,x,y,60.,100.,r/CLOCK.horizon) for x,y,r in zip(b,g,remaining)])
++    tb,tg,db,dg=target_orientation_from_action(b,g,a)
++    bn,gn,tau,dtn,dgn,done=pose_transition(states,a,CLOCK.horizon)
++    np.testing.assert_allclose(bn*90,tb,rtol=0,atol=1e-10)
++    np.testing.assert_allclose(decode_panel_azimuth(gn),tg,rtol=0,atol=1e-10)
++    np.testing.assert_allclose(dtn,db,rtol=0,atol=5e-6)
++    np.testing.assert_allclose(dgn,dg,rtol=0,atol=5e-6)
++    np.testing.assert_array_equal(done,remaining==1)
++    np.testing.assert_allclose(tau,(remaining-1)/CLOCK.horizon)
++    # Real motor energy and decoded-observation synthetic motor energy agree
++    # up to representation roundoff, not an arbitrary learned reward term.
++    c=30*(np.abs(db)/1.5+np.abs(dg)/2)/3.6e6
++    ch=30*(np.abs(dtn)/1.5+np.abs(dgn)/2)/3.6e6
++    np.testing.assert_allclose(c,ch,atol=1e-10,rtol=0)
++
++
++def test_bounded_telemetry_never_unwraps():
++    from PV_experiments.representation.motion_diagnostics import bounded_azimuth_path
++    path=np.array([45.,315.,180.,45.]);travel=np.diff(np.r_[180.,path])
++    np.testing.assert_array_equal(bounded_azimuth_path(path,travel,180.),path)
++    with pytest.raises(ValueError):bounded_azimuth_path(path,travel+360,180.)
++    with pytest.raises(ValueError):bounded_azimuth_path(path+360,travel,180.)
++
++
++def test_daylight_contract_is_not_an_action_filter():
++    validate_daylight_azimuth([60,91,89],[180,0,58])
++    with pytest.raises(ValueError):validate_daylight_azimuth([60],[350])
++    # Every mechanically feasible target remains admissible; the true front
++    # surface power model, rather than a hard-coded policy, determines reward.
++    assert target_orientation_from_action(30,180,[1,-1])[1]==45
++
++
++def test_pvlib_site_daylight_coverage_and_monofacial_beam():
++    # Requires the project's existing pvlib dependency. No train/test weather
++    # is accessed: deterministic ephemeris alone verifies the chosen sector.
++    import pandas as pd
++    import pvlib
++    loc=pvlib.location.Location(40.72,-74.01,tz='UTC')
++    ts=pd.date_range('2024-01-01','2025-01-01',freq='5min',tz='UTC',inclusive='left')
++    sp=loc.get_solarposition(ts)
++    validate_daylight_azimuth(sp.zenith,sp.azimuth)
++    day=sp.loc[sp.zenith<90,'azimuth']
++    assert day.size>0 and day.min()>AZIMUTH_MIN_DEG and day.max()<AZIMUTH_MAX_DEG
++    # Correct azimuth convention, no direct-beam energy on the reverse side.
++    # 90-degree tilt and sunrise-side sun have genuinely opposite normals.
++    front=pvlib.irradiance.get_total_irradiance(90,90,80,90,800,250,100,albedo=.2,model='isotropic')
++    rear=pvlib.irradiance.get_total_irradiance(90,270,80,90,800,250,100,albedo=.2,model='isotropic')
++    assert front['poa_direct']==pytest.approx(800*np.sin(np.deg2rad(80)))
++    assert rear['poa_direct']==0.
++    assert front['poa_global']>rear['poa_global']>=0
++
++
++def test_actual_counterfactual_catalog_and_astronomical_command():
++    import importlib
++    from types import SimpleNamespace
++    from mbpo.env.baseline_contract import astronomical_action
++    from PV_experiments.scientific_checks import ACTIONS
++    from pvlib.irradiance import aoi_projection
++    module=importlib.import_module('MBPO_workspace.workflows.06_model_validation')
++    state=build(300,100,60,37.,251.,55.,247.,1.)
++    probes=dict(module._counterfactual_actions(np.array([.1,.2],np.float32),state))
++    assert tuple(probes)==ACTIONS
++    for a in probes.values():assert np.shape(a)==(2,) and np.all(np.abs(a)<=1)
++    hold=probes['hold'];b,g,db,dg=target_orientation_from_action(37.,251.,hold)
++    np.testing.assert_allclose([b,g,db,dg],[37.,251.,0.,0.],atol=1e-5,rtol=0)
++    for name in ('tilt_positive','tilt_negative'):
++        assert probes[name][1]==hold[1]
++    for name in ('azimuth_positive','azimuth_negative','azimuth_upper_bound','azimuth_lower_bound'):
++        assert probes[name][0]==hold[0]
++    assert probes['azimuth_upper_bound'][1]==1 and probes['azimuth_lower_bound'][1]==-1
++    # Same controller for periodic and Monte Carlo evaluation; true pvlib
++    # alignment, fixed mechanical path and exact darkness hold.
++    for zen,az in ((89.,60.),(40.,180.),(89.,300.),(110.,15.)):
++        env=SimpleNamespace(tilt=37.,azimuth=251.,current_time=None,
++                            _solar_position=lambda _:SimpleNamespace(zenith=zen,azimuth=az))
++        a=astronomical_action(env)
++        t,g,dt,dg=target_orientation_from_action(env.tilt,env.azimuth,a)
++        if zen>=90:np.testing.assert_array_equal([t,g,dt,dg],[37.,251.,0.,0.])
++        else:
++            np.testing.assert_allclose([t,g],[zen,az],atol=1e-10)
++            assert aoi_projection(t,g,zen,az)==pytest.approx(1.,abs=1e-12)

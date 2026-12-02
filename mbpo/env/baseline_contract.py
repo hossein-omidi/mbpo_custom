@@ -28,7 +28,7 @@ def astronomical_action(env):
 
     sun = env._solar_position(env.current_time)
     if sun.zenith >= 90.0:
-        return hold_action(env.tilt)
+        return hold_action(env.tilt, env.azimuth)
     tilt, azimuth = dual_axis_tracking_targets(sun.zenith, sun.azimuth)
     return action_for_target_orientation(env.tilt, env.azimuth, tilt, azimuth)
 
@@ -115,7 +115,7 @@ def validate_paired_reference_group(group, *, require_oracle=False):
         raise ValueError('Invalid fixed-mount orientation')
 
     from mbpo.geometry10 import ACTION_SEMANTICS, hold_action
-    command = (hold_action(initial[0]) if fixed['infos'][0].get('action_semantics') == ACTION_SEMANTICS
+    command = (hold_action(initial[0], initial[1]) if fixed['infos'][0].get('action_semantics') == ACTION_SEMANTICS
                else np.zeros(2))
     for t in range(n):
         if not np.allclose(

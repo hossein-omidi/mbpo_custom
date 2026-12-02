@@ -253,7 +253,7 @@ def test_stage2_native_replay_history_survives_eviction_and_checkpoint():
     s = build(400., 80., 200., 30., 180., 60., 170., 1.)
     sn = build(402., 81., 200., 30., 180., 59.9, 170.2,
                (CLOCK.horizon-1)/CLOCK.horizon)
-    action = np.asarray(hold_action(30.), np.float32)
+    action = np.asarray(hold_action(30.,180.), np.float32)
     gross = 200.*CLOCK.kwh_per_w
     start = date(2020, 1, 1)
     def add(i):

@@ -253,6 +253,9 @@ def inspect_training_run(cfg,algorithm,seed,root=PROJECT_ROOT):
     meta=read_json(p)
     if meta.get('seed')!=seed or meta.get('algorithm')!=algorithm or meta.get('run_schema')!=3:
         raise ValueError(f'Run metadata identity mismatch: {p}')
+    from mbpo.geometry10 import ACTION_SEMANTICS
+    if cfg.get('training_runtime') is not None and meta.get('action_semantics') != ACTION_SEMANTICS:
+        raise ValueError(f'Run uses an incompatible action contract: {d}. Use a fresh experiment name.')
     if meta.get('observation_mode')!=MODE or meta.get('state_dim')!=STATE_DIM:
         raise ValueError(f'Run uses an incompatible observation contract: {d}. Use a fresh experiment name.')
     identity_path=d/'training_identity.json'

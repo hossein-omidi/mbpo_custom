@@ -6,7 +6,7 @@ from mbpo.geometry10 import (MODE, STATE_DIM, TAU, PANEL_AZ, SOLAR, WEATHER_DIM,
     solar_features, weather_features, pose_transition, SolarContext, angular_rmse_deg)
 
 
-def state(az=359., tilt=30., tau=1., zenith=45., sun_az=90.):
+def state(az=180., tilt=30., tau=1., zenith=45., sun_az=90.):
     return build(600.,120.,150.,tilt,az,zenith,sun_az,tau)
 
 
@@ -41,13 +41,13 @@ def test_night_and_terminal():
 
 
 def test_target_extremes_and_wrap():
-    x=np.stack([state(359,89,1/195),state(1,1,2/195)])
+    x=np.stack([state(45,89,1/195),state(315,1,2/195)])
     a=np.array([[1,1],[-1,-1]],dtype=float)
     tilt,az,tau,dt,da,done=pose_transition(x,a,195)
     assert np.allclose(tilt,[1,0])
-    assert np.allclose(azimuth(az),[179,181],atol=1e-4)
+    assert np.allclose(azimuth(az),[315,45],atol=1e-4)
     assert np.allclose(dt,[1,-1],atol=1e-5)
-    assert np.allclose(da,[180,-180],atol=1e-5)
+    assert np.allclose(da,[270,-270],atol=1e-5)
     assert np.allclose(tau,[0,1/195]) and done.tolist()==[True,False]
 
 

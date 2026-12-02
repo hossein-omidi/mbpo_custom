@@ -12,7 +12,7 @@ import pytest
 import torch
 
 from mbpo.geometry10 import (
-    build, azimuth as decode_azimuth, target_orientation_from_action,
+    build, decode_panel_azimuth as decode_azimuth, target_orientation_from_action,
     WEATHER_DIM, POWER_DIM,
 )
 from mbpo.env.pvlib_physics import actuator_movement_cost_kwh

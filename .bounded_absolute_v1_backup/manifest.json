@@ -1,0 +1,118 @@
+{
+  "mbpo/geometry10.py": {
+    "existed": true,
+    "after_sha256": "6559b64d30116c4d7130a0b617815cc55a0c880e5250dcac3d3691c1ea26452d"
+  },
+  "mbpo/env/pv_tracking.py": {
+    "existed": true,
+    "after_sha256": "e8e373a17808364614199c745807214a0366327d54f1766834bae594d9650db0"
+  },
+  "mbpo/env/pvlib_physics.py": {
+    "existed": true,
+    "after_sha256": "99cde09b238430a2a01ed71000e3c1f9619a5f029b801a7d90f02ca46bc4cbc6"
+  },
+  "SAC_workspace/src/environment/environment.py": {
+    "existed": true,
+    "after_sha256": "ac0d891224f7fe698159d46248c89455ce40a889f071e6b5fc52a72218aef0a0"
+  },
+  "SB3_workspace/env.py": {
+    "existed": true,
+    "after_sha256": "49b8e1f759e49e9bbe053b60335cbd2961fa1f5489c6393518936c626a9ce565"
+  },
+  "mbpo/env/interval_physics.py": {
+    "existed": true,
+    "after_sha256": "db246a6a7c6d10a36398a4bc007ab24e28670f565af221c2626b3764f486c918"
+  },
+  "mbpo/env/baseline_contract.py": {
+    "existed": true,
+    "after_sha256": "76f724e2aa5d09ea487e3f8b9f98bc8b296fd65aaf670d85ebeae81c3bc7ae35"
+  },
+  "SAC_workspace/src/evaluation/evaluation.py": {
+    "existed": true,
+    "after_sha256": "2c5cc317712c3b1b29452953ded68d36cd4150db6345ae3efc3ae7ba412205cb"
+  },
+  "SAC_workspace/src/training/experiment_protocol.py": {
+    "existed": true,
+    "after_sha256": "885c214d809dcdd16cf70c8828a69a83bc5b35194cad250fe70d6b57e6ee56a5"
+  },
+  "MBPO_workspace/workflows/09_monte_carlo_evaluate.py": {
+    "existed": true,
+    "after_sha256": "5f61fc880b9f7065011a4d3321dcbb6d24f91e4ee6ada7ed994880979ad15367"
+  },
+  "PostProcessing_MC_patch/tools/verify_mc_environment.py": {
+    "existed": true,
+    "after_sha256": "0d109db41b586eb1ae7694470c1e9ef5154d28160221641d78ce038ffe2a8e1f"
+  },
+  "geometry10_multirate_v1/verify_convergence.py": {
+    "existed": true,
+    "after_sha256": "db3922d7070c32177c827b3441b216580bce5bf949811116a0ad3cee946026a5"
+  },
+  "PV_experiments/representation/trajectories.py": {
+    "existed": true,
+    "after_sha256": "1a4458d4a04ad17f54464b871d624acf1d6eb087337bf402a1b3c79ced8848e8"
+  },
+  "MBPO_workspace/workflows/06_model_validation.py": {
+    "existed": true,
+    "after_sha256": "c68fbd4a98953ec5c32adf6621804337503df861b551c54fac3ae5eeaa875e0a"
+  },
+  "PV_experiments/scientific_checks.py": {
+    "existed": true,
+    "after_sha256": "c46dfc81e80acb4541b19a33e867a2ae191093750fbcc1e0f1dd4422f6fccf58"
+  },
+  "mbpo/audit_release.py": {
+    "existed": true,
+    "after_sha256": "bb7b513eab89487dab6339b6c2abc1721c6d6f8ea49eb38da8efb0aef3d86c63"
+  },
+  "PV_experiments/core.py": {
+    "existed": true,
+    "after_sha256": "058ebb98f58f326d271692786406cb1d5eaf9a5c54a541f3ad5946e9887566e4"
+  },
+  "PV_experiments/representation/motion_diagnostics.py": {
+    "existed": true,
+    "after_sha256": "c7fd715e0e370f23aa1746a607169cd098c528bf6a837ed96dff404039de351d"
+  },
+  "SB3_workspace/tests/test_multirate_physics.py": {
+    "existed": true,
+    "after_sha256": "aedce96baa701148b13221d4b041564686704ef8ca6f05dae56af2d09f5bc6c7"
+  },
+  "MBPO_workspace/tests/test_stage7_native_model_connection.py": {
+    "existed": true,
+    "after_sha256": "3d1eab97191426ff0ae4af139af836831caccad91e27b41f7ac8e30ae4f7839e"
+  },
+  "MBPO_workspace/tests/test_stage2_acceptance.py": {
+    "existed": true,
+    "after_sha256": "e0f1493cfa60632880a69ab26674061d40a51dddb953d437d09e9b102242c480"
+  },
+  "MBPO_workspace/tests/test_model_math.py": {
+    "existed": true,
+    "after_sha256": "b565cd34e8b7d8fe48a82468b299101706b4d7346bcb33a1b2cf5bbcb05f18e7"
+  },
+  "SB3_workspace/tests/test_native_runtime.py": {
+    "existed": true,
+    "after_sha256": "7431ae8c899746563b2f8598f2a24c211f971b2e186698c2d366be72536c07ce"
+  },
+  "MBPO_workspace/tests/test_stage5_training_recovery.py": {
+    "existed": true,
+    "after_sha256": "6ddc81cf19244df68e12a5936b916416f87e9d0baf882bf846b63ed513cd5225"
+  },
+  "MBPO_workspace/tests/test_stage4_actuator_audit.py": {
+    "existed": true,
+    "after_sha256": "c5cb08279cecf85ec006484f903a99c41fca6f994a11c1e367dcaffef4aa1803"
+  },
+  "geometry10_tests/test_target_action_integration.py": {
+    "existed": true,
+    "after_sha256": "02f4fb7e2bc8fd9cb4ec097c99fead3e8f71af9523a758ad9cf6adec31a90493"
+  },
+  "geometry10_tests/test_schema.py": {
+    "existed": true,
+    "after_sha256": "1b175b67f4f335467cc0ac1d4984fecc4289d668202a90c272747134fb178746"
+  },
+  "geometry10_tests/test_training_numerics.py": {
+    "existed": true,
+    "after_sha256": "a5af62e878b613f56462c5474d381fbb98fc4135b3d08e371bb6d6098824895e"
+  },
+  "MBPO_workspace/tests/test_bounded_absolute_mdp.py": {
+    "existed": false,
+    "after_sha256": "f250232add5a7258beb903f39eda3aa78c4c48e7ab0d42042ab5db9ead06aba3"
+  }
+}

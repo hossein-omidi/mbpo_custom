@@ -48,7 +48,7 @@ def _controller_action(env, method, agent):
     from mbpo.geometry10 import hold_action
     from mbpo.env.baseline_contract import astronomical_action
     if method=='sac': return agent.act(env.state,deterministic=True)
-    if method=='fixed_no_motion': return hold_action(env.unwrapped.tilt)
+    if method=='fixed_no_motion': return hold_action(env.unwrapped.tilt, env.unwrapped.azimuth)
     if method=='dual_axis_slew_limited': return astronomical_action(env.unwrapped)
     raise ValueError(f'Unknown controller {method}')
 

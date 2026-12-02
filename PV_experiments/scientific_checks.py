@@ -9,7 +9,7 @@ import pandas as pd
 
 METHODS=('fixed_no_motion','sun_tracking','sac','mbpo')
 FIELDS=('gross_kwh','movement_kwh','net_kwh')
-ACTIONS=('policy','hold','tilt_positive','tilt_negative','azimuth_positive','azimuth_negative','diagonal_positive','diagonal_negative','azimuth_halfturn_positive','azimuth_halfturn_negative')
+ACTIONS=('policy','hold','tilt_positive','tilt_negative','azimuth_positive','azimuth_negative','diagonal_positive','diagonal_negative','azimuth_upper_bound','azimuth_lower_bound')
 CHANNELS=('dni_norm','dhi_norm','power_norm','interval_mean_power_norm')
 
 

@@ -10,12 +10,12 @@ from mbpo.geometry10 import action_for_target_orientation, target_orientation_fr
 
 
 def test_inverse_and_domain():
-    action = action_for_target_orientation(30., 359., 72., 1.)
-    tilt, az, dt, da = target_orientation_from_action(30., 359., action)
-    np.testing.assert_allclose([tilt, az, dt, da], [72., 1., 42., 2.], atol=2e-6)
+    action = action_for_target_orientation(30., 315., 72., 45.)
+    tilt, az, dt, da = target_orientation_from_action(30., 315., action)
+    np.testing.assert_allclose([tilt, az, dt, da], [72., 45., 42., -270.], atol=2e-6)
     for invalid in ([0., np.nan], [1.001, 0.], [0.]):
         with pytest.raises(ValueError):
-            target_orientation_from_action(30., 359., invalid)
+            target_orientation_from_action(30., 315., invalid)
 
 
 def test_replay_rejects_checkpoint_without_action_semantics():
