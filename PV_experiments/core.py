@@ -321,7 +321,7 @@ def job_output(cfg,kind,seed=None,root=PROJECT_ROOT):
     return experiment_dir(cfg,root)/'logs'/f'{name}.log'
 
 
-def execute(cfg,kind,command,*,root=PROJECT_ROOT,seed=None,dry_run=False):
+def execute(cfg,kind,command,*,root=PROJECT_ROOT,seed=None,dry_run=False,manager_lock_fd=None):
     """Invoke a verified existing CLI, streaming output and recording a job manifest."""
     if not all(isinstance(x,str) and x for x in command):raise TypeError('Invalid argument vector')
     if command[0]!=sys.executable or command[1:2]!=['-m']:
@@ -334,10 +334,10 @@ def execute(cfg,kind,command,*,root=PROJECT_ROOT,seed=None,dry_run=False):
     key=log.stem
     job_path=directory/'jobs'/f'{key}.json'
     with exclusive_lock(job_path.with_suffix('.lock')) as lock_fd:
-        return _execute_locked(cfg,kind,command,root,seed,directory,log,job_path,lock_fd)
+        return _execute_locked(cfg,kind,command,root,seed,directory,log,job_path,lock_fd,manager_lock_fd=manager_lock_fd)
 
 
-def _execute_locked(cfg,kind,command,root,seed,directory,log,job_path,lock_fd):
+def _execute_locked(cfg,kind,command,root,seed,directory,log,job_path,lock_fd,manager_lock_fd=None):
     status={'schema':SCHEMA,'kind':kind,'seed':seed,'experiment':cfg['name'],
             'command':command,'status':'running','started_utc':utcnow(),
             'log_relative_path':log.relative_to(directory).as_posix()}
@@ -352,8 +352,10 @@ def _execute_locked(cfg,kind,command,root,seed,directory,log,job_path,lock_fd):
                 child_env['PV_AUDIT_EXPECTED_DATASET']=canonical(cfg['dataset_identity'])
                 from mbpo.audit_support import sha_file
                 child_env['PV_AUDIT_EXPECTED_CONVERGENCE']=sha_file(root/'multirate_convergence.json')
+            # Keep BOTH lock descriptions alive in the native child.
+            inherited=(lock_fd,) if manager_lock_fd is None else (lock_fd,manager_lock_fd)
             proc=subprocess.Popen(command,cwd=root,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-                                  text=True,bufsize=1,pass_fds=(lock_fd,),env=child_env)
+                                  text=True,bufsize=1,pass_fds=inherited,env=child_env)
             assert proc.stdout is not None
             for line in proc.stdout:
                 print(line,end='',flush=True)

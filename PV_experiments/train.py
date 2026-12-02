@@ -7,7 +7,7 @@ from __future__ import annotations
 from mbpo.audit_support import exclusive_lock, physical_preflight_identity
 from mbpo.env.simulation_clock import CLOCK
 from mbpo.geometry10 import MODE, STATE_DIM
-import argparse,sys
+import argparse,sys,os
 from pathlib import Path
 from .core import (PROJECT_ROOT,base_path,initialize_experiment,load_experiment,
                    parse_seeds,selected_seeds,run_path,inspect_training_run,
@@ -39,14 +39,125 @@ def train_plan(args,root=PROJECT_ROOT,dry_run=False):
     return cfg,selected
 
 
+
+# PV_PARALLEL_V1: execution-only controls, never change the scientific settings.
+def _parallel_options():
+    def positive(name, default):
+        value = int(os.environ.get(name, str(default)))
+        if value < 1:
+            raise ValueError(f'{name} must be a positive integer')
+        return value
+    jobs = positive('PV_PARALLEL_JOBS', 1)
+    if jobs == 1:
+        return 1, None, None, None
+    if jobs > 64:
+        raise ValueError('PV_PARALLEL_JOBS must be <= 64')
+    threads = positive('PV_THREADS_PER_JOB', 2)
+    ram = positive('PV_JOB_RAM_GIB', 3)
+    reserve = positive('PV_RAM_RESERVE_GIB', 4)
+    # Set once in the manager before any child or worker thread starts.
+    for key in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS',
+                'NUMEXPR_NUM_THREADS', 'BLIS_NUM_THREADS'):
+        os.environ[key] = str(threads)
+    os.environ['OMP_DYNAMIC'] = 'FALSE'
+    os.environ['MKL_DYNAMIC'] = 'FALSE'
+    return jobs, threads, ram, reserve
+
+
+def _resource_limits():
+    # Linux affinity plus the visible cgroup-v2 ancestors (Ubuntu/WSL).
+    # This is a conservative admission estimate, not a hard memory limit.
+    cpus = float(len(os.sched_getaffinity(0)))
+    meminfo = Path('/proc/meminfo').read_text()
+    available = int(next(line.split()[1] for line in meminfo.splitlines()
+                         if line.startswith('MemAvailable:'))) * 1024
+    mount = Path('/sys/fs/cgroup')
+    rel = next((line.split(':', 2)[2] for line in
+                Path('/proc/self/cgroup').read_text().splitlines()
+                if line.startswith('0::')), '/')
+    group = mount / rel.lstrip('/')
+    if not group.is_dir():
+        group = mount
+    for directory in (group, *group.parents):
+        if directory != mount and mount not in directory.parents:
+            break
+        cpu_file = directory / 'cpu.max'
+        if cpu_file.is_file():
+            quota, period = cpu_file.read_text().split()
+            if quota != 'max':
+                cpus = min(cpus, int(quota) / int(period))
+        limit, current = directory / 'memory.max', directory / 'memory.current'
+        if limit.is_file() and current.is_file():
+            value = limit.read_text().strip()
+            if value != 'max':
+                available = min(available, max(0, int(value) - int(current.read_text())))
+    return cpus, available / (1024 ** 3)
+
+
+def _admit_parallel(jobs, threads, ram, reserve):
+    cpus, available = _resource_limits()
+    if jobs * threads > cpus:
+        raise RuntimeError(f'Parallel plan needs {jobs * threads} nominal threads; '
+                           f'visible CPU budget is {cpus:g}. Reduce jobs or threads.')
+    if jobs * ram + reserve > available:
+        raise RuntimeError(f'Parallel plan estimates {jobs * ram + reserve} GiB including reserve; '
+                           f'only {available:.2f} GiB available. Reduce jobs; '
+                           'measure actual peak memory before changing the estimate.')
+    print(f'[parallel] {jobs} workers x {threads} threads; '
+          f'visible CPU budget={cpus:g}; available RAM={available:.2f} GiB; '
+          f'estimated {ram} GiB/job + {reserve} GiB reserve', flush=True)
+
+
+def _dispatch_parallel(tasks, worker, jobs):
+    """Only the manager uses threads; each worker invokes the native subprocess.
+
+    At most jobs tasks are submitted. On failure, stop launching new jobs,
+    allow already-running jobs to finish, then propagate a nonzero failure.
+    """
+    from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+    queue = iter(tasks)
+    failures = []
+    with ThreadPoolExecutor(max_workers=jobs, thread_name_prefix='pv-job') as pool:
+        active = {}
+        def submit_one():
+            try:
+                task = next(queue)
+            except StopIteration:
+                return False
+            active[pool.submit(worker, task)] = task
+            return True
+        for _ in range(jobs):
+            if not submit_one():
+                break
+        while active:
+            done, _ = wait(active, return_when=FIRST_COMPLETED)
+            for future in done:
+                task = active.pop(future)
+                try:
+                    future.result()
+                except Exception as exc:
+                    failures.append((task[:2], exc))
+                    print(f'[parallel] FAILED {task[:2]}: {exc}; '
+                          'no new tasks will start; draining active jobs.', flush=True)
+            if not failures:
+                while len(active) < jobs and submit_one():
+                    pass
+    if failures:
+        details = '; '.join(f'{label}: {error}' for label, error in failures)
+        raise RuntimeError(f'Parallel training failed: {details}. '
+                           'Completed runs are retained. Inspect logs; resume only compatible checkpoints.') from failures[0][1]
+
+
 def run(args,root=PROJECT_ROOT):
     require_cpu_runtime(args.device or 'cpu')
     if args.dry_run: return _run_locked(args,root)
-    with exclusive_lock(base_path(args.name,root).parent/('.'+args.name+'.training.lock')):
-        return _run_locked(args,root)
+    with exclusive_lock(base_path(args.name,root).parent/('.'+args.name+'.training.lock')) as manager_lock_fd:
+        return _run_locked(args,root,manager_lock_fd=manager_lock_fd)
 
 
-def _run_locked(args,root=PROJECT_ROOT):
+def _run_locked(args,root=PROJECT_ROOT,manager_lock_fd=None):
+    requested_jobs,threads,ram,reserve=_parallel_options()
+    lock_kw={} if manager_lock_fd is None else {"manager_lock_fd":manager_lock_fd}
     cfg,seeds=train_plan(args,root,dry_run=args.dry_run)
     print(f"Experiment: {cfg['name']} | seeds={seeds} | epochs={cfg['epochs']} | "
           f"uncertainty SHA256={cfg['uncertainty_sha256'][:16]}…",flush=True)
@@ -72,45 +183,62 @@ def _run_locked(args,root=PROJECT_ROOT):
         if not verified and not args.skip_verification:
             command=[sys.executable,'-m','PostProcessing_MC_patch.tools.verify_mc_environment',
                      '--uncertainty-spec',str(frozen),'--out',str(audit)]
-            execute(cfg,'physical_preflight',command,root=root)
+            execute(cfg,'physical_preflight',command,root=root,**lock_kw)
             data=read_json(audit)
             if data.get('status')!='passed': raise RuntimeError('Physical preflight did not pass')
             if data.get('audit_identity')!=identity: raise RuntimeError('Preflight source/dataset identity changed')
         else:print('Preflight already passed; reusing verified environment audit.',flush=True)
-    for seed in seeds:
-        for algorithm in ('sac','mbpo'):
-            state,meta=inspect_training_run(cfg,algorithm,seed,root)
-            if pause_after is not None and state=='incomplete' and meta and meta.get('training_status')=='paused' and meta.get('final_epoch')==pause_after:
-                print(f'SKIP already paused: {algorithm} seed {seed}',flush=True)
-                continue
-            if state=='completed':
-                print(f'SKIP completed: {algorithm} seed {seed}',flush=True)
-                continue
-            directory=run_path(cfg,algorithm,seed,root)
-            cmd=[sys.executable,'-m','MBPO_workspace.workflows.08_monte_carlo_train',
-                 '--algorithm',algorithm,'--uncertainty-spec',str(frozen),
-                 '--run-dir',str(directory),'--seed',str(seed),'--epochs',str(cfg['epochs']),
-                 '--device',cfg['device']]
-            if pause_after is not None:cmd+=['--pause-after',str(pause_after)]
-            if algorithm=='mbpo':cmd+=command_override(cfg)
-            if state=='incomplete':
-                if not args.resume:
-                    raise RuntimeError(f'{algorithm} seed {seed} has incomplete files at {directory}. '
-                                       'Use --resume with matching latest.pt or inspect the failed run; no files were deleted.')
-                required=[directory/name for name in (
-                    'latest.pt','run_metadata.json','training_identity.json',
-                    'scenario_split.json','config.json','resolved_mdp.json')]
-                missing=[str(path) for path in required if not path.is_file()]
-                if missing:
-                    raise RuntimeError('Cannot safely resume an incomplete run; missing committed provenance/checkpoint files: '+', '.join(missing))
-                ck=directory/'latest.pt';require_files([ck]);cmd+=['--resume',str(ck)]
-            execute(cfg,f'train_{algorithm}',cmd,seed=seed,root=root,dry_run=args.dry_run)
-            if not args.dry_run:
-                after,meta=inspect_training_run(cfg,algorithm,seed,root)
-                if pause_after is not None:
-                    if after!='incomplete' or not meta or meta.get('training_status')!='paused' or meta.get('final_epoch')!=pause_after:
-                        raise RuntimeError(f'{algorithm} seed {seed}: no committed pause boundary')
-                elif after!='completed':raise RuntimeError(f'{algorithm} seed {seed}: workflow returned success without completed run metadata')
+    def plan_job(algorithm,seed):
+        state,meta=inspect_training_run(cfg,algorithm,seed,root)
+        if pause_after is not None and state=='incomplete' and meta and meta.get('training_status')=='paused' and meta.get('final_epoch')==pause_after:
+            print(f'SKIP already paused: {algorithm} seed {seed}',flush=True)
+            return None
+        if state=='completed':
+            print(f'SKIP completed: {algorithm} seed {seed}',flush=True)
+            return None
+        directory=run_path(cfg,algorithm,seed,root)
+        cmd=[sys.executable,'-m','MBPO_workspace.workflows.08_monte_carlo_train',
+             '--algorithm',algorithm,'--uncertainty-spec',str(frozen),
+             '--run-dir',str(directory),'--seed',str(seed),'--epochs',str(cfg['epochs']),
+             '--device',cfg['device']]
+        if pause_after is not None:cmd+=['--pause-after',str(pause_after)]
+        if algorithm=='mbpo':cmd+=command_override(cfg)
+        if state=='incomplete':
+            if not args.resume:
+                raise RuntimeError(f'{algorithm} seed {seed} has incomplete files at {directory}. '
+                                   'Use --resume with matching latest.pt or inspect the failed run; no files were deleted.')
+            required=[directory/name for name in (
+                'latest.pt','run_metadata.json','training_identity.json',
+                'scenario_split.json','config.json','resolved_mdp.json')]
+            missing=[str(path) for path in required if not path.is_file()]
+            if missing:
+                raise RuntimeError('Cannot safely resume an incomplete run; missing committed provenance/checkpoint files: '+', '.join(missing))
+            ck=directory/'latest.pt';require_files([ck]);cmd+=['--resume',str(ck)]
+        return algorithm,seed,cmd
+
+    def run_job(task):
+        algorithm,seed,cmd=task
+        execute(cfg,f'train_{algorithm}',cmd,seed=seed,root=root,dry_run=args.dry_run,**lock_kw)
+        if not args.dry_run:
+            after,meta=inspect_training_run(cfg,algorithm,seed,root)
+            if pause_after is not None:
+                if after!='incomplete' or not meta or meta.get('training_status')!='paused' or meta.get('final_epoch')!=pause_after:
+                    raise RuntimeError(f'{algorithm} seed {seed}: no committed pause boundary')
+            elif after!='completed':raise RuntimeError(f'{algorithm} seed {seed}: workflow returned success without completed run metadata')
+
+    pairs=[(algorithm,seed) for seed in seeds for algorithm in ('sac','mbpo')]
+    if requested_jobs > 1 and not args.dry_run:
+        # Longer MBPO jobs first to reduce the tail of the makespan.
+        pairs.sort(key=lambda pair: pair[0] != 'mbpo')
+    tasks=[task for algorithm,seed in pairs if (task:=plan_job(algorithm,seed)) is not None]
+    jobs=min(requested_jobs,len(tasks))
+    if requested_jobs > 1 and jobs and not args.dry_run:
+        _admit_parallel(jobs,threads,ram,reserve)
+    if jobs > 1 and not args.dry_run:
+        _dispatch_parallel(tasks,run_job,jobs)
+    else:
+        for task in tasks:
+            run_job(task)
     if pause_after is not None:
         print('Pause plan complete. Resume using the same experiment name and --resume (omit --pause-after).',flush=True)
         return
