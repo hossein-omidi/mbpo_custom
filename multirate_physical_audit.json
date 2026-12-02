@@ -15,7 +15,7 @@
       "weather_reconstruction": "point_linear_closure_residual_v1"
     },
     "dataset": {
-      "nsrdb_manifest_sha256": "ca2e08174a70ab43d4a3e3baa7fa9ff03b66d6396c2b2870296c36fe27583a99",
+      "nsrdb_manifest_sha256": "044700979cbfc49e6b733504b9aec96e7e6e51b9454794f8ff8f1b27a0da378c",
       "nsrdb_source_contract": "local_csv_utc_native_5min_no_data_synthesis",
       "nsrdb_year_count": 7,
       "nsrdb_year_file_sha256": {
@@ -28,7 +28,7 @@
         "2024": "27627b82bb199dfd19e563070a078b9efb449371ceb07334080449d32403241d"
       }
     },
-    "multirate_convergence_report_sha256": "6eaaf0c3a1e13332088eeb06ae71a4ee4411443f07582141912a274ee6a22a13",
+    "multirate_convergence_report_sha256": "c9f18e2d6a4785ae9e659a4b932476776fc6e56ca97aaf743368584cce1db809",
     "physical_preflight_script_sha256": "0d109db41b586eb1ae7694470c1e9ef5154d28160221641d78ce038ffe2a8e1f",
     "runtime": {
       "dependencies": {
@@ -92,7 +92,7 @@
     "weather_dt_s": 300,
     "weather_reconstruction": "point_linear_closure_residual_v1"
   },
-  "convergence_certificate_sha256": "708c48886a76a1b9674d38764036bada1c9c13ca389bcc42adb108043adc2181",
+  "convergence_certificate_sha256": "0c750537d6572c376cfa6463550d1091824bcd992e68b0f677bd2634e66dc134",
   "convergence_scenario_coverage": {
     "diffuse_fraction_max": 0.9955689417416971,
     "diffuse_fraction_min": 0.11836485724985998,
@@ -177,7 +177,7 @@
   "fixed_draw_replay": true,
   "limitations": "This checks physical simulator wiring and the numerical quadrature contract; it does not establish field accuracy or SAC/MBPO learning performance. Weather reconstruction remains conditional on the point-sample assumption.",
   "multirate_active": true,
-  "multirate_convergence_report_sha256": "6eaaf0c3a1e13332088eeb06ae71a4ee4411443f07582141912a274ee6a22a13",
+  "multirate_convergence_report_sha256": "c9f18e2d6a4785ae9e659a4b932476776fc6e56ca97aaf743368584cce1db809",
   "observation_mode": "geometry10",
   "scenario_id": "2021-07-01",
   "source": "real historical TRAIN day plus hypothetical uncertainty realizations",
