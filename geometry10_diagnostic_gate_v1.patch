@@ -1,0 +1,555 @@
+--- a/MBPO_workspace/src/ensemble_tools.py
++++ b/MBPO_workspace/src/ensemble_tools.py
+@@ -203,14 +203,75 @@
+             int(min(accepted_per_day)) if accepted_per_day else 0),
+     }
+ 
++def probabilistic_acceptance_metrics(states, true_interval, scenario_ids, sampled_interval, *,
++                                     power_norm, kwh_per_w, bootstrap_replicates=1000,
++                                     confidence=.95, seed=0):
++    """Independent-day scores of the RAW predictive distribution, not retained draws.
++
++    Forecast mean RMSE and fair ensemble CRPS compare against point persistence.
++    Score every row (including physically rejected draws) to avoid selective
++    scoring. Nonfinite raw interval predictions fail closed. Physical feasibility
++    and acceptance coverage remain separate gates in stochastic_reward_metrics.
++    """
++    s, y, ids, p = (np.asarray(states, float), np.asarray(true_interval, float),
++                     np.asarray(scenario_ids), np.asarray(sampled_interval, float))
++    factor = float(power_norm) * float(kwh_per_w)
++    if (s.ndim != 2 or s.shape[1] < 3 or y.shape != (len(s),)
++            or ids.shape != y.shape or p.ndim != 2 or p.shape[1] != len(y)
++            or p.shape[0] < 2 or not len(y) or not np.isfinite(y).all()
++            or not np.isfinite(s[:,2]).all() or np.any((y<0)|(y>1))
++            or np.any((s[:,2]<0)|(s[:,2]>1)) or not np.isfinite(factor)
++            or factor <= 0 or int(bootstrap_replicates)<1 or not .5<float(confidence)<1):
++        raise ValueError('Invalid probabilistic acceptance inputs')
++    names = ('model_holdout_mean_reward_rmse_kwh', 'model_holdout_mean_persistence_rmse_kwh',
++             'model_holdout_mean_reward_skill', 'model_holdout_mean_reward_skill_lcb',
++             'model_holdout_fair_crps_kwh', 'model_holdout_persistence_crps_kwh',
++             'model_holdout_crps_skill', 'model_holdout_crps_skill_lcb')
++    result = dict.fromkeys(names, float('nan'))
++    result['model_holdout_probabilistic_score_days'] = 0
++    if not np.isfinite(p).all():
++        return result
++    # Fair CRPS = E|X-y| - 1/2 E|X-X'|, estimated using distinct iid pairs.
++    # Sorted identity avoids constructing a draws x draws x rows tensor.
++    m = p.shape[0]
++    ordered = np.sort(p, axis=0)
++    coeff = (2*np.arange(m, dtype=float)-m+1)[:,None]
++    crps = np.abs(p-y).mean(axis=0) - (coeff*ordered).sum(axis=0)/(m*(m-1))
++    # Only floating roundoff can make the univariate fair score negative.
++    crps = np.maximum(crps, 0.) * factor
++    pred_mse = ((p.mean(axis=0)-y)*factor)**2
++    base_error = (s[:,2]-y)*factor
++    raw = np.column_stack((pred_mse, base_error**2, crps, np.abs(base_error)))
++    if not np.isfinite(raw).all():
++        return result
++    days = np.unique(ids)
++    a = np.stack([raw[ids==day].mean(axis=0) for day in days])
++    means = a.mean(axis=0)
++    rm, rp = np.sqrt(means[:2]); cm, cp = means[2:]
++    def skill(model, base):
++        return (base-model)/np.maximum(base,1e-12)
++    result.update(zip(names, (float(rm),float(rp),float(skill(rm,rp)),float('nan'),
++                              float(cm),float(cp),float(skill(cm,cp)),float('nan'))))
++    result['model_holdout_probabilistic_score_days'] = int(len(days))
++    if len(days)>=8:
++        rng=np.random.default_rng(int(seed))
++        ix=rng.integers(0,len(days),size=(int(bootstrap_replicates),len(days)))
++        b=a[ix].mean(axis=1)
++        result[names[3]]=float(np.quantile(skill(np.sqrt(b[:,0]),np.sqrt(b[:,1])),1-float(confidence)))
++        result[names[7]]=float(np.quantile(skill(b[:,2],b[:,3]),1-float(confidence)))
++    return result
++
++
+ def model_acceptance_passes(stats, min_days, min_acceptance_fraction):
+     """Fail closed: only a complete, finite, independently scored fit passes."""
+     positive = (
+         'model_skill_power_vs_persistence',
+         'model_skill_interval_mean_power_vs_persistence',
+         'model_skill_all_channels_vs_persistence',
+-        'model_holdout_stochastic_reward_skill_vs_persistence',
+-        'model_holdout_stochastic_reward_skill_bootstrap_lcb',
++        'model_holdout_mean_reward_skill',
++        'model_holdout_mean_reward_skill_lcb',
++        'model_holdout_crps_skill',
++        'model_holdout_crps_skill_lcb',
+     )
+     try:
+         if not all(np.isfinite(float(stats[k])) and float(stats[k]) > 0 for k in positive):
+@@ -219,7 +280,9 @@
+             float(stats[k]) for k in ('model_selection_scenarios', 'model_acceptance_scenarios',
+                 'model_holdout_accepted_days', 'model_holdout_bootstrap_days',
+                 'model_holdout_min_accepted_draws_per_day'))
+-        counts = (selection, acceptance, accepted, boot, minimum_draws)
++        scored = float(stats['model_holdout_probabilistic_score_days'])
++        draws = float(stats['model_holdout_stochastic_draws'])
++        counts = (selection, acceptance, accepted, boot, minimum_draws, scored, draws)
+         if not all(np.isfinite(x) and x >= 0 and x.is_integer() for x in counts):
+             return False
+         fractions = tuple(float(stats[k]) for k in (
+@@ -233,7 +296,8 @@
+             stats.get('model_acceptance_split_enabled') == 1
+             and np.isfinite(threshold) and 0 < threshold <= 1
+             and selection >= required and acceptance >= required
+-            and accepted == acceptance == boot and minimum_draws >= 8
++            and accepted == acceptance == boot == scored and minimum_draws >= 8
++            and draws >= 16
+             and fractions[0] >= threshold and fractions[1] >= threshold
+             and fractions[2] == 1.0)
+     except (KeyError, TypeError, ValueError, OverflowError):
+--- a/MBPO_workspace/src/dynamics.py
++++ b/MBPO_workspace/src/dynamics.py
+@@ -14,7 +14,7 @@
+ import numpy as np
+ import torch
+ from torch import nn
+-from MBPO_workspace.src.ensemble_tools import (mlp, gaussian_nll as standard_gaussian_nll, fit_group, fit_with_calibration, apply_gjs_gate, day_balanced_indices, stochastic_reward_metrics)
++from MBPO_workspace.src.ensemble_tools import (mlp, gaussian_nll as standard_gaussian_nll, fit_group, fit_with_calibration, apply_gjs_gate, day_balanced_indices, stochastic_reward_metrics, probabilistic_acceptance_metrics)
+ from functools import wraps
+ 
+ DYNAMICS_SCHEMA = 7
+@@ -235,7 +235,7 @@
+         self.fit_count += 1  # Do not advance on unsuccessful split or model fitting.
+         self.fitted = True
+         # Evaluate the exact stochastic distribution used by MBPO. A single
+-        # draw over all rows is too noisy; use four draws on <=32 chronological
++        # draw over all rows is too noisy; use 16 iid draws on <=32 chronological
+         # rows per independent acceptance day. This gate is disjoint from
+         # model fitting/early stopping; final policy test days remain separate.
+         stochastic_indices = (holdout if stochastic_validation_indices is None
+@@ -246,7 +246,7 @@
+         stoch_states=np.asarray(replay.states[stoch_idx],np.float32)
+         stoch_actions=np.asarray(replay.actions[stoch_idx],np.float32)
+         sampled=[]; support=[]
+-        for draw_id in range(4):
++        for draw_id in range(16):
+             outcome,uncertainty=self.predict_outcome(stoch_states,stoch_actions,stochastic=True,
+                 rng=np.random.default_rng(12801+self.fit_count*100+draw_id),
+                 record=False,clip_to_bounds=False)
+@@ -270,6 +270,12 @@
+             bootstrap_replicates=acceptance_bootstrap_replicates,
+             confidence=acceptance_confidence,
+             seed=12801+self.fit_count*1009))
++        self.last_metrics.update(probabilistic_acceptance_metrics(
++            stoch_states, np.asarray(replay.interval_mean_power_norm[stoch_idx],float),
++            np.asarray(replay.scenario_ids[stoch_idx]), np.stack(sampled),
++            power_norm=POWER_NORM, kwh_per_w=CLOCK.kwh_per_w,
++            bootstrap_replicates=acceptance_bootstrap_replicates,
++            confidence=acceptance_confidence, seed=12801+self.fit_count*1009))
+         if stochastic_validation_indices is None:
+             self.last_metrics['model_holdout_bootstrap_role'] = 'selection_only; stability diagnostic only'
+         return dict(self.last_metrics)
+--- a/SB3_workspace/workflow.py
++++ b/SB3_workspace/workflow.py
+@@ -33,7 +33,7 @@
+     return rng
+ 
+ DIAGNOSTICS = ('model_fit_attempted','model_fit_completed','model_skill_pass','envelope_checked','envelope_violations','envelope_irradiance_saturated','raw_weather_outside','raw_power_outside','raw_interval_power_outside','model_support_rejected','model_invalid_prediction_rejected','model_uncertainty_rejected')
+-MODEL_METRICS = ('model_val_nll','model_val_dni_rmse_norm','model_val_dhi_rmse_norm','model_val_power_rmse_norm','model_val_interval_mean_power_rmse_norm','model_persistence_interval_mean_power_rmse_norm','model_skill_interval_mean_power_vs_persistence','model_holdout_stochastic_acceptance','model_holdout_accepted_interval_rmse_norm','model_holdout_stochastic_reward_rmse_kwh','model_holdout_persistence_reward_rmse_kwh','model_holdout_stochastic_reward_skill_vs_persistence','model_holdout_min_acceptance_fraction','model_holdout_acceptance_day_fraction','model_holdout_stochastic_reward_skill_bootstrap_lcb','model_holdout_stochastic_reward_skill_bootstrap_ucb','model_holdout_bootstrap_days','model_holdout_bootstrap_replicates','model_holdout_bootstrap_confidence','model_holdout_bootstrap_role','model_selection_rows','model_selection_scenarios','model_acceptance_rows','model_acceptance_scenarios','model_acceptance_split_enabled','model_acceptance_min_required_days','model_sample_draws_per_pool_item','model_reuse_cap_per_episode','model_holdout_stochastic_draws','model_holdout_stochastic_rows','model_holdout_accepted_draws','model_holdout_accepted_days','model_holdout_min_accepted_draws_per_day','model_selection_rows','model_selection_scenarios','model_holdout_rows','model_mean_epistemic_std_norm','model_persistence_power_rmse_norm','model_skill_power_vs_persistence','model_skill_all_channels_vs_persistence','model_holdout_scenarios','model_train_scenarios','gjs_threshold','gjs_selection_days','gjs_selection_rows','gjs_calibration_days','gjs_calibration_rows','gjs_min_required_days','gjs_calibration_acceptance','gjs_calibration_power_rmse','gjs_calibration_accepted_power_rmse','gjs_calibration_interval_rmse','gjs_calibration_accepted_interval_rmse','gjs_rejected','model_expired_transitions')
++MODEL_METRICS = ('model_holdout_mean_reward_rmse_kwh','model_holdout_mean_persistence_rmse_kwh','model_holdout_mean_reward_skill','model_holdout_mean_reward_skill_lcb','model_holdout_fair_crps_kwh','model_holdout_persistence_crps_kwh','model_holdout_crps_skill','model_holdout_crps_skill_lcb','model_holdout_probabilistic_score_days','model_val_nll','model_val_dni_rmse_norm','model_val_dhi_rmse_norm','model_val_power_rmse_norm','model_val_interval_mean_power_rmse_norm','model_persistence_interval_mean_power_rmse_norm','model_skill_interval_mean_power_vs_persistence','model_holdout_stochastic_acceptance','model_holdout_accepted_interval_rmse_norm','model_holdout_stochastic_reward_rmse_kwh','model_holdout_persistence_reward_rmse_kwh','model_holdout_stochastic_reward_skill_vs_persistence','model_holdout_min_acceptance_fraction','model_holdout_acceptance_day_fraction','model_holdout_stochastic_reward_skill_bootstrap_lcb','model_holdout_stochastic_reward_skill_bootstrap_ucb','model_holdout_bootstrap_days','model_holdout_bootstrap_replicates','model_holdout_bootstrap_confidence','model_holdout_bootstrap_role','model_selection_rows','model_selection_scenarios','model_acceptance_rows','model_acceptance_scenarios','model_acceptance_split_enabled','model_acceptance_min_required_days','model_sample_draws_per_pool_item','model_reuse_cap_per_episode','model_holdout_stochastic_draws','model_holdout_stochastic_rows','model_holdout_accepted_draws','model_holdout_accepted_days','model_holdout_min_accepted_draws_per_day','model_selection_rows','model_selection_scenarios','model_holdout_rows','model_mean_epistemic_std_norm','model_persistence_power_rmse_norm','model_skill_power_vs_persistence','model_skill_all_channels_vs_persistence','model_holdout_scenarios','model_train_scenarios','gjs_threshold','gjs_selection_days','gjs_selection_rows','gjs_calibration_days','gjs_calibration_rows','gjs_min_required_days','gjs_calibration_acceptance','gjs_calibration_power_rmse','gjs_calibration_accepted_power_rmse','gjs_calibration_interval_rmse','gjs_calibration_accepted_interval_rmse','gjs_rejected','model_expired_transitions')
+ 
+ 
+ def _model_history_fields(metrics):
+--- a/MBPO_workspace/src/trainer.py
++++ b/MBPO_workspace/src/trainer.py
+@@ -237,7 +237,7 @@
+             self.model_pool = ReplayBuffer(capacity=self.model_pool.capacity,
+                                            seed=self.seed + 2 + self.dynamics.fit_count)
+             self.latest_model_metrics.update({
+-                'model_skipped': 'Model-selection gate failed: deterministic skill, independent-day stochastic reward bootstrap bound, acceptance fraction, or physical support failed',
++                'model_skipped': 'Model-selection gate failed: selection skill, independent-day forecast mean/CRPS skill bounds, acceptance fraction, or physical support failed',
+                 'model_rollout_seconds': 0.0, 'model_attempted': 0,
+                 'model_accepted': 0, 'model_rejected': 0,
+             })
+--- a/MBPO_workspace/tests/test_stage2_acceptance.py
++++ b/MBPO_workspace/tests/test_stage2_acceptance.py
+@@ -88,6 +88,12 @@
+                 model_skill_all_channels_vs_persistence=.20,
+                 model_holdout_stochastic_reward_skill_vs_persistence=.20,
+                 model_holdout_stochastic_reward_skill_bootstrap_lcb=.05,
++                model_holdout_mean_reward_skill=.20,
++                model_holdout_mean_reward_skill_lcb=.05,
++                model_holdout_crps_skill=.20,
++                model_holdout_crps_skill_lcb=.05,
++                model_holdout_probabilistic_score_days=8,
++                model_holdout_stochastic_draws=16,
+                 model_acceptance_split_enabled=1, model_selection_scenarios=8,
+                 model_acceptance_scenarios=8, model_holdout_accepted_days=8,
+                 model_holdout_bootstrap_days=8,
+@@ -101,8 +107,12 @@
+     ('model_skill_power_vs_persistence', np.nan),
+     ('model_skill_interval_mean_power_vs_persistence', np.inf),
+     ('model_skill_all_channels_vs_persistence', 0.),
+-    ('model_holdout_stochastic_reward_skill_vs_persistence', -.01),
+-    ('model_holdout_stochastic_reward_skill_bootstrap_lcb', 0.),
++    ('model_holdout_mean_reward_skill', -.01),
++    ('model_holdout_mean_reward_skill_lcb', 0.),
++    ('model_holdout_crps_skill', -.01),
++    ('model_holdout_crps_skill_lcb', 0.),
++    ('model_holdout_probabilistic_score_days', 7),
++    ('model_holdout_stochastic_draws', 15),
+     ('model_holdout_stochastic_acceptance', np.nan),
+     ('model_acceptance_split_enabled', 0),
+     ('model_selection_scenarios', 7),
+@@ -192,7 +202,7 @@
+     assert stats['model_acceptance_scenarios'] == 8
+     assert stats['model_acceptance_split_enabled'] == 1
+     assert stats['model_holdout_stochastic_acceptance'] == 0.
+-    assert len(scored) == 4 and set(scored) == {128}
++    assert len(scored) == 16 and set(scored) == {128}
+     assert model.fitted and model.fit_count == 1 and np.isfinite(stats['model_val_nll'])
+     assert not model_acceptance_passes(stats, 8, .25)
+ 
+--- a/MBPO_workspace/workflows/06_model_validation.py
++++ b/MBPO_workspace/workflows/06_model_validation.py
+@@ -112,7 +112,7 @@
+             if math.isfinite(value):
+                 vals.append(value)
+         result[key] = float(sum(vals)) if vals else None
+-    for key in ("model_train_scenarios", "model_holdout_scenarios", "model_selection_scenarios", "model_holdout_accepted_days", "model_holdout_min_accepted_draws_per_day", "gjs_selection_days", "gjs_calibration_days", "model_holdout_stochastic_acceptance", "model_holdout_min_acceptance_fraction", "model_holdout_stochastic_reward_skill_vs_persistence", "model_holdout_stochastic_reward_skill_bootstrap_lcb", "model_holdout_bootstrap_days", "model_selection_rows", "model_selection_scenarios", "model_acceptance_rows", "model_acceptance_scenarios", "model_acceptance_split_enabled", "model_acceptance_min_required_days", "model_sample_draws_per_pool_item", "model_reuse_cap_per_episode", "model_holdout_stochastic_reward_rmse_kwh", "model_holdout_persistence_reward_rmse_kwh", "model_holdout_accepted_interval_rmse_norm", "gjs_min_required_days"):
++    for key in ('model_holdout_mean_reward_rmse_kwh','model_holdout_mean_persistence_rmse_kwh','model_holdout_mean_reward_skill','model_holdout_mean_reward_skill_lcb','model_holdout_fair_crps_kwh','model_holdout_persistence_crps_kwh','model_holdout_crps_skill','model_holdout_crps_skill_lcb','model_holdout_probabilistic_score_days',"model_train_scenarios", "model_holdout_scenarios", "model_selection_scenarios", "model_holdout_accepted_days", "model_holdout_min_accepted_draws_per_day", "gjs_selection_days", "gjs_calibration_days", "model_holdout_stochastic_acceptance", "model_holdout_min_acceptance_fraction", "model_holdout_stochastic_reward_skill_vs_persistence", "model_holdout_stochastic_reward_skill_bootstrap_lcb", "model_holdout_bootstrap_days", "model_selection_rows", "model_selection_scenarios", "model_acceptance_rows", "model_acceptance_scenarios", "model_acceptance_split_enabled", "model_acceptance_min_required_days", "model_sample_draws_per_pool_item", "model_reuse_cap_per_episode", "model_holdout_stochastic_reward_rmse_kwh", "model_holdout_persistence_reward_rmse_kwh", "model_holdout_accepted_interval_rmse_norm", "gjs_min_required_days"):
+         observed = []
+         for row in rows:
+             try:
+--- a/PV_experiments/representation/motion_diagnostics.py
++++ b/PV_experiments/representation/motion_diagnostics.py
+@@ -116,7 +116,7 @@
+                             deferred_requests=int((a-c).sum()), rejected_fits=int((c-p).sum()),
+                             gate_passed=int(p.sum()), synthetic_draws_used=int(f.synthetic_samples_used.sum())))
+     for ax, title, ylabel in zip(axes.flat,
+-            ('Model fitting lifecycle','Independent-day coverage','Selection interval-power RMSE','Independent acceptance reward skill'),
++            ('Model fitting lifecycle','Independent-day coverage','Selection interval-power RMSE','Sampled-draw RMSE skill (legacy diagnostic)'),
+             ('Cumulative events','Historical days','Normalized power RMSE','Skill relative to persistence')):
+         ax.set(title=title,ylabel=ylabel); style(ax)
+         if any(len(l.get_xdata()) for l in ax.lines): ax.legend(fontsize=7,ncol=2)
+@@ -127,3 +127,27 @@
+     write_json(out/'model_fit_diagnostics_status.json',dict(status='available',seeds=summary))
+     figs.save(fig,'T03_ensemble_fit_lifecycle','Did fitting occur, and why was synthetic experience unavailable?',
+               'Requests, completed fits and gate passes are distinct events. Day counts only on requests; RMSE and skill only on completed fits. Selection and acceptance are different scopes; no missing metric is replaced by zero. Gate pass is not equivalent to synthetic use.', 'MBPO episodes.csv')
++
++def render_probabilistic_gate(frames,seeds,figs,out):
++    """New score history; keep legacy stochastic discrepancy diagnostics intact."""
++    import pandas as pd
++    from .common import plt, style, save_csv, write_json
++    fields=('model_holdout_mean_reward_skill','model_holdout_mean_reward_skill_lcb',
++            'model_holdout_crps_skill','model_holdout_crps_skill_lcb',
++            'model_holdout_mean_reward_rmse_kwh','model_holdout_mean_persistence_rmse_kwh',
++            'model_holdout_fair_crps_kwh','model_holdout_persistence_crps_kwh',
++            'model_holdout_probabilistic_score_days')
++    present=[all(k in frames['mbpo',s] for k in fields) for s in seeds]
++    if not all(present):
++        write_json(out/'probabilistic_gate_status.json',dict(status='unavailable_old_schema',note='No new scores invented for old runs'));return
++    fig,axes=plt.subplots(2,1,figsize=(10,7),sharex=True);tables=[]
++    for seed in seeds:
++        f=frames['mbpo',seed];t=f.loc[f.model_fit_completed==1,['env_steps','model_skill_pass',*fields]].copy();t.insert(0,'seed',seed);tables.append(t)
++        for ax,keys in zip(axes,(fields[:2],fields[2:4])):
++            for k,ls in zip(keys,('-', '--')):
++                x=t.env_steps.to_numpy();y=t[k].to_numpy(dtype=float);mask=np.isfinite(y);ax.plot(x[mask],y[mask],ls=ls,label=f'{seed}: '+('LCB' if k.endswith('lcb') else 'skill'))
++    for ax,label in zip(axes,('Forecast-mean RMSE skill','Fair CRPS skill')):
++        ax.axhline(0,color='k',lw=.8);ax.set_ylabel(label);style(ax);ax.legend(fontsize=7,ncol=2)
++    axes[-1].set_xlabel('Real simulator transitions');save_csv(out,'probabilistic_gate_history.csv',pd.concat(tables,ignore_index=True))
++    write_json(out/'probabilistic_gate_status.json',dict(status='available',note='Raw forecasts, all acceptance rows, equal historical-day weighting; day bootstrap is a repeated-fit stability screen, not a simultaneous confidence guarantee.'))
++    figs.save(fig,'T04_probabilistic_gate','Do the raw forecast mean and distribution outperform persistence?','Solid: skill, dashed: one-sided day-bootstrap lower bound. No filtering by accepted draws. Physical feasibility remains a separate gate.','probabilistic_gate_history.csv')
+--- a/PV_experiments/representation/training.py
++++ b/PV_experiments/representation/training.py
+@@ -4,7 +4,7 @@
+ import pandas as pd
+ from .common import Figures,save_csv,style,line,sha,read_json,plt
+ from .statistics import check_close,finite
+-from .motion_diagnostics import render_fit_history
++from .motion_diagnostics import render_fit_history, render_probabilistic_gate
+ 
+ 
+ def render_training(cfg,seeds,root,out):
+@@ -54,6 +54,7 @@
+     if no_updates:axes[1].text(.5,.5,'No optimizer batches — fraction undefined',transform=axes[1].transAxes,ha='center',va='center')
+     axes[0].set_ylabel('Cumulative count\nsolid: accepted; dashed: sampled');axes[1].set(xlabel='Real simulator transitions',ylabel='Synthetic fraction of batch draws');axes[0].legend();style(axes[0]);style(axes[1]);save_csv(out,'synthetic_replay_usage.csv',rows);figs.save(fig,'T02_model_replay_use','Are imagined transitions actually used in actor/critic batches?','Per-seed cumulative counts; repeated replay draws are not unique transitions.','MBPO episodes.csv')
+     render_fit_history(frames,seeds,figs,out)
++    render_probabilistic_gate(frames,seeds,figs,out)
+     figs.finish();return sources
+ 
+ 
+--- /dev/null
++++ b/PV_experiments/single_day.py
+@@ -0,0 +1,212 @@
++"""TRAIN-only controlled overfitting diagnostic; not a managed production run."""
++from __future__ import annotations
++import argparse, csv, json, random, sys, subprocess, time
++from pathlib import Path
++import numpy as np
++
++
++def select_day(env, train_ids, regime, per_month):
++    """Deterministic bounded scan of training days, not final test selection."""
++    rng=np.random.default_rng(2026)
++    rows=[]
++    for month in range(1,13):
++        ids=sorted(d for d in train_ids if int(d[5:7])==month)
++        for sid in sorted(rng.choice(ids,size=min(len(ids),per_month),replace=False)):
++            env.reset(scenario_id=str(sid),realization_id=0)
++            w=env.unwrapped.weather_profile
++            g,d,n=[np.asarray(w[k],float) for k in ('ghi','dhi','dni')]
++            if not np.isfinite(np.r_[g,d,n]).all() or g.sum()<=0: continue
++            mask=(g[:-1]>20)&(g[1:]>20)
++            ramp=float(np.mean(np.abs(np.diff(n)[mask]))) if mask.any() else 0.
++            integrated=float(np.trapz(g,dx=1/12))
++            if integrated<=0:continue
++            rows.append(dict(scenario_id=str(sid),diffuse_fraction=float(np.trapz(d,dx=1/12)/integrated),
++                             ghi_wh_m2=integrated,dni_ramp_w_m2=ramp))
++    if not rows: raise ValueError('No valid training candidate days')
++    if regime=='clear': chosen=min(rows,key=lambda r:r['diffuse_fraction'])
++    elif regime=='overcast': chosen=max(rows,key=lambda r:r['diffuse_fraction'])
++    else:
++        mixed=[r for r in rows if .2<=r['diffuse_fraction']<=.8]
++        if not mixed: raise ValueError('No mixed-regime candidates; increase --candidates-per-month or specify --day')
++        chosen=max(mixed,key=lambda r:r['dni_ramp_w_m2'])
++    return chosen['scenario_id'],rows
++
++
++def write_csv(path, rows):
++    if not rows:return
++    with Path(path).open('w',newline='',encoding='utf-8') as f:
++        w=csv.DictWriter(f,fieldnames=list(rows[0]));w.writeheader();w.writerows(rows)
++
++
++def evaluate(env, agent, sid, draw, method, *, trace=False):
++    from mbpo.geometry10 import hold_action, action_for_target_orientation
++    from mbpo.env.baseline_contract import astronomical_action
++    obs=env.reset(scenario_id=sid,realization_id=draw);u=env.unwrapped
++    sig=u._weather_profile_sha256; pose=(float(u.tilt),float(u.azimuth)); rows=[]; states=[]
++    gross=cost=net=tilt_travel=az_travel=0.
++    for t in range(env.horizon):
++        if method=='sac': a=agent.act(obs,deterministic=True)
++        elif method=='fixed': a=hold_action(u.tilt,u.azimuth)
++        elif method=='astronomical': a=astronomical_action(u)
++        elif method=='horizontal': a=action_for_target_orientation(u.tilt,u.azimuth,0.,pose[1])
++        else: raise ValueError(method)
++        if trace: states.append((obs.copy(),np.asarray(a).copy()))
++        obs,r,done,i=env.step(a)
++        if (str(i['scenario_id'])!=sid or i['weather_profile_sha256']!=sig or
++                int(i['weather_realization_id'])!=draw or bool(done)!=(t==env.horizon-1)):
++            raise RuntimeError('Diagnostic pairing/horizon mismatch')
++        e,c=float(i['energy_kwh']),float(i['movement_cost'])
++        if not np.isclose(r,e-c,atol=1e-10,rtol=0):raise RuntimeError('Reward accounting mismatch')
++        gross+=e;cost+=c;net+=float(r);tilt_travel+=abs(float(i['delta_tilt_deg']));az_travel+=abs(float(i['delta_azimuth_deg']))
++        if trace: rows.append(dict(method=method,step=t+1,timestamp_utc=i['timestamp_utc_iso'],
++              tilt_deg=float(i['tilt']),azimuth_deg=float(i['azimuth']),
++              action_tilt=float(a[0]),action_azimuth=float(a[1]),interval_mean_power_w=float(i['interval_mean_power_w']),
++              gross_kwh=e,movement_kwh=c,net_kwh=float(r),cumulative_net_kwh=net,
++              solar_zenith_deg=float(i['solar_zenith_deg']),solar_azimuth_deg=float(i['solar_azimuth_deg'])))
++    summary=dict(method=method,draw=draw,weather_sha256=sig,initial_tilt_deg=pose[0],initial_azimuth_deg=pose[1],
++                 gross_kwh=gross,movement_kwh=cost,net_kwh=net,tilt_travel_deg=tilt_travel,azimuth_travel_deg=az_travel)
++    return summary,rows,states
++
++
++def assert_pair(rows):
++    if len({(r['draw'],r['weather_sha256'],r['initial_tilt_deg'],r['initial_azimuth_deg']) for r in rows})!=1:
++        raise ValueError('Methods not evaluated on identical weather and initial pose')
++
++
++def critic_grid(agent, states):
++    """Native soft-Q action preference, not physical reward or optimality certificate."""
++    import torch
++    daylight=[i for i,(s,_) in enumerate(states) if s[6]<.5]
++    if not daylight:return []
++    indices=sorted(set(daylight[j] for j in np.linspace(0,len(daylight)-1,3,dtype=int)))
++    vals=np.linspace(-1,1,25,dtype=np.float32)
++    grid=np.stack(np.meshgrid(vals,vals,indexing='ij'),axis=-1).reshape(-1,2)
++    rows=[]
++    for i in indices:
++        s,a=states[i]; actions=np.vstack([grid,a]); obs=np.repeat(s[None,:],len(actions),axis=0)
++        with torch.no_grad():
++            q1,q2=agent.model.critic(torch.as_tensor(obs,device=agent.device),torch.as_tensor(actions,device=agent.device))
++            q1=q1.cpu().numpy().ravel();q2=q2.cpu().numpy().ravel()
++        if not np.isfinite(np.r_[q1,q2]).all():raise FloatingPointError('Nonfinite critic surface')
++        for k,(b,g) in enumerate(actions):rows.append(dict(decision_step=i,actor_command=int(k==len(grid)),
++            tilt_deg=float(45*(b+1)),azimuth_deg=float(180+135*g),q1=float(q1[k]),q2=float(q2[k]),min_q=float(min(q1[k],q2[k]))))
++    return rows
++
++
++def figures(out, history, evaluations, trajectories, qrows):
++    import matplotlib
++    matplotlib.use('Agg')
++    import matplotlib.pyplot as plt
++    def save(fig,name):fig.tight_layout();fig.savefig(out/name,dpi=150);plt.close(fig)
++    fig,ax=plt.subplots(2,2,figsize=(10,7));x=[r['env_steps'] for r in history]
++    for a,key in zip(ax.flat,('training_net_kwh','actor_loss','critic_loss','alpha')):
++        a.plot(x,[r[key] for r in history]);a.set(xlabel='Real simulator transitions',ylabel=key);a.grid(alpha=.2)
++    save(fig,'training.png')
++    fig,ax=plt.subplots(figsize=(8,4))
++    for method in ('sac','astronomical','fixed','horizontal'):
++        rr=[r for r in evaluations if r['method']==method];ax.plot([r['env_steps'] for r in rr],[1000*r['net_kwh'] for r in rr],label=method)
++    ax.set(xlabel='Real training transitions',ylabel='Same-day net energy (Wh)');ax.legend();ax.grid(alpha=.2);save(fig,'learning.png')
++    fig,ax=plt.subplots(4,1,figsize=(10,9),sharex=True)
++    for method in ('sac','astronomical','fixed','horizontal'):
++        rr=[r for r in trajectories if r['method']==method];x=[r['step'] for r in rr]
++        for a,k in zip(ax,('interval_mean_power_w','tilt_deg','azimuth_deg','cumulative_net_kwh')):a.plot(x,[r[k] for r in rr],label=method);a.set_ylabel(k);a.grid(alpha=.2)
++    ax[0].legend();ax[-1].set_xlabel('Response step');save(fig,'trajectories.png')
++    if qrows:
++        steps=sorted({r['decision_step'] for r in qrows});fig,axes=plt.subplots(1,len(steps),figsize=(5*len(steps),4),squeeze=False)
++        for a,step in zip(axes[0],steps):
++            rr=[r for r in qrows if r['decision_step']==step and not r['actor_command']];actor=next(r for r in qrows if r['decision_step']==step and r['actor_command']);best=max(rr,key=lambda r:r['min_q'])
++            im=a.contourf(np.array([r['azimuth_deg'] for r in rr]).reshape(25,25),np.array([r['tilt_deg'] for r in rr]).reshape(25,25),np.array([r['min_q'] for r in rr]).reshape(25,25),levels=20)
++            a.scatter(actor['azimuth_deg'],actor['tilt_deg'],marker='x',label='actor');a.scatter(best['azimuth_deg'],best['tilt_deg'],marker='+',label='grid max');a.set(title=f'Soft Q, step {step}',xlabel='Azimuth (deg)',ylabel='Tilt (deg)');a.legend();fig.colorbar(im,ax=a)
++        save(fig,'critic_surfaces.png')
++
++
++def main(argv=None):
++    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--name',required=True)
++    day=p.add_mutually_exclusive_group(required=True);day.add_argument('--day');day.add_argument('--regime',choices=('clear','overcast','variable'))
++    p.add_argument('--epochs',type=int,default=300);p.add_argument('--seed',type=int,default=0);p.add_argument('--eval-every',type=int,default=25)
++    p.add_argument('--candidates-per-month',type=int,default=4);p.add_argument('--extra-draws',type=int,default=3)
++    p.add_argument('--reward-scale',type=float);p.add_argument('--target-entropy',type=float);p.add_argument('--alpha-init',type=float)
++    p.add_argument('--threads',type=int,default=1);p.add_argument('--uncertainty-spec',required=True)
++    p.add_argument('--preflight',help='Reuse only an exact matching successful physical audit; otherwise execute new audit')
++    a=p.parse_args(argv)
++    if min(a.epochs,a.eval_every,a.candidates_per_month,a.threads)<1 or min(a.seed,a.extra_draws)<0:p.error('Invalid diagnostic settings')
++    from PV_experiments.core import validate_name, canonical, sha256
++    from mbpo.audit_support import ROOT, runtime_identity, physical_preflight_identity, atomic_json, sha_file
++    from mbpo.env.trajectory_uncertainty import normalized_spec
++    from SAC_workspace.src.config.config import load_config
++    from SAC_workspace.src.environment.environment import SACEnvironment
++    from SAC_workspace.src.training.experiment_protocol import build_scenario_protocol
++    from SB3_workspace.env import PVEnv, validate_reference_grid
++    from SB3_workspace.policy import NativePolicy
++    from mbpo.geometry10 import ACTION_SEMANTICS
++    from mbpo.env.simulation_clock import CLOCK
++    import torch
++    if Path.cwd().resolve()!=ROOT.resolve():raise ValueError('Run from repository root')
++    validate_name(a.name);raw_spec=json.loads(Path(a.uncertainty_spec).read_text());spec=normalized_spec(raw_spec)
++    if not spec['enabled']:raise ValueError('Use the certified enabled uncertainty specification; draw 0 is frozen throughout training')
++    cfg=load_config(weather_uncertainty=spec);split=build_scenario_protocol(cfg.manifest,cfg.protocol)
++    if a.day and a.day not in split['train_ids']:raise ValueError('Diagnostic day must be in frozen TRAIN partition')
++    opts=dict(cfg.algo)
++    for k in ('reward_scale','target_entropy','alpha_init'):
++        v=getattr(a,k)
++        if v is not None:opts[k]=v
++    if not np.isfinite([opts['reward_scale'],opts['target_entropy'],opts['alpha_init']]).all() or min(opts['reward_scale'],opts['alpha_init'])<=0:raise ValueError('Invalid SAC overrides')
++    if a.epochs*CLOCK.horizon<=opts['start_steps']:p.error('Budget must exceed reference warm-up')
++    out=ROOT/'outputs'/'single_day_diagnostics'/a.name;out.mkdir(parents=True,exist_ok=False)
++    specfile=out/'uncertainty_spec.json';atomic_json(specfile,raw_spec)
++    identity=physical_preflight_identity(ROOT,sha256(canonical(raw_spec)),ROOT/'multirate_convergence.json')
++    audit=Path(a.preflight) if a.preflight else out/'physical_audit.json'
++    if not a.preflight:
++        subprocess.run([sys.executable,'-m','PostProcessing_MC_patch.tools.verify_mc_environment','--uncertainty-spec',str(specfile),'--out',str(audit)],check=True)
++    report=json.loads(audit.read_text())
++    if report.get('status')!='passed' or report.get('fixed_draw_replay') is not True or report.get('audit_identity')!=identity:
++        raise ValueError('Physical preflight does not certify the current sources/data/spec')
++    kwargs=dict(cfg.eval_env);kwargs.update(randomize_initial_orientation=False,randomize_scenario=False)
++    ev=SACEnvironment(kwargs);physical=None;agent=None
++    try:
++        sid,candidates=(a.day,[]) if a.day else select_day(ev,split['train_ids'],a.regime,a.candidates_per_month)
++        write_csv(out/'day_candidates.csv',candidates)
++        ev.reset(scenario_id=sid,realization_id=0);expected=ev.unwrapped._weather_profile_sha256
++        class FrozenDay(SACEnvironment):
++            def reset(self,scenario_id=None,realization_id=None):
++                if scenario_id not in (None,sid) or realization_id not in (None,0):raise ValueError('Diagnostic training day/draw changed')
++                obs=super().reset(scenario_id=sid,realization_id=0)
++                if self.unwrapped._weather_profile_sha256!=expected:raise RuntimeError('Frozen training weather changed')
++                return obs
++        physical=FrozenDay(kwargs);validate_reference_grid(physical);physical.seed(a.seed)
++        torch.set_num_threads(a.threads);random.seed(a.seed);np.random.seed(a.seed);torch.manual_seed(a.seed)
++        native=PVEnv(physical)
++        agent=NativePolicy(env=native,device='cpu',**{k:opts[k] for k in ('hidden_sizes','lr','gamma','tau','reward_scale','alpha_init','target_entropy','min_alpha','replay_size','start_steps','batch_size','updates_per_step')})
++        agent.model.action_space.seed(a.seed+cfg.protocol['split_seed']+29)
++        atomic_json(out/'diagnostic_metadata.json',dict(status='running',scope='TRAIN same-day overfitting only',scenario_id=sid,training_draw=0,weather_sha256=expected,seed=a.seed,epochs=a.epochs,algo=opts,action_semantics=ACTION_SEMANTICS,protocol_sha256=split['protocol_sha256'],runtime=runtime_identity(ROOT,'training'),diagnostic_sha256=sha_file(Path(__file__)),resolved_mdp=physical.resolved_mdp,preflight_sha256=sha_file(audit)))
++        methods=('fixed','astronomical','horizontal');refs=[evaluate(ev,agent,sid,0,m)[0] for m in methods];assert_pair(refs)
++        history=[];evaluations=[]
++        def checkpoint(epoch):
++            r=evaluate(ev,agent,sid,0,'sac')[0];assert_pair([r,*refs]);evaluations.extend(dict(epoch=epoch,env_steps=epoch*ev.horizon,**z) for z in [r,*refs]);write_csv(out/'learning.csv',evaluations)
++        checkpoint(0)
++        for epoch in range(1,a.epochs+1):
++            agent.logger.reset_episode();start=time.perf_counter();agent.model.learn(total_timesteps=ev.horizon,reset_num_timesteps=False,progress_bar=False)
++            n=epoch*ev.horizon;updates=max(0,n-opts['start_steps'])*opts['updates_per_step']
++            if agent.model.num_timesteps!=n or agent.updates!=updates or not native.steps==0:raise RuntimeError('Native optimizer/episode accounting mismatch')
++            ep=agent.model.ep_info_buffer[-1]
++            if int(ep['l'])!=ev.horizon:raise RuntimeError('Incomplete training episode')
++            history.append(dict(epoch=epoch,env_steps=n,updates=agent.updates,training_net_kwh=float(ep['r']),alpha=agent.alpha,episode_seconds=time.perf_counter()-start,**agent.logger.means()))
++            if epoch%a.eval_every==0 or epoch==a.epochs:
++                checkpoint(epoch);write_csv(out/'episodes.csv',history);print(f'{sid} epoch {epoch}: net={evaluations[-4]["net_kwh"]:.6f} kWh',flush=True)
++        final=[];trajectories=[];qrows=[]
++        for draw in range(a.extra_draws+1):
++            paired=[]
++            for method in ('sac',*methods):
++                summary,rows,states=evaluate(ev,agent,sid,draw,method,trace=draw==0);paired.append(summary);trajectories.extend(rows)
++                if draw==0 and method=='sac':qrows=critic_grid(agent,states)
++            assert_pair(paired);final.extend(paired)
++        write_csv(out/'final_by_draw.csv',final);write_csv(out/'trajectories_draw0.csv',trajectories);write_csv(out/'critic_grid.csv',qrows)
++        agent.model.save(str(out/'native_sac_diagnostic.zip'));figures(out,history,evaluations,trajectories,qrows)
++        meta=json.loads((out/'diagnostic_metadata.json').read_text());meta.update(status='completed',final_updates=agent.updates,final_real_transitions=agent.model.num_timesteps);atomic_json(out/'diagnostic_metadata.json',meta)
++        print(out)
++    finally:
++        ev.close()
++        if physical is not None:physical.close()
++
++
++if __name__=='__main__':main()
+--- /dev/null
++++ b/MBPO_workspace/tests/test_probabilistic_gate_v1.py
+@@ -0,0 +1,64 @@
++import numpy as np
++import pytest
++from MBPO_workspace.src.ensemble_tools import probabilistic_acceptance_metrics, model_acceptance_passes
++
++
++def scores(p,y,base,ids):
++    s=np.zeros((len(y),10));s[:,2]=base
++    return probabilistic_acceptance_metrics(s,y,ids,p,power_norm=1.,kwh_per_w=1.,seed=77)
++
++
++def test_fair_crps_matches_distinct_pair_definition():
++    rng=np.random.default_rng(42);p=rng.uniform(-.1,1.1,(16,24));y=rng.uniform(0,1,24);ids=np.repeat(np.arange(8),3)
++    r=scores(p,y,.3,ids);m=len(p)
++    direct=np.abs(p-y).mean(axis=0)-np.abs(p[:,None]-p[None,:]).sum(axis=(0,1))/(2*m*(m-1))
++    assert np.isclose(r['model_holdout_fair_crps_kwh'],direct.mean())
++    assert np.isclose(r['model_holdout_mean_reward_rmse_kwh'],np.sqrt(np.mean((p.mean(0)-y)**2)))
++
++
++def test_calibrated_distribution_can_beat_persistence_despite_sample_rmse():
++    # Conditional truth and stochastic draws exactly balanced, independent pairs.
++    y=np.tile([.3,.7],8*32);ids=np.repeat(np.arange(8),64);p=np.tile(np.r_[np.full(8,.3),np.full(8,.7)][:,None],(1,len(y)))
++    # Persistence is close to the optimal mean. Individual draw RMSE is worse.
++    r=scores(p,y,.52,ids)
++    assert np.sqrt(np.mean((p-y)**2))>np.sqrt(np.mean((.52-y)**2))
++    assert r['model_holdout_mean_reward_skill_lcb']>0
++    assert r['model_holdout_crps_skill_lcb']>0
++
++
++def test_nonfinite_raw_and_incomplete_day_scores_fail_closed():
++    from MBPO_workspace.tests.test_stage2_acceptance import valid_stats
++    stats=valid_stats();assert model_acceptance_passes(stats,8,.25)
++    # Legacy single-draw loss is no longer a forecast quality gate.
++    stats['model_holdout_stochastic_reward_skill_vs_persistence']=-1.
++    assert model_acceptance_passes(stats,8,.25)
++    p=np.full((16,16),.5);p[0,0]=np.nan;y=np.full(16,.5);ids=np.repeat(np.arange(8),2)
++    stats.update(scores(p,y,.2,ids));assert not model_acceptance_passes(stats,8,.25)
++    p[0,0]=.5;r=scores(p[:,:14],y[:14],.2,ids[:14]);assert np.isnan(r['model_holdout_crps_skill_lcb'])
++    stats=valid_stats();stats['model_holdout_min_acceptance_fraction']=.24;assert not model_acceptance_passes(stats,8,.25)
++
++
++def test_day_weights_not_row_weights():
++    y=np.r_[np.full(100,.5),.5];p=np.tile(np.r_[np.full(100,.5),.9],(16,1));r=scores(p,y,.2,np.r_[np.zeros(100),1])
++    assert np.isclose(r['model_holdout_mean_reward_rmse_kwh'],np.sqrt(.16/2))
++    assert np.isclose(r['model_holdout_fair_crps_kwh'],.2)
++
++
++def test_diagnostic_pairing_contract():
++    from PV_experiments.single_day import assert_pair
++    row=dict(draw=0,weather_sha256='same',initial_tilt_deg=30.,initial_azimuth_deg=180.)
++    assert_pair([row,dict(row)])
++    with pytest.raises(ValueError):assert_pair([row,dict(row,weather_sha256='different')])
++
++
++def test_day_selection_scans_only_supplied_training_ids():
++    from types import SimpleNamespace
++    from PV_experiments.single_day import select_day
++    class Env:
++        def __init__(self):self.unwrapped=SimpleNamespace();self.seen=[]
++        def reset(self,scenario_id,realization_id):
++            assert realization_id==0;self.seen.append(scenario_id)
++            ratio=.95 if scenario_id.endswith('02') else .1
++            self.unwrapped.weather_profile=dict(ghi=[0,100,100,0],dhi=np.asarray([0,100,100,0])*ratio,dni=[0,80,40,0])
++    e=Env();ids=['2020-01-01','2020-01-02'];sid,rows=select_day(e,ids,'overcast',4)
++    assert sid=='2020-01-02' and set(e.seen)==set(ids) and len(rows)==2

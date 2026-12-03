@@ -237,7 +237,7 @@ class MBPOTrainer:
             self.model_pool = ReplayBuffer(capacity=self.model_pool.capacity,
                                            seed=self.seed + 2 + self.dynamics.fit_count)
             self.latest_model_metrics.update({
-                'model_skipped': 'Model-selection gate failed: deterministic skill, independent-day stochastic reward bootstrap bound, acceptance fraction, or physical support failed',
+                'model_skipped': 'Model-selection gate failed: selection skill, independent-day forecast mean/CRPS skill bounds, acceptance fraction, or physical support failed',
                 'model_rollout_seconds': 0.0, 'model_attempted': 0,
                 'model_accepted': 0, 'model_rejected': 0,
             })

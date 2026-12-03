@@ -88,6 +88,12 @@ def valid_stats():
                 model_skill_all_channels_vs_persistence=.20,
                 model_holdout_stochastic_reward_skill_vs_persistence=.20,
                 model_holdout_stochastic_reward_skill_bootstrap_lcb=.05,
+                model_holdout_mean_reward_skill=.20,
+                model_holdout_mean_reward_skill_lcb=.05,
+                model_holdout_crps_skill=.20,
+                model_holdout_crps_skill_lcb=.05,
+                model_holdout_probabilistic_score_days=8,
+                model_holdout_stochastic_draws=16,
                 model_acceptance_split_enabled=1, model_selection_scenarios=8,
                 model_acceptance_scenarios=8, model_holdout_accepted_days=8,
                 model_holdout_bootstrap_days=8,
@@ -101,8 +107,12 @@ def valid_stats():
     ('model_skill_power_vs_persistence', np.nan),
     ('model_skill_interval_mean_power_vs_persistence', np.inf),
     ('model_skill_all_channels_vs_persistence', 0.),
-    ('model_holdout_stochastic_reward_skill_vs_persistence', -.01),
-    ('model_holdout_stochastic_reward_skill_bootstrap_lcb', 0.),
+    ('model_holdout_mean_reward_skill', -.01),
+    ('model_holdout_mean_reward_skill_lcb', 0.),
+    ('model_holdout_crps_skill', -.01),
+    ('model_holdout_crps_skill_lcb', 0.),
+    ('model_holdout_probabilistic_score_days', 7),
+    ('model_holdout_stochastic_draws', 15),
     ('model_holdout_stochastic_acceptance', np.nan),
     ('model_acceptance_split_enabled', 0),
     ('model_selection_scenarios', 7),
@@ -192,7 +202,7 @@ def test_stage2_real_torch_fit_uses_separate_days_and_uncertainty_cutoff(monkeyp
     assert stats['model_acceptance_scenarios'] == 8
     assert stats['model_acceptance_split_enabled'] == 1
     assert stats['model_holdout_stochastic_acceptance'] == 0.
-    assert len(scored) == 4 and set(scored) == {128}
+    assert len(scored) == 16 and set(scored) == {128}
     assert model.fitted and model.fit_count == 1 and np.isfinite(stats['model_val_nll'])
     assert not model_acceptance_passes(stats, 8, .25)
 

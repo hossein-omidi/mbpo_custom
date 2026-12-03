@@ -14,7 +14,7 @@ import math
 import numpy as np
 import torch
 from torch import nn
-from MBPO_workspace.src.ensemble_tools import (mlp, gaussian_nll as standard_gaussian_nll, fit_group, fit_with_calibration, apply_gjs_gate, day_balanced_indices, stochastic_reward_metrics)
+from MBPO_workspace.src.ensemble_tools import (mlp, gaussian_nll as standard_gaussian_nll, fit_group, fit_with_calibration, apply_gjs_gate, day_balanced_indices, stochastic_reward_metrics, probabilistic_acceptance_metrics)
 from functools import wraps
 
 DYNAMICS_SCHEMA = 7
@@ -235,7 +235,7 @@ class DynamicsEnsemble:
         self.fit_count += 1  # Do not advance on unsuccessful split or model fitting.
         self.fitted = True
         # Evaluate the exact stochastic distribution used by MBPO. A single
-        # draw over all rows is too noisy; use four draws on <=32 chronological
+        # draw over all rows is too noisy; use 16 iid draws on <=32 chronological
         # rows per independent acceptance day. This gate is disjoint from
         # model fitting/early stopping; final policy test days remain separate.
         stochastic_indices = (holdout if stochastic_validation_indices is None
@@ -246,7 +246,7 @@ class DynamicsEnsemble:
         stoch_states=np.asarray(replay.states[stoch_idx],np.float32)
         stoch_actions=np.asarray(replay.actions[stoch_idx],np.float32)
         sampled=[]; support=[]
-        for draw_id in range(4):
+        for draw_id in range(16):
             outcome,uncertainty=self.predict_outcome(stoch_states,stoch_actions,stochastic=True,
                 rng=np.random.default_rng(12801+self.fit_count*100+draw_id),
                 record=False,clip_to_bounds=False)
@@ -270,6 +270,12 @@ class DynamicsEnsemble:
             bootstrap_replicates=acceptance_bootstrap_replicates,
             confidence=acceptance_confidence,
             seed=12801+self.fit_count*1009))
+        self.last_metrics.update(probabilistic_acceptance_metrics(
+            stoch_states, np.asarray(replay.interval_mean_power_norm[stoch_idx],float),
+            np.asarray(replay.scenario_ids[stoch_idx]), np.stack(sampled),
+            power_norm=POWER_NORM, kwh_per_w=CLOCK.kwh_per_w,
+            bootstrap_replicates=acceptance_bootstrap_replicates,
+            confidence=acceptance_confidence, seed=12801+self.fit_count*1009))
         if stochastic_validation_indices is None:
             self.last_metrics['model_holdout_bootstrap_role'] = 'selection_only; stability diagnostic only'
         return dict(self.last_metrics)
