@@ -18,6 +18,13 @@ from SB3_workspace.policy import require_cpu_runtime
 
 
 def train_plan(args,root=PROJECT_ROOT,dry_run=False):
+    from SAC_workspace.src.config.config import read_three_day_diagnostic
+    diagnostic=read_three_day_diagnostic()
+    if diagnostic is not None:
+        if not args.name.startswith('three_day_'):
+            raise ValueError('Three-day mode is active; use a three_day_* experiment name or disable it')
+        if args.model_epochs is not None or args.model_max_train_samples is not None or getattr(args,'readiness_reference',None) is not None:
+            raise ValueError('Three-day diagnostic is SAC-only; no MBPO overrides or readiness promotion')
     specified=parse_seeds(args.seeds)
     uncertainty_file=resolve_uncertainty_input(
         args.name, args.uncertainty_spec,
@@ -226,7 +233,10 @@ def _run_locked(args,root=PROJECT_ROOT,manager_lock_fd=None):
                     raise RuntimeError(f'{algorithm} seed {seed}: no committed pause boundary')
             elif after!='completed':raise RuntimeError(f'{algorithm} seed {seed}: workflow returned success without completed run metadata')
 
-    pairs=[(algorithm,seed) for seed in seeds for algorithm in ('sac','mbpo')]
+    from SAC_workspace.src.config.config import read_three_day_diagnostic
+    diagnostic=read_three_day_diagnostic()
+    algorithms=('sac',) if diagnostic is not None else ('sac','mbpo')
+    pairs=[(algorithm,seed) for seed in seeds for algorithm in algorithms]
     if requested_jobs > 1 and not args.dry_run:
         # Longer MBPO jobs first to reduce the tail of the makespan.
         pairs.sort(key=lambda pair: pair[0] != 'mbpo')
@@ -241,6 +251,9 @@ def _run_locked(args,root=PROJECT_ROOT,manager_lock_fd=None):
             run_job(task)
     if pause_after is not None:
         print('Pause plan complete. Resume using the same experiment name and --resume (omit --pause-after).',flush=True)
+        return
+    if diagnostic is not None:
+        print('Three-day SAC training complete. Next: python -m PV_experiments.three_day_eval --name '+cfg['name'],flush=True)
         return
     print('Training plan complete. Next: python -m PV_experiments.evaluate --name '
           +cfg['name']+' --mode smoke',flush=True)

@@ -84,6 +84,9 @@ class PVEnv(gym.Env):
             self.before_reset = (rng_state(self.scenario_rng), rng_state(self.physical.unwrapped.np_random))
             self.scenario_id = self.ids[int(self.scenario_rng.choice(len(self.ids), p=self.probabilities))]
             options = {'scenario_id': self.scenario_id}
+            diagnostic = self.protocol.get('three_day_diagnostic')
+            if diagnostic is not None and diagnostic['fixed_draw'] is not None:
+                options['realization_id'] = diagnostic['fixed_draw']
         else:
             self.scenario_id = options.get('scenario_id')
         obs = check_batch(self.physical.reset(**options))

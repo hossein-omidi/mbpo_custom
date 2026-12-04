@@ -150,6 +150,14 @@ if [[ $phase == dataset ]]; then
 fi
 [[ -n $name ]] || die '--name is required for this phase.'
 identifier name "$name"
+three_day=$("$py" -c 'from SAC_workspace.src.config.config import read_three_day_diagnostic; print(int(read_three_day_diagnostic() is not None))')
+if [[ $three_day == 1 ]]; then
+  [[ $name == three_day_* ]] || die 'Three-day mode active: use three_day_* or disable the config.'
+  [[ $stage == validation ]] || die 'Reserved final test partition is unavailable in diagnostic mode.'
+  [[ $phase != readiness ]] || die 'SAC-only diagnostics cannot certify paired production readiness.'
+  [[ $model_mode != yes ]] || die 'MBPO model diagnostics unavailable for the three-day cohort.'
+  if [[ $phase == status ]]; then mod PV_experiments.three_day_eval --name "$name" --status; exit 0; fi
+fi
 if [[ $phase == status ]]; then mod PV_experiments.status --name "$name"; exit 0; fi
 if [[ $phase == readiness ]]; then mod PV_experiments.readiness --pilot "$name"; exit 0; fi
 if [[ $stage == test ]]; then
@@ -239,6 +247,34 @@ sel=${plan_fields[0]}; budget=${plan_fields[1]}; nseed=${plan_fields[2]}; all_se
 if [[ -n $pause ]]; then (( pause < budget )) || die 'Pause must precede the frozen final epoch.'; fi
 note "Experiment=$name profile=$profile phase=$phase seeds=$sel epochs=$budget stage=$stage"
 if (( dry )); then note 'DRY RUN: command plan only; no native modules execute and no files are published.'; fi
+# Optional SAC-only diagnostic: ordinary training remains on the original path.
+if [[ $three_day == 1 ]]; then
+  [[ $profile == custom && $stage == validation && $eval_mode == full ]] || die 'Three-day mode requires custom profile and full validation.'
+  [[ -z $pilot && -z $model_epochs && -z $model_samples ]] || die 'No MBPO/pilot options in the three-day SAC diagnostic.'
+  [[ $reports == auto || $reports == none ]] || die 'Paired reports are unavailable for SAC-only diagnostics.'
+  [[ $advanced == auto || $advanced == none ]] || die 'Paired advanced reports are unavailable for SAC-only diagnostics.'
+  [[ $figures == all || $figures == none ]] || die 'Three-day figures must be all or none.'
+  if (( train )); then
+    cmd=(--name "$name" --device cpu)
+    [[ -z $seeds ]] || cmd+=(--seeds "$seeds")
+    [[ -z $epochs ]] || cmd+=(--epochs "$epochs")
+    [[ -z $spec ]] || cmd+=(--uncertainty-spec "$spec")
+    (( ! hypo )) || cmd+=(--use-default-hypothetical-uncertainty)
+    [[ -z $pause ]] || cmd+=(--pause-after "$pause")
+    (( ! resume )) || cmd+=(--resume)
+    mod PV_experiments.train "${cmd[@]}"
+    if [[ -n $pause ]]; then note 'Diagnostic paused at native checkpoint boundary.'; exit 0; fi
+  fi
+  if (( post )); then
+    cmd=(--name "$name" --seeds "$sel")
+    [[ -z $draws ]] || cmd+=(--draws "$draws")
+    [[ $figures != none ]] || cmd+=(--no-figures)
+    mod PV_experiments.three_day_eval "${cmd[@]}"
+  fi
+  note 'Three-day SAC diagnostic complete (paired SAC/MBPO reports intentionally not run).'
+  exit 0
+fi
+
 # Detect the inspected schema defect before a long combined train/post run.
 # Pause-only or training-only runs do not depend on the reporting module.
 if (( render )) && [[ -z $pause ]] && [[ $stage == validation ]] && (( nseed>=2 && checkpoints>=2 && checkpoints>=sustain )); then

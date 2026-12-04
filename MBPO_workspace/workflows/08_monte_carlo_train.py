@@ -46,6 +46,9 @@ def main(argv=None):
         receipt=json.loads(receipt_path.read_text())
         if not receipt.get('resumed') and sha_file(Path(args.resume))!=receipt['checkpoint_sha256']:
             raise ValueError('Pause checkpoint changed before recovery')
+    from SAC_workspace.src.config.config import read_three_day_diagnostic
+    if args.algorithm=='mbpo' and read_three_day_diagnostic() is not None:
+        parser.error('Three-day cohort cannot support the independent-day MBPO acceptance protocol')
     if args.algorithm=='sac':
         if args.model_epochs is not None or args.model_max_train_samples is not None:
             parser.error('MBPO-specific model options cannot be used for SAC')

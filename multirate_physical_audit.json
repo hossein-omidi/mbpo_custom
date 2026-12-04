@@ -28,7 +28,7 @@
         "2024": "27627b82bb199dfd19e563070a078b9efb449371ceb07334080449d32403241d"
       }
     },
-    "multirate_convergence_report_sha256": "c9f18e2d6a4785ae9e659a4b932476776fc6e56ca97aaf743368584cce1db809",
+    "multirate_convergence_report_sha256": "fdcef274670e2e0b6fdd09a9e46ba1c928a546df76d823a1e3732a22186c4865",
     "physical_preflight_script_sha256": "0d109db41b586eb1ae7694470c1e9ef5154d28160221641d78ce038ffe2a8e1f",
     "runtime": {
       "dependencies": {
@@ -57,7 +57,7 @@
         "SAC_workspace/src/training/experiment_protocol.py": "885c214d809dcdd16cf70c8828a69a83bc5b35194cad250fe70d6b57e6ee56a5",
         "examples/config/pv_tracking/0.py": "a84efdaa399c579e7cddee019b65c7641dab7089aaaed12a7ca570b26066ccf9",
         "examples/config/pv_tracking/_nsrdb_base.py": "41a87d8622fdbc4f004bd19cda9d719e44fd631d3cbe00862ac48c82fe44ae85",
-        "examples/config/pv_tracking/conf_geometry10.py": "949eca0d3b9f27e52a0f3142237cbf2436794e03726ec616b66c37106b11d7eb",
+        "examples/config/pv_tracking/conf_geometry10.py": "1c16e08ecd6e0610f3fc1a075ff2d77e048980f63c5cf9b8c0c47a2a88ca2975",
         "mbpo/audit_release.py": "bb7b513eab89487dab6339b6c2abc1721c6d6f8ea49eb38da8efb0aef3d86c63",
         "mbpo/audit_support.py": "64529e2e30cc2570bf5ff3d291ee0f5e79e4b86cb2822da556f48a923ec632ee",
         "mbpo/env/__init__.py": "1f3b0acc1195633d32f08e9f4f54955a99a1678fa5d34576d121ee226c0be9cb",
@@ -92,7 +92,7 @@
     "weather_dt_s": 300,
     "weather_reconstruction": "point_linear_closure_residual_v1"
   },
-  "convergence_certificate_sha256": "0c750537d6572c376cfa6463550d1091824bcd992e68b0f677bd2634e66dc134",
+  "convergence_certificate_sha256": "b94f6c5df30fc67e9d6fec3250c7889b8e459d056137f21c9b3bc5a58509ff89",
   "convergence_scenario_coverage": {
     "diffuse_fraction_max": 0.9955689417416971,
     "diffuse_fraction_min": 0.11836485724985998,
@@ -177,7 +177,7 @@
   "fixed_draw_replay": true,
   "limitations": "This checks physical simulator wiring and the numerical quadrature contract; it does not establish field accuracy or SAC/MBPO learning performance. Weather reconstruction remains conditional on the point-sample assumption.",
   "multirate_active": true,
-  "multirate_convergence_report_sha256": "c9f18e2d6a4785ae9e659a4b932476776fc6e56ca97aaf743368584cce1db809",
+  "multirate_convergence_report_sha256": "fdcef274670e2e0b6fdd09a9e46ba1c928a546df76d823a1e3732a22186c4865",
   "observation_mode": "geometry10",
   "scenario_id": "2021-07-01",
   "source": "real historical TRAIN day plus hypothetical uncertainty realizations",

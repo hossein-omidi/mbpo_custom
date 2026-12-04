@@ -159,6 +159,37 @@ class SACConfig:
                 'reference_configs': [str(p) for p in self.config_paths]}
 
 
+def read_three_day_diagnostic():
+    """Optional literal in the already fingerprinted Geometry10 reference."""
+    nodes = [n.value for n in _parse(_REFERENCE).body
+             if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and
+                 t.id == 'THREE_DAY_DIAGNOSTIC' for t in n.targets)]
+    if not nodes:
+        return None
+    if len(nodes) != 1:
+        raise ValueError('Duplicate THREE_DAY_DIAGNOSTIC assignment')
+    d = ast.literal_eval(nodes[0])
+    if d is None:
+        return None
+    if not isinstance(d, dict) or set(d) != {'train_days', 'eval_days', 'settings', 'fixed_draw', 'fixed_initial_orientation'}:
+        raise ValueError('Invalid THREE_DAY_DIAGNOSTIC configuration')
+    from datetime import date
+    for k in ('train_days', 'eval_days'):
+        ids = d[k]
+        if (not isinstance(ids, list) or not ids or
+                any(type(x) is not str or date.fromisoformat(x).isoformat() != x for x in ids)
+                or len(set(ids)) != len(ids)):
+            raise ValueError(f'{k} must contain one or more distinct ISO dates')
+    if set(d['train_days']) & set(d['eval_days']):
+        raise ValueError('Training and validation days overlap')
+    if d['settings'] not in ('reference', 'current') or type(d['fixed_initial_orientation']) is not bool:
+        raise ValueError('Invalid three-day settings or pose option')
+    draw = d['fixed_draw']
+    if draw is not None and (type(draw) is not int or draw < 0):
+        raise ValueError('fixed_draw must be None or a nonnegative integer')
+    return d
+
+
 def load_config(require_data: bool = True, *, power_model='pvwatts_sapm',
                 wind_reference_height_m=2.0, gamma_pdc=-0.004,
                 sapm_mount='open_rack_glass_polymer',
@@ -237,6 +268,17 @@ def load_config(require_data: bool = True, *, power_model='pvwatts_sapm',
         'sustain_checkpoints': 2,
         'bootstrap_replicates': 2000,
     }
+    diagnostic = read_three_day_diagnostic()
+    if diagnostic is not None:
+        protocol['three_day_diagnostic'] = diagnostic
+        nsrdb['randomize_initial_orientation'] = not diagnostic['fixed_initial_orientation']
+        eval_env['randomize_initial_orientation'] = False
+        if diagnostic['settings'] == 'reference':
+            # Effective successful single-day reference, not a second optimizer.
+            algo.update(hidden_sizes=(64,64), replay_size=50_000, start_steps=8_000,
+                        updates_per_step=2, lr=3e-4, gamma=1., tau=.005,
+                        reward_scale=100., alpha_init=1., target_entropy=-2.,
+                        min_alpha=None, batch_size=256)
     if protocol['evaluation_interval_episodes'] != algo['eval_interval']:
         raise ValueError('Periodic evaluation and checkpoint protocol intervals disagree')
     expected_start = str(_constant(_BASE, 'EPISODE_START_TIME'))
