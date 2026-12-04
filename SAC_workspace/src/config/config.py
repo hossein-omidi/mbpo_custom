@@ -147,7 +147,7 @@ def _literal_mapping_fields(path: Path, name: str, keys: set[str]) -> dict:
 # Recommended paired experiment: dict(focus_episodes=100, rehearsal_episodes=150,
 #                                     fixed_draw=0, fixed_initial_orientation=True)
 TRAINING_BLOCKS = dict(
-    focus_episodes=100,
+    focus_episodes=1,
     rehearsal_episodes=0,
     fixed_draw=0,
     fixed_initial_orientation=True,

@@ -28,7 +28,7 @@
         "2024": "27627b82bb199dfd19e563070a078b9efb449371ceb07334080449d32403241d"
       }
     },
-    "multirate_convergence_report_sha256": "6eaaf0c3a1e13332088eeb06ae71a4ee4411443f07582141912a274ee6a22a13",
+    "multirate_convergence_report_sha256": "c6ee4c8a9fe08864cbb4226da78138dbb4ae5d255aa2bcedea413dbadda768cc",
     "physical_preflight_script_sha256": "0d109db41b586eb1ae7694470c1e9ef5154d28160221641d78ce038ffe2a8e1f",
     "runtime": {
       "dependencies": {
@@ -51,13 +51,13 @@
       "sources": {
         "MBPO_workspace/src/config.py": "e045e89fe0f832f4052316a204c0fd466f67976704cb6cd6871dcc673f56c42b",
         "PostProcessing_MC_patch/tools/verify_mc_environment.py": "0d109db41b586eb1ae7694470c1e9ef5154d28160221641d78ce038ffe2a8e1f",
-        "SAC_workspace/src/config/config.py": "7b2aed49c75bf0ab83115e99c98ec5848aeffdc317feaed3f3acb5ec0ee69b63",
+        "SAC_workspace/src/config/config.py": "26ecf1e443dff44fe566f7b264f4448f3c2c37f7847da252354c78709e914803",
         "SAC_workspace/src/environment/environment.py": "ac0d891224f7fe698159d46248c89455ce40a889f071e6b5fc52a72218aef0a0",
         "SAC_workspace/src/representation/representation.py": "9ab9f7e09ae122067e0c2fb03c3feb395184d1f38d86244bd7f58a6a215bed61",
-        "SAC_workspace/src/training/experiment_protocol.py": "885c214d809dcdd16cf70c8828a69a83bc5b35194cad250fe70d6b57e6ee56a5",
+        "SAC_workspace/src/training/experiment_protocol.py": "f2982b8c71f53e0551927b4e6691eedc4a498b941447ade304782c514cd94848",
         "examples/config/pv_tracking/0.py": "a84efdaa399c579e7cddee019b65c7641dab7089aaaed12a7ca570b26066ccf9",
         "examples/config/pv_tracking/_nsrdb_base.py": "41a87d8622fdbc4f004bd19cda9d719e44fd631d3cbe00862ac48c82fe44ae85",
-        "examples/config/pv_tracking/conf_geometry10.py": "949eca0d3b9f27e52a0f3142237cbf2436794e03726ec616b66c37106b11d7eb",
+        "examples/config/pv_tracking/conf_geometry10.py": "f0ba35f0662ce08f187ea97048f7e1f80ae03478635ff1844c84f8fae5884e52",
         "mbpo/audit_release.py": "bb7b513eab89487dab6339b6c2abc1721c6d6f8ea49eb38da8efb0aef3d86c63",
         "mbpo/audit_support.py": "64529e2e30cc2570bf5ff3d291ee0f5e79e4b86cb2822da556f48a923ec632ee",
         "mbpo/env/__init__.py": "1f3b0acc1195633d32f08e9f4f54955a99a1678fa5d34576d121ee226c0be9cb",
@@ -92,7 +92,7 @@
     "weather_dt_s": 300,
     "weather_reconstruction": "point_linear_closure_residual_v1"
   },
-  "convergence_certificate_sha256": "708c48886a76a1b9674d38764036bada1c9c13ca389bcc42adb108043adc2181",
+  "convergence_certificate_sha256": "dcd268e923843b9e0533a1699f7468b80371745b5587b75ba2262aa8ff249683",
   "convergence_scenario_coverage": {
     "diffuse_fraction_max": 0.9955689417416971,
     "diffuse_fraction_min": 0.11836485724985998,
@@ -177,7 +177,7 @@
   "fixed_draw_replay": true,
   "limitations": "This checks physical simulator wiring and the numerical quadrature contract; it does not establish field accuracy or SAC/MBPO learning performance. Weather reconstruction remains conditional on the point-sample assumption.",
   "multirate_active": true,
-  "multirate_convergence_report_sha256": "6eaaf0c3a1e13332088eeb06ae71a4ee4411443f07582141912a274ee6a22a13",
+  "multirate_convergence_report_sha256": "c6ee4c8a9fe08864cbb4226da78138dbb4ae5d255aa2bcedea413dbadda768cc",
   "observation_mode": "geometry10",
   "scenario_id": "2021-07-01",
   "source": "real historical TRAIN day plus hypothetical uncertainty realizations",

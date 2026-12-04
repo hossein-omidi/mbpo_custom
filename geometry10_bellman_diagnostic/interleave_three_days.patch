@@ -1,0 +1,12 @@
+diff --git a/SAC_workspace/src/config/config.py b/SAC_workspace/src/config/config.py
+--- a/SAC_workspace/src/config/config.py
++++ b/SAC_workspace/src/config/config.py
+@@ -147,7 +147,7 @@
+ # Recommended paired experiment: dict(focus_episodes=100, rehearsal_episodes=150,
+ #                                     fixed_draw=0, fixed_initial_orientation=True)
+ TRAINING_BLOCKS = dict(
+-    focus_episodes=100,
++    focus_episodes=1,
+     rehearsal_episodes=0,
+     fixed_draw=0,
+     fixed_initial_orientation=True,
