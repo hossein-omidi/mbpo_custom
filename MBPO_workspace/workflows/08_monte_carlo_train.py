@@ -67,6 +67,7 @@ def main(argv=None):
             raise ValueError('Restored epoch differs from pause receipt')
         receipt['resumed']=True
         atomic_json(receipt_path,receipt)
+    print('Frozen training schedule:', trainer.scenario_protocol.get('training_blocks') or 'IID (blocks disabled)', flush=True)
     trainer.train(epochs=args.epochs,pause_after=args.pause_after)
     if args.pause_after is not None:
         from mbpo.audit_support import atomic_json, sha_file

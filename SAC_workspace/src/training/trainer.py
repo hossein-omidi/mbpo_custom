@@ -186,6 +186,7 @@ class SACTrainer:
             while self.epoch < until:
                 result = self.train_episode()
                 print(f"episode={result['epoch']:5d} steps={result['env_steps']:7d} "
+                      f"day={result['scenario_id']} "
                       f"net={result['return_kwh']:.5f} kWh alpha={result['alpha']:.4g}", flush=True)
                 final_epoch = self.epoch == until
                 if self.epoch % checkpoint_interval == 0 or final_epoch:

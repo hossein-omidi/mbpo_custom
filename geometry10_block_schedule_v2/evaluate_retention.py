@@ -2,7 +2,7 @@
 """Optional offline TRAIN-day retention audit using sealed native actor snapshots.
 
 No training, test days, checkpoint selection or modification of managed outputs.
-Run from the repository root, against a completed paired experiment.
+Run from the repository root, against a completed paired experiment or standalone SAC run.
 """
 import argparse
 import csv
@@ -14,15 +14,17 @@ import sys
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--name',required=True)
-    p.add_argument('--seed',type=int,default=0)
+    group=p.add_mutually_exclusive_group(required=True)
+    group.add_argument('--name',help='Completed paired managed experiment')
+    group.add_argument('--run',type=Path,help='Completed sealed standalone SAC run')
+    p.add_argument('--seed',type=int,help='Defaults to 0 for paired runs; inferred for standalone SAC')
     p.add_argument('--days',nargs='+',help='Explicit encountered focus days; default first three')
     p.add_argument('--max-days',type=int,default=3,help='Limit default focus dates')
     p.add_argument('--stride',type=int,default=1,help='Evaluate every nth sealed periodic checkpoint, plus final')
     p.add_argument('--draw',type=int,help='Fixed evaluation realization; defaults to training fixed draw or 0')
     p.add_argument('--out',type=Path,required=True,help='Fresh output directory')
     a=p.parse_args()
-    if a.stride<1 or a.max_days<1 or a.seed<0 or (a.draw is not None and a.draw<0):p.error('Invalid seed, draw, stride or day limit')
+    if a.stride<1 or a.max_days<1 or (a.seed is not None and a.seed<0) or (a.draw is not None and a.draw<0):p.error('Invalid seed, draw, stride or day limit')
     if a.out.exists():p.error('Choose a fresh output directory')
     sys.path.insert(0,str(Path.cwd()))
     import torch
@@ -36,7 +38,30 @@ def main():
     from mbpo.audit_support import expected_steps,sha_file
     from mbpo.audit_release import check_snapshot
     loader=importlib.import_module('MBPO_workspace.workflows.09_monte_carlo_evaluate').load_policy
-    cfg=load_experiment(a.name);split=verify_pair(cfg,a.seed)
+    if a.run is None:
+        a.seed=0 if a.seed is None else a.seed
+        cfg=load_experiment(a.name);split=verify_pair(cfg,a.seed)
+        run_dirs={alg:run_path(cfg,alg,a.seed) for alg in ('sac','mbpo')}
+        spec=read_json(uncertainty_path(cfg))
+    else:
+        from PV_experiments.scientific_checks import verify_completed_run
+        from SAC_workspace.src.training.experiment_protocol import audit_block_history, canonical_json_sha256
+        run=a.run.resolve();meta=read_json(run/'run_metadata.json')
+        if meta.get('algorithm')!='sac' or meta.get('run_schema')!=3:
+            raise ValueError('Standalone retention requires a native schema-3 SAC run')
+        verify_completed_run(run,meta)
+        seed=int(meta['seed'])
+        if a.seed is not None and a.seed!=seed:raise ValueError('Seed differs from standalone run')
+        a.seed=seed;cfg=dict(epochs=int(meta['final_epoch']))
+        if meta['final_env_steps']!=cfg['epochs']*int(meta['horizon']):raise ValueError('Invalid final interaction count')
+        split=read_json(run/'scenario_split.json'); frozen=dict(split); digest=frozen.pop('protocol_sha256')
+        if digest!=canonical_json_sha256(frozen) or meta['scenario_protocol_sha256']!=digest:
+            raise ValueError('Frozen scenario protocol mismatch')
+        if 'training_blocks' not in split:raise ValueError('Expected a block-scheduled experiment')
+        with (run/'episodes.csv').open(newline='',encoding='utf-8') as f:
+            audit_block_history(split,a.seed,csv.DictReader(f),int(meta['horizon']),expected_epochs=cfg['epochs'])
+        spec=read_json(run/'config.json')['train_env']['weather_uncertainty']
+        run_dirs={'sac':run}
     if 'training_blocks' not in split:raise ValueError('Expected a block-scheduled experiment')
     schedule=DayBlockSchedule(split,a.seed)
     focus=list(dict.fromkeys(sid for i in range(cfg['epochs']) for sid,phase,_,_ in [schedule.at(i)] if phase=='focus'))
@@ -45,14 +70,14 @@ def main():
     draw=a.draw if a.draw is not None else schedule.spec['fixed_draw']
     if draw is None:draw=0
     model_overrides={k:cfg[k] for k in ('model_epochs','model_max_train_samples') if cfg.get(k) is not None}
-    resolved=load_config(weather_uncertainty=read_json(uncertainty_path(cfg)),model_overrides=model_overrides)
+    resolved=load_config(weather_uncertainty=spec,model_overrides=model_overrides)
     if build_scenario_protocol(resolved.sac.manifest,resolved.sac.protocol)!=split:raise ValueError('Current protocol differs from frozen run')
     env=SACEnvironment(resolved.sac.eval_env)
     rows=[]; sources={}; epochs_used=[]
     try:
         refs={sid:evaluate(env,None,sid,draw,'astronomical')[0] for sid in days}
-        for alg in ('sac','mbpo'):
-            run=run_path(cfg,alg,a.seed);meta=read_json(run/'run_metadata.json')
+        for alg,run in run_dirs.items():
+            meta=read_json(run/'run_metadata.json')
             if env.resolved_mdp!=read_json(run/'resolved_mdp.json'):raise ValueError('Physical fingerprint changed')
             agent=loader(resolved,alg,run/'latest.pt','cpu',expected_protocol_sha256=split['protocol_sha256'],expected_seed=a.seed,expected_epoch=cfg['epochs'],expected_sha=meta['final_checkpoint_sha256'])
             with (run/'episodes.csv').open(newline='',encoding='utf-8') as f:history=list(csv.DictReader(f))
@@ -93,12 +118,12 @@ def main():
         import matplotlib.pyplot as plt
         with new_output(a.out) as out:
             write_csv(out/'training_cohort_learning.csv',rows)
-            (out/'retention_metadata.json').write_text(json.dumps(dict(experiment=a.name,seed=a.seed,days=days,draw=draw,epochs=epochs_used,
+            (out/'retention_metadata.json').write_text(json.dumps(dict(experiment=a.name,standalone_run=str(a.run.resolve()) if a.run else None,seed=a.seed,days=days,draw=draw,epochs=epochs_used,
                 source_snapshot_sha256=sources,protocol_sha256=split['protocol_sha256'],
                 interpretation='In-sample fixed-draw retention diagnostic. Not generalization, convergence or sample-efficiency evidence. Peak drop is descriptive and limited to evaluated checkpoints.'),indent=2))
             for j,sid in enumerate(days,1):
                 fig,ax=plt.subplots(figsize=(8,4))
-                for alg in ('sac','mbpo'):
+                for alg in run_dirs:
                     data=[r for r in rows if r['algorithm']==alg and r['scenario_id']==sid]
                     ax.plot([r['epoch'] for r in data],[1000*r['gain_kwh'] for r in data],marker='.',label=alg.upper())
                 ax.axhline(0,color='k',ls='--',lw=.8);ax.set(xlabel='Completed training episodes',ylabel='Net gain vs astronomical (Wh/day)',title=f'TRAIN retention: {sid}, fixed draw {draw}')

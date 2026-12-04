@@ -1,0 +1,321 @@
+diff --git a/SAC_workspace/src/config/config.py b/SAC_workspace/src/config/config.py
+--- a/SAC_workspace/src/config/config.py
++++ b/SAC_workspace/src/config/config.py
+@@ -146,7 +146,13 @@
+ # Optional experimental collection schedule; None preserves original IID training.
+ # Recommended paired experiment: dict(focus_episodes=100, rehearsal_episodes=150,
+ #                                     fixed_draw=0, fixed_initial_orientation=True)
+-TRAINING_BLOCKS = None
++TRAINING_BLOCKS = dict(
++    focus_episodes=100,
++    rehearsal_episodes=150,
++    fixed_draw=0,
++    fixed_initial_orientation=True,
++    focus_ids=None,
++)
+ 
+ 
+ @dataclass(frozen=True)
+diff --git a/MBPO_workspace/workflows/08_monte_carlo_train.py b/MBPO_workspace/workflows/08_monte_carlo_train.py
+--- a/MBPO_workspace/workflows/08_monte_carlo_train.py
++++ b/MBPO_workspace/workflows/08_monte_carlo_train.py
+@@ -67,6 +67,7 @@
+             raise ValueError('Restored epoch differs from pause receipt')
+         receipt['resumed']=True
+         atomic_json(receipt_path,receipt)
++    print('Frozen training schedule:', trainer.scenario_protocol.get('training_blocks') or 'IID (blocks disabled)', flush=True)
+     trainer.train(epochs=args.epochs,pause_after=args.pause_after)
+     if args.pause_after is not None:
+         from mbpo.audit_support import atomic_json, sha_file
+diff --git a/SAC_workspace/src/training/trainer.py b/SAC_workspace/src/training/trainer.py
+--- a/SAC_workspace/src/training/trainer.py
++++ b/SAC_workspace/src/training/trainer.py
+@@ -186,6 +186,7 @@
+             while self.epoch < until:
+                 result = self.train_episode()
+                 print(f"episode={result['epoch']:5d} steps={result['env_steps']:7d} "
++                      f"day={result['scenario_id']} "
+                       f"net={result['return_kwh']:.5f} kWh alpha={result['alpha']:.4g}", flush=True)
+                 final_epoch = self.epoch == until
+                 if self.epoch % checkpoint_interval == 0 or final_epoch:
+diff --git a/MBPO_workspace/src/trainer.py b/MBPO_workspace/src/trainer.py
+--- a/MBPO_workspace/src/trainer.py
++++ b/MBPO_workspace/src/trainer.py
+@@ -369,8 +369,8 @@
+                                         env_steps=self.env_steps, updates=self.agent.updates)
+             while self.epoch < target:
+                 r = self.train_episode()
+-                print('epoch={:5d} real_steps={:7d} net={:.5f}kWh alpha={:.4g} model={} synthetic={} ratio={:.3g}'.format(
+-                    r['epoch'], r['env_steps'], r['return_kwh'], r['alpha'], r['model_fits'],
++                print('epoch={:5d} real_steps={:7d} day={} net={:.5f}kWh alpha={:.4g} model={} synthetic={} ratio={:.3g}'.format(
++                    r['epoch'], r['env_steps'], r['scenario_id'], r['return_kwh'], r['alpha'], r['model_fits'],
+                     r['synthetic_accepted'],
+                     r['mean_model_batch'] / self.cfg.sac.algo['batch_size']
+                     if np.isfinite(r['mean_model_batch']) else 0), flush=True)
+diff --git a/geometry10_block_schedule_v2/inspect_schedule.py b/geometry10_block_schedule_v2/inspect_schedule.py
+--- a/geometry10_block_schedule_v2/inspect_schedule.py
++++ b/geometry10_block_schedule_v2/inspect_schedule.py
+@@ -1,8 +1,50 @@
+ #!/usr/bin/env python3
+-"""Read-only block-plan preview or audit of a completed/paused run."""
++"""Read-only schedule preview, history audit, or physical A-B-A reset check."""
+ import argparse, csv, json, sys
+ from collections import Counter
+ from pathlib import Path
++
++
++def reset_check(days, spec_path, seed):
++    """Use the production training environment and existing physical evaluator."""
++    import importlib
++    import numpy as np
++    from SAC_workspace.src.config.config import load_config
++    from SAC_workspace.src.training.experiment_protocol import build_scenario_protocol
++    from SAC_workspace.src.environment.environment import SACEnvironment
++    spec = json.loads(spec_path.read_text(encoding='utf-8'))
++    if spec.get('enabled') is not True:
++        raise ValueError('Reset check requires enabled uncertainty')
++    cfg = load_config(weather_uncertainty=spec)
++    protocol = build_scenario_protocol(cfg.manifest, cfg.protocol)
++    a, b = days
++    if a == b or not set(days) <= set(protocol['train_ids']):
++        raise ValueError('Choose two distinct TRAIN days; held-out days are forbidden')
++    run_one = importlib.import_module('MBPO_workspace.workflows.09_monte_carlo_evaluate').run_one
++    # Control the reset pose and draw even when diagnosing an IID configuration.
++    kwargs = dict(cfg.train_env, randomize_initial_orientation=False)
++    env = SACEnvironment(kwargs)
++    try:
++        env.seed(seed)
++        first = run_one(env, 'sun_tracking', a, 0)
++        middle = run_one(env, 'sun_tracking', b, 0)
++        last = run_one(env, 'sun_tracking', a, 0)
++        for key in ('profile_sha256', 'timestamps_utc', 'realization_seed', 'pose'):
++            if first[key] != last[key]:
++                raise ValueError(f'A-B-A reset mismatch: {key}')
++        if first['timestamps_utc'] == middle['timestamps_utc']:
++            raise ValueError('Different historical days have identical absolute timestamps')
++        for key in ('weather', 'power_w', 'boundary_power_w', 'step_reward_kwh',
++                    'gross_kwh', 'movement_kwh', 'net_kwh'):
++            x, y = np.asarray(first[key]), np.asarray(last[key])
++            if x.shape != y.shape or not np.isfinite(x).all() or not np.isfinite(y).all():
++                raise ValueError(f'A-B-A invalid numerical data: {key}')
++            np.testing.assert_allclose(x, y, rtol=0, atol=1e-9, err_msg=key)
++        return dict(status='cross_day_reset_pass', days=[a,b,a], draw=0, seed=seed,
++                    initial_pose=first['pose'], net_kwh=[first['net_kwh'],middle['net_kwh'],last['net_kwh']],
++                    scope='Deterministic physical astronomical trajectory; not a replay or optimizer test')
++    finally:
++        env.close()
+ 
+ 
+ def main():
+@@ -10,10 +52,23 @@
+     group=p.add_mutually_exclusive_group(required=True)
+     group.add_argument('--epochs',type=int,help='Preview the active config before training')
+     group.add_argument('--run',type=Path,help='Audit an existing managed runs/{algorithm}_seed{seed} directory')
++    group.add_argument('--reset-check',nargs=2,metavar=('DAY_A','DAY_B'),help='Physical A-B-A test on two TRAIN dates')
++    p.add_argument('--uncertainty-spec',type=Path,help='Required for --reset-check')
+     p.add_argument('--seed',type=int,help='Required for preview; inferred from run_metadata.json for audit')
+     p.add_argument('--csv',type=Path,help='Optional new file with the exact episode schedule')
+     a=p.parse_args()
+     sys.path.insert(0,str(Path.cwd()))
++    if a.reset_check:
++        if a.uncertainty_spec is None or a.csv is not None or (a.seed is not None and a.seed < 0):
++            p.error('Reset check requires --uncertainty-spec and nonnegative seed; no CSV')
++        print(json.dumps(reset_check(a.reset_check,a.uncertainty_spec,a.seed or 0),indent=2,allow_nan=False))
++        return
++    if a.uncertainty_spec is not None:p.error('--uncertainty-spec is only used for --reset-check')
++    if a.run:
++        missing=[name for name in ('scenario_split.json','run_metadata.json','config.json','episodes.csv')
++                 if not (a.run/name).is_file()]
++        if missing:
++            p.error(f'Run not available for audit: {a.run}; missing {", ".join(missing)}. Check the experiment name and whether this algorithm has started/completed episodes.')
+     from SAC_workspace.src.training.experiment_protocol import (DayBlockSchedule, build_scenario_protocol, canonical_json_sha256, audit_block_history, strict_block_max_days, required_model_days)
+     from mbpo.env.simulation_clock import CLOCK
+     if a.run:
+@@ -24,8 +79,14 @@
+             raise ValueError('Frozen scenario protocol fingerprint mismatch')
+         seed=int(meta['seed'])
+         if a.seed is not None and a.seed!=seed:p.error('Seed differs from run metadata')
+-        with (a.run/'episodes.csv').open(newline='',encoding='utf-8') as f:actual=list(csv.DictReader(f))
++        history=(a.run/'episodes.csv').read_bytes()
++        if not history.endswith(b'\n'):p.error('History is empty or ends in a partial row; audit at a stable checkpoint')
++        actual=list(csv.DictReader(history.decode('utf-8').splitlines()))
+         n=len(actual)
++        if any(None in r or any(v is None for v in r.values()) for r in actual):
++            p.error('Malformed history row; audit at a stable checkpoint')
++        if meta.get('training_status') in ('paused','completed') and meta.get('final_epoch')!=n:
++            p.error('History length differs from committed run metadata')
+         saved=json.loads((a.run/'config.json').read_text()); sac=saved.get('sac',saved)
+         replay_size=int(sac['algo']['replay_size'])
+     else:
+@@ -34,17 +95,34 @@
+         cfg=load_config(); protocol=build_scenario_protocol(cfg.sac.manifest,cfg.sac.protocol)
+         replay_size=int(cfg.sac.algo['replay_size'])
+         n,seed,actual=a.epochs,a.seed,None
+-    if 'training_blocks' not in protocol:p.error('Block schedule is not enabled for this protocol')
++    blocks=protocol.get('training_blocks')
++    if blocks is None and actual is None:
++        p.error('Active configuration is IID (TRAINING_BLOCKS=None). Enable blocks in config.py before previewing a new block run.')
+     if n<1:p.error('No completed training episodes')
+-    schedule=DayBlockSchedule(protocol,seed); out=[]; phases=Counter()
+-    if actual is not None: audit_block_history(protocol,seed,actual,CLOCK.horizon,expected_epochs=n)
++    schedule=DayBlockSchedule(protocol,seed) if blocks is not None else None
++    out=[]; phases=Counter()
++    if actual is not None:
++        if schedule is not None:
++            audit_block_history(protocol,seed,actual,CLOCK.horizon,expected_epochs=n)
++        else:
++            eligible=set(protocol['train_ids'])
++            if eligible & (set(protocol['validation_ids']) | set(protocol['test_ids'])):
++                raise ValueError('Invalid overlapping scenario partitions')
++            for i,r in enumerate(actual,1):
++                if int(r['epoch'])!=i or int(r['env_steps'])!=i*CLOCK.horizon or r['scenario_id'] not in eligible:
++                    raise ValueError(f'Invalid IID history at episode {i}')
+     for i in range(n):
+-        sid,phase,block,anchor=schedule.at(i)
+-        row=dict(epoch=i+1,phase=phase,block=block+1,anchor=anchor,scenario_id=sid)
++        if schedule is not None:
++            sid,phase,block,anchor=schedule.at(i); block+=1
++        else:
++            sid,phase,block,anchor=actual[i]['scenario_id'],'iid',None,None
++        row=dict(epoch=i+1,phase=phase,block=block,anchor=anchor,scenario_id=sid)
+         if actual is not None:
+             r=actual[i]
+             v=r['weather_realization_seed']
+             row.update(return_kwh=r['return_kwh'],weather_realization_seed=v)
++            for key in ('gross_energy_kwh','movement_cost_kwh','alpha','env_steps','updates'):
++                if key in r:row[key]=r[key]
+             if 'model_skill_pass' in r:row['model_skill_pass']=r['model_skill_pass']
+         phases[phase]+=1;out.append(row)
+     if a.csv:
+@@ -53,11 +131,12 @@
+     nfit=None
+     if actual and 'model_fit_completed' in actual[0]:
+         nfit=sum(int(float(r['model_fit_completed'])) for r in actual)
+-    result=dict(status='history_matches' if actual is not None else 'preview_only',seed=seed,episodes=n,
++    result=dict(status=('iid_history_observed' if schedule is None else 'history_matches') if actual is not None else 'preview_only',seed=seed,episodes=n,
+                 real_transitions=n*CLOCK.horizon,unique_days=len({r['scenario_id'] for r in out}),
+                 phase_counts=dict(phases),focus_days=list(dict.fromkeys(r['anchor'] for r in out if r['phase']=='focus')),
+                 focus_month_counts=dict(Counter(r[5:7] for r in dict.fromkeys(x['anchor'] for x in out if x['phase']=='focus'))),
+-                model_fits=nfit,protocol_sha256=protocol['protocol_sha256'],training_blocks=protocol['training_blocks'])
++                model_fits=nfit,protocol_sha256=protocol['protocol_sha256'],training_blocks=blocks, schedule_mode='iid' if schedule is None else 'blocks',
++                history_scope='observed CSV rows; not a checkpoint seal' if actual is not None else 'planned episodes')
+     if actual and 'synthetic_samples_used' in actual[0]:
+         real=sum(int(float(r['real_samples_used'])) for r in actual);fake=sum(int(float(r['synthetic_samples_used'])) for r in actual)
+         result.update(accepted_fits=sum(int(float(r['model_skill_pass'])) for r in actual),synthetic_draw_fraction=fake/max(1,real+fake))
+@@ -72,15 +151,15 @@
+             old=window.popleft();counts[old]-=1
+             if counts[old]==0:del counts[old]
+         max_active=max(max_active,len(counts))
+-        if row['epoch']%schedule.width==0:end_counts.append(len(counts))
++        if schedule is not None and row['epoch']%schedule.width==0:end_counts.append(len(counts))
+     result.update(replay_capacity=replay_size,max_active_days_at_episode_boundaries=max_active,
+                   active_days_at_final_episode=len(counts),complete_block_end_active_days=end_counts)
+-    if schedule.rehearsal==0:
++    if schedule is not None and schedule.rehearsal==0:
+         result['strict_block_upper_bound']=strict_block_max_days(schedule,replay_size,CLOCK.horizon,n)
+         if actual is None:
+             required=required_model_days(cfg.model)
+             result.update(required_model_days=required,mbpo_day_count_structurally_possible=max_active>=required)
+-    if actual is None and schedule.rehearsal:
++    if actual is None and schedule is not None and schedule.rehearsal:
+         result['required_model_days']=required_model_days(cfg.model)
+         result['mbpo_day_count_structurally_possible']=max_active>=result['required_model_days']
+     print(json.dumps(result,indent=2,allow_nan=False))
+diff --git a/geometry10_block_schedule_v2/evaluate_retention.py b/geometry10_block_schedule_v2/evaluate_retention.py
+--- a/geometry10_block_schedule_v2/evaluate_retention.py
++++ b/geometry10_block_schedule_v2/evaluate_retention.py
+@@ -2,7 +2,7 @@
+ """Optional offline TRAIN-day retention audit using sealed native actor snapshots.
+ 
+ No training, test days, checkpoint selection or modification of managed outputs.
+-Run from the repository root, against a completed paired experiment.
++Run from the repository root, against a completed paired experiment or standalone SAC run.
+ """
+ import argparse
+ import csv
+@@ -14,15 +14,17 @@
+ 
+ def main():
+     p=argparse.ArgumentParser(description=__doc__)
+-    p.add_argument('--name',required=True)
+-    p.add_argument('--seed',type=int,default=0)
++    group=p.add_mutually_exclusive_group(required=True)
++    group.add_argument('--name',help='Completed paired managed experiment')
++    group.add_argument('--run',type=Path,help='Completed sealed standalone SAC run')
++    p.add_argument('--seed',type=int,help='Defaults to 0 for paired runs; inferred for standalone SAC')
+     p.add_argument('--days',nargs='+',help='Explicit encountered focus days; default first three')
+     p.add_argument('--max-days',type=int,default=3,help='Limit default focus dates')
+     p.add_argument('--stride',type=int,default=1,help='Evaluate every nth sealed periodic checkpoint, plus final')
+     p.add_argument('--draw',type=int,help='Fixed evaluation realization; defaults to training fixed draw or 0')
+     p.add_argument('--out',type=Path,required=True,help='Fresh output directory')
+     a=p.parse_args()
+-    if a.stride<1 or a.max_days<1 or a.seed<0 or (a.draw is not None and a.draw<0):p.error('Invalid seed, draw, stride or day limit')
++    if a.stride<1 or a.max_days<1 or (a.seed is not None and a.seed<0) or (a.draw is not None and a.draw<0):p.error('Invalid seed, draw, stride or day limit')
+     if a.out.exists():p.error('Choose a fresh output directory')
+     sys.path.insert(0,str(Path.cwd()))
+     import torch
+@@ -36,7 +38,30 @@
+     from mbpo.audit_support import expected_steps,sha_file
+     from mbpo.audit_release import check_snapshot
+     loader=importlib.import_module('MBPO_workspace.workflows.09_monte_carlo_evaluate').load_policy
+-    cfg=load_experiment(a.name);split=verify_pair(cfg,a.seed)
++    if a.run is None:
++        a.seed=0 if a.seed is None else a.seed
++        cfg=load_experiment(a.name);split=verify_pair(cfg,a.seed)
++        run_dirs={alg:run_path(cfg,alg,a.seed) for alg in ('sac','mbpo')}
++        spec=read_json(uncertainty_path(cfg))
++    else:
++        from PV_experiments.scientific_checks import verify_completed_run
++        from SAC_workspace.src.training.experiment_protocol import audit_block_history, canonical_json_sha256
++        run=a.run.resolve();meta=read_json(run/'run_metadata.json')
++        if meta.get('algorithm')!='sac' or meta.get('run_schema')!=3:
++            raise ValueError('Standalone retention requires a native schema-3 SAC run')
++        verify_completed_run(run,meta)
++        seed=int(meta['seed'])
++        if a.seed is not None and a.seed!=seed:raise ValueError('Seed differs from standalone run')
++        a.seed=seed;cfg=dict(epochs=int(meta['final_epoch']))
++        if meta['final_env_steps']!=cfg['epochs']*int(meta['horizon']):raise ValueError('Invalid final interaction count')
++        split=read_json(run/'scenario_split.json'); frozen=dict(split); digest=frozen.pop('protocol_sha256')
++        if digest!=canonical_json_sha256(frozen) or meta['scenario_protocol_sha256']!=digest:
++            raise ValueError('Frozen scenario protocol mismatch')
++        if 'training_blocks' not in split:raise ValueError('Expected a block-scheduled experiment')
++        with (run/'episodes.csv').open(newline='',encoding='utf-8') as f:
++            audit_block_history(split,a.seed,csv.DictReader(f),int(meta['horizon']),expected_epochs=cfg['epochs'])
++        spec=read_json(run/'config.json')['train_env']['weather_uncertainty']
++        run_dirs={'sac':run}
+     if 'training_blocks' not in split:raise ValueError('Expected a block-scheduled experiment')
+     schedule=DayBlockSchedule(split,a.seed)
+     focus=list(dict.fromkeys(sid for i in range(cfg['epochs']) for sid,phase,_,_ in [schedule.at(i)] if phase=='focus'))
+@@ -45,14 +70,14 @@
+     draw=a.draw if a.draw is not None else schedule.spec['fixed_draw']
+     if draw is None:draw=0
+     model_overrides={k:cfg[k] for k in ('model_epochs','model_max_train_samples') if cfg.get(k) is not None}
+-    resolved=load_config(weather_uncertainty=read_json(uncertainty_path(cfg)),model_overrides=model_overrides)
++    resolved=load_config(weather_uncertainty=spec,model_overrides=model_overrides)
+     if build_scenario_protocol(resolved.sac.manifest,resolved.sac.protocol)!=split:raise ValueError('Current protocol differs from frozen run')
+     env=SACEnvironment(resolved.sac.eval_env)
+     rows=[]; sources={}; epochs_used=[]
+     try:
+         refs={sid:evaluate(env,None,sid,draw,'astronomical')[0] for sid in days}
+-        for alg in ('sac','mbpo'):
+-            run=run_path(cfg,alg,a.seed);meta=read_json(run/'run_metadata.json')
++        for alg,run in run_dirs.items():
++            meta=read_json(run/'run_metadata.json')
+             if env.resolved_mdp!=read_json(run/'resolved_mdp.json'):raise ValueError('Physical fingerprint changed')
+             agent=loader(resolved,alg,run/'latest.pt','cpu',expected_protocol_sha256=split['protocol_sha256'],expected_seed=a.seed,expected_epoch=cfg['epochs'],expected_sha=meta['final_checkpoint_sha256'])
+             with (run/'episodes.csv').open(newline='',encoding='utf-8') as f:history=list(csv.DictReader(f))
+@@ -93,12 +118,12 @@
+         import matplotlib.pyplot as plt
+         with new_output(a.out) as out:
+             write_csv(out/'training_cohort_learning.csv',rows)
+-            (out/'retention_metadata.json').write_text(json.dumps(dict(experiment=a.name,seed=a.seed,days=days,draw=draw,epochs=epochs_used,
++            (out/'retention_metadata.json').write_text(json.dumps(dict(experiment=a.name,standalone_run=str(a.run.resolve()) if a.run else None,seed=a.seed,days=days,draw=draw,epochs=epochs_used,
+                 source_snapshot_sha256=sources,protocol_sha256=split['protocol_sha256'],
+                 interpretation='In-sample fixed-draw retention diagnostic. Not generalization, convergence or sample-efficiency evidence. Peak drop is descriptive and limited to evaluated checkpoints.'),indent=2))
+             for j,sid in enumerate(days,1):
+                 fig,ax=plt.subplots(figsize=(8,4))
+-                for alg in ('sac','mbpo'):
++                for alg in run_dirs:
+                     data=[r for r in rows if r['algorithm']==alg and r['scenario_id']==sid]
+                     ax.plot([r['epoch'] for r in data],[1000*r['gain_kwh'] for r in data],marker='.',label=alg.upper())
+                 ax.axhline(0,color='k',ls='--',lw=.8);ax.set(xlabel='Completed training episodes',ylabel='Net gain vs astronomical (Wh/day)',title=f'TRAIN retention: {sid}, fixed draw {draw}')

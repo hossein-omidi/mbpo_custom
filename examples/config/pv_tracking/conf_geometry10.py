@@ -57,7 +57,7 @@ params = build_nsrdb_params(
     },
     replay_pool_params_kwargs={
         'kwargs': {
-            'max_size': 50000,
+            'max_size': 200000,
         }
     },
 )

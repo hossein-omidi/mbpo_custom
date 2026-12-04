@@ -369,8 +369,8 @@ class MBPOTrainer:
                                         env_steps=self.env_steps, updates=self.agent.updates)
             while self.epoch < target:
                 r = self.train_episode()
-                print('epoch={:5d} real_steps={:7d} net={:.5f}kWh alpha={:.4g} model={} synthetic={} ratio={:.3g}'.format(
-                    r['epoch'], r['env_steps'], r['return_kwh'], r['alpha'], r['model_fits'],
+                print('epoch={:5d} real_steps={:7d} day={} net={:.5f}kWh alpha={:.4g} model={} synthetic={} ratio={:.3g}'.format(
+                    r['epoch'], r['env_steps'], r['scenario_id'], r['return_kwh'], r['alpha'], r['model_fits'],
                     r['synthetic_accepted'],
                     r['mean_model_batch'] / self.cfg.sac.algo['batch_size']
                     if np.isfinite(r['mean_model_batch']) else 0), flush=True)

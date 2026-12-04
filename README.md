@@ -1,156 +1,101 @@
-# Integrated Geometry10 Instantaneous-Target Action Patch (v2)
+# Focused-day V2 correction (incremental)
 
-This bundle replaces the separate v1.1 patch. It combines the agreed action
-mechanism with the minimal nonlinear-function corrections needed to keep the
-real environment, MBPO, baselines, counterfactual validation and trajectory
-representation consistent.
+Reviewed branch `SB3-focused-day-blocks-v2`, commit `769345eac0a5f9487c4351bd1c8e0801de5a769f`. V2 must already be installed. This is not a new scheduler or replacement installer. No new files are installed in the repository: the patch modifies six existing files, four of which are configuration/logging only. The original learning, physical and replay equations, checkpoint schemas, scenario ordering, validation/test partitions and probabilistic gate are untouched.
 
-## 1. Action contract
+## Why
 
-For every five-minute Geometry10 decision:
+The committed configuration is `TRAINING_BLOCKS = None`. The old SAC run's saved protocol does not contain `training_blocks`; it is not a valid test of focused blocks. The missing MBPO run can be explained by sequential managed launching (SAC before MBPO), an incorrect path or an incomplete/failed run. This patch makes the intended hybrid schedule active, prints the frozen schedule and daily scenario IDs, audits old IID histories without claiming exact reconstruction, and reports missing run artifacts cleanly. The existing diagnostic scripts gain a controlled TRAIN-only A-B-A reset check and sealed standalone SAC retention support.
 
-\[
-a_t=(a_\beta,a_\gamma)\in[-1,1]^2
-\]
+## Install
 
-\[
-\beta_{t+1}=45(a_\beta+1)^\circ
-\]
-
-\[
-\gamma_{t+1}=(\gamma_t+180a_\gamma)\bmod 360^\circ
-\]
-
-Tilt is an absolute target. Azimuth is a relative circular target. The target
-pose is applied at the next discrete transition; there is no 5°/10° command
-increment cap, action smoothing, or extra nonlinear action filter.
-
-A zero vector is **not** a no-motion command. A no-motion command is generated
-by `hold_action(current_tilt)`. The fixed baseline and dark-period astronomical
-baseline use this hold action.
-
-## 2. Preserved components
-
-The patch does not change:
-- Geometry10 state dimension, feature order, or normalized state meaning;
-- SAC actor/critic architecture, tanh squashing, log-standard-deviation bounds,
-  twin-critic minimum, target update, entropy objective, or configured alpha floor;
-- SAC/MBPO optimizers, losses, replay ratios, training schedule, rollout length,
-  ensemble architecture, or model fitting algorithm;
-- five-minute grid, finite horizon, physical PV power backend, or reward equation;
-- geometry-mode actuator movement-energy formula.
-
-The geometry-mode movement cost continues to use the **executed physical angular
-displacement** and the existing motor power/slew-rate parameters. Instantaneous
-target acquisition is the MDP transition convention; actuator energy remains
-a separate reward cost. The maximum possible sequential travel under the
-reviewed default rates is 90/1.5 + 180/2 = 150 seconds, within a 300-second
-interval.
-
-`max_delta_tilt` and `max_delta_azimuth` remain available for legacy
-non-Geometry10 incremental modes and legacy movement-cost normalization. They
-are no longer action limits in Geometry10.
-
-## 3. Necessary corrections
-
-- One shared action decoder/encoder is added to `mbpo/geometry10.py`.
-- The physical Geometry10 environment and MBPO structured fake environment use
-  that same decoder.
-- Action values are validated and passed through unchanged; redundant action
-  clipping is removed from the actor output adapter, physical adapter,
-  Geometry10 pose transition and synthetic environment.
-- DNI/DHI values outside the declared 0–2000 W/m² normalization domain are
-  rejected rather than silently saturated. The state normalization itself is
-  unchanged. If a real source value exceeds 2000 W/m², inspect the dataset and
-  make an explicit normalization decision before training.
-- The duplicate next-state projection in `StructuredFakeEnv` is removed.
-  `DynamicsEnsemble.predict_delta` retains the single physical projection of
-  stochastic weather/power predictions and its raw out-of-range diagnostics.
-- The fixed and astronomical baselines are updated. The astronomical baseline
-  is renamed `sun_tracking` / `dual_axis_instantaneous`; it is no longer
-  described as slew-limited.
-- Counterfactual validation uses a real `hold` action instead of assuming
-  `[0, 0]` means no movement. Azimuth-only counterfactuals hold tilt fixed.
-- The MBPO dynamics checkpoint schema is incremented to 5. The resolved MDP
-  records the new action semantics, preventing old SAC/MBPO checkpoints from
-  being resumed under the new interpretation.
-
-## 4. Nonlinear functions deliberately retained
-
-These are not removed:
-- SAC `tanh`: standard bounded squashed-Gaussian policy transformation;
-- SAC log-standard-deviation bounds: numerical/variance safeguards;
-- SAC and ensemble gradient-norm clipping: retained pending measured clipping
-  frequency diagnostics;
-- twin-critic `minimum`: standard clipped Double-Q target;
-- azimuth modulo/wrap and physical tilt bounds in legacy modes;
-- actuator `abs(delta)` terms: movement energy depends on distance, not sign;
-- MBPO's single weather/power projection in `predict_delta`: physical state
-  bounds, with raw out-of-range counts retained;
-- weather-uncertainty lognormal numerical guard and physical albedo/GHI
-  projections;
-- `np.sign` in counterfactual pairwise agreement: diagnostic only.
-
-The configured SAC alpha floor is deliberately unchanged. Removing it would
-change a training hyperparameter and is not required for the action-contract
-integration.
-
-## 5. Apply safely
-
-Use the exact reviewed `PostProcessing` source snapshot. Keep the patch bundle
-outside the repository.
+From the repository root in `pv-experiment`, put the patch file somewhere convenient, then:
 
 ```bash
-git switch PostProcessing
-git switch -c integrated-instantaneous-target-v2
-git status --short
+PATCH=./focused_day_v2_correction.patch  # adjust to the actual downloaded file
+# Stop running training processes before modifying sources.
+git apply --check "$PATCH" && git apply "$PATCH"
+python -m pytest -q SB3_workspace/tests/test_day_block_schedule_v2.py
+python -m pytest -q SAC_workspace/tests SB3_workspace/tests MBPO_workspace/tests geometry10_tests/test_scientific_representation.py
 ```
 
-The working tree must be clean. Then run:
+If the first command fails, do not force application. The patch targets the exact reviewed V2 branch. If the sole difference is an intentional local edit to `TRAINING_BLOCKS`, the config hunk may be excluded using `git apply --check --exclude=SAC_workspace/src/config/config.py "$PATCH"` followed by `git apply --exclude=SAC_workspace/src/config/config.py "$PATCH"`, after inspecting the current config. No remote writes have been made.
+
+Changing hashed source/configuration files invalidates old experiment resume identities. Do not edit old manifests or checkpoint files to bypass this. Preserve the old source revision and matching certificate if continuing old runs is necessary; use fresh experiment names for all new runs.
+
+## Inspect old run / verify new plan
 
 ```bash
-python /path/to/patch_bundle/apply_integrated_action_patch.py --repo .
+P=geometry10_block_schedule_v2
+EXP=focused100_rehearsal150_pilot_v2
+python "$P/inspect_schedule.py" --run "outputs/paper_experiments/$EXP/runs/sac_seed0" --csv sac_schedule_audit_v3.csv
+python "$P/inspect_schedule.py" --epochs 250 --seed 0 --csv hybrid_plan_v3.csv
 ```
 
-First perform a non-writing verification:
+`iid_history_observed` means the saved protocol was IID and the observed rows passed basic chronological and partition checks. It is not a reconstruction of the random RNG stream or a checkpoint seal. `history_matches` checks exact scheduled days and fixed weather seed consistency. Audit at a stable pause or completion. New CSV paths must not exist. The preview should show 150 rehearsal and 100 focus episodes, 151 unique days for one full block, assuming the actual TRAIN catalogue is large enough. This is not an ensemble acceptance guarantee.
+
+## Recommended first scientific diagnostic: strict SAC-only
+
+In `SAC_workspace/src/config/config.py`, set:
+
+```python
+TRAINING_BLOCKS = dict(
+    focus_episodes=100,
+    rehearsal_episodes=0,
+    fixed_draw=0,
+    fixed_initial_orientation=True,
+    focus_ids=['2023-04-02', '2020-02-14', '2020-09-03'],
+)
+```
+
+These are candidate dates from the report; use the actual three successful single-day TRAIN dates if different. Their local catalogue membership and meteorological labels are not independently verified. Do not move reserved validation/test dates to training. The preview and reset check reject nontraining dates.
+
+For the controlled retention diagnostic, optionally set `max_size` from 50000 to 200000 in `examples/config/pv_tracking/conf_geometry10.py`. This avoids eviction of all 175500 transitions collected over 900 episodes. It is a separate experimental factor, not a bug fix or guarantee of convergence. For a schedule-only comparison use the same replay size in both runs. Keep 50000 for normal hybrid paired runs unless a controlled comparison justifies a larger capacity.
 
 ```bash
-python /path/to/patch_bundle/apply_integrated_action_patch.py --repo . --dry-run
+P=geometry10_block_schedule_v2
+SPEC=PostProcessing_MC_patch/examples/hypothetical_uncertainty_5pct.json
+python "$P/inspect_schedule.py" --epochs 900 --seed 0 --csv strict_three_day_plan_v3.csv
+python "$P/inspect_schedule.py" --reset-check 2023-04-02 2020-02-14 --uncertainty-spec "$SPEC" --seed 0
 ```
 
-The installer verifies the Git blob hashes of all 12 source files, exact
-replacement counts, Python syntax, static cross-pipeline consistency and
-mathematical action tests before writing anything. It creates no backup files,
-does not commit, and does not push. It rolls back from in-memory originals if
-a write or `git diff --check` fails.
+A-B-A uses the actual training environment, forced fixed initial orientation, draw 0 and the native astronomical evaluator. It checks matching weather hash, absolute times, seed, initial pose, weather, interval/boundary power, reward trajectories and total energies. It does NOT prove all possible orientation trajectories are identical, nor test replay/optimizer correctness. Existing V2 native regression tests exercise terminal/reset and checkpoint recovery. If A-B-A fails, investigate before training. The reset check is read-only apart from normal simulator resources; no training output is changed.
 
-## 6. Verify after application
-
-From the repository root:
+Regenerate the source-bound physical certificate after config changes. The hypothetical uncertainty file is not calibrated NSRDB measurement accuracy. Replace it with the intended specification when appropriate.
 
 ```bash
-python -m unittest discover -s /path/to/patch_bundle/tests -p "test_*.py"
-python -m compileall -q mbpo SAC_workspace MBPO_workspace PV_experiments
-git diff --check
-git status --short
+python geometry10_multirate_v1/verify_convergence.py --uncertainty-spec "$SPEC" --draw-ids 0,1 --out multirate_convergence.json && \
+python -m PostProcessing_MC_patch.tools.verify_mc_environment --uncertainty-spec "$SPEC" --convergence-report multirate_convergence.json --out outputs/strict_three_day_preflight_v3.json
 ```
 
-Then inspect the complete diff before committing:
+Proceed only if both checks pass. Use the existing standalone native trainer to avoid wasting computation on MBPO, whose independent-day model gate cannot open with only three historical days:
 
 ```bash
-git diff --stat
-git diff
+RUN=outputs/strict_three_day_sac_v3
+PV_AUDIT_EXPECTED_CONVERGENCE="$(sha256sum multirate_convergence.json | cut -d' ' -f1)" \
+python -m MBPO_workspace.workflows.08_monte_carlo_train --algorithm sac --uncertainty-spec "$SPEC" --run-dir "$RUN" --seed 0 --epochs 900 --device cpu
 ```
 
-Do not resume an old SAC or MBPO checkpoint. Start a fresh run because the
-action semantics have changed. The installer intentionally does not launch
-training or alter configuration/hyperparameters.
+This explicit certificate digest is recorded by the native trainer; unlike the managed launcher the standalone workflow does not itself run physical preflight. Run the above verifier first and do not change sources between verification and training.
 
-## 7. Scope and verification boundary
+```bash
+python "$P/inspect_schedule.py" --run "$RUN" --csv strict_three_day_actual_v3.csv
+python "$P/evaluate_retention.py" --run "$RUN" --out outputs/strict_three_day_retention_v3
+```
 
-The patch is pinned to the reviewed `PostProcessing` file contents. A source
-hash mismatch is a hard stop, not an invitation to force-apply. The bundle
-contains deterministic unit tests and compile/static checks. It does not claim
-that a full 2,000-epoch training experiment or local NSRDB data run has been
-executed; those must be performed in the user's actual workspace after
-application.
+The retention tool requires a complete sealed SAC run, the current matching protocol/configuration/physical identity and trusted local snapshots. It reuses the existing actor loader and writes TRAIN-only per-day learning/retention CSVs and figures. It does not create a managed paired manifest; the standard paired report suite cannot consume a standalone run. Native periodic validation remains available in `$RUN/periodic_evaluation/`. Do not tune against final test days.
+
+## Return to paired hybrid training
+
+Restore the patch's initial `TRAINING_BLOCKS` value (100 focus, 150 rehearsal, fixed draw 0, fixed initial orientation, `focus_ids=None`) and 50000 replay if it was changed. Re-run the convergence certificate, preview and existing managed training with a new name. The manager runs its own preflight.
+
+```bash
+python "$P/inspect_schedule.py" --epochs 1000 --seed 0
+EXP=focused100_rehearsal150_pilot_v3
+python -m PV_experiments.train --name "$EXP" --seeds 0:1 --epochs 1000 --device cpu --uncertainty-spec "$SPEC" --pause-after 450
+```
+
+Inspect both histories after the pause plan actually completes. Resume with `python -m PV_experiments.train --name "$EXP" --resume` under unchanged sources. Standard evaluation, reporting and representation remain unchanged. The existing `evaluate_retention.py --name "$EXP" --seed 0 --out ...` paired route is preserved.
+
+## Verification scope
+
+GitHub source excerpts and full diagnostic files reviewed. The diagnostic files exactly matched Git blob SHAs 862addf47e5949e24b8aa987fa3840a92aced504 and ece6ef7a14fe0ac7cae1414d37ebefdda601fe2e. `git apply --check`, apply, byte comparison against expected edits and reverse check passed on an exact-context fixture (full diagnostic sources, excerpts of four production files). Python syntax compiled for both complete modified diagnostic scripts. Eleven schedule/audit/reset fixture checks passed using the existing V2 schedule code and mocked physical/config interfaces; standalone retention output passed a mocked interface fixture. Full repository test suite, real NSRDB physical A-B-A and native training/retention were not executed here. Local checks above are mandatory. The cause of any remaining multi-day performance deficit is not established by these changes.
