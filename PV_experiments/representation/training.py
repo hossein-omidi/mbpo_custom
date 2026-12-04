@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 from .common import Figures,save_csv,style,line,sha,read_json,plt
 from .statistics import check_close,finite
-from .motion_diagnostics import render_fit_history
+from .motion_diagnostics import render_fit_history, render_probabilistic_gate
 
 
 def render_training(cfg,seeds,root,out):
@@ -54,6 +54,7 @@ def render_training(cfg,seeds,root,out):
     if no_updates:axes[1].text(.5,.5,'No optimizer batches — fraction undefined',transform=axes[1].transAxes,ha='center',va='center')
     axes[0].set_ylabel('Cumulative count\nsolid: accepted; dashed: sampled');axes[1].set(xlabel='Real simulator transitions',ylabel='Synthetic fraction of batch draws');axes[0].legend();style(axes[0]);style(axes[1]);save_csv(out,'synthetic_replay_usage.csv',rows);figs.save(fig,'T02_model_replay_use','Are imagined transitions actually used in actor/critic batches?','Per-seed cumulative counts; repeated replay draws are not unique transitions.','MBPO episodes.csv')
     render_fit_history(frames,seeds,figs,out)
+    render_probabilistic_gate(frames,seeds,figs,out)
     figs.finish();return sources
 
 
