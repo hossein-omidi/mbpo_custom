@@ -143,6 +143,12 @@ def _literal_mapping_fields(path: Path, name: str, keys: set[str]) -> dict:
     return {}
 
 
+# Optional experimental collection schedule; None preserves original IID training.
+# Recommended paired experiment: dict(focus_episodes=100, rehearsal_episodes=150,
+#                                     fixed_draw=0, fixed_initial_orientation=True)
+TRAINING_BLOCKS = None
+
+
 @dataclass(frozen=True)
 class SACConfig:
     train_env: dict
@@ -237,6 +243,10 @@ def load_config(require_data: bool = True, *, power_model='pvwatts_sapm',
         'sustain_checkpoints': 2,
         'bootstrap_replicates': 2000,
     }
+    if TRAINING_BLOCKS is not None:
+        from SAC_workspace.src.training.experiment_protocol import validate_block_settings
+        protocol['training_blocks'] = validate_block_settings(TRAINING_BLOCKS)
+        nsrdb['randomize_initial_orientation'] = not protocol['training_blocks']['fixed_initial_orientation']
     if protocol['evaluation_interval_episodes'] != algo['eval_interval']:
         raise ValueError('Periodic evaluation and checkpoint protocol intervals disagree')
     expected_start = str(_constant(_BASE, 'EPISODE_START_TIME'))

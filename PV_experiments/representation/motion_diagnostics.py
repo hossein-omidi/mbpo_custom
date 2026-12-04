@@ -146,6 +146,10 @@ def render_probabilistic_gate(frames,seeds,figs,out):
         for ax,keys in zip(axes,(fields[:2],fields[2:4])):
             for k,ls in zip(keys,('-', '--')):
                 x=t.env_steps.to_numpy();y=t[k].to_numpy(dtype=float);mask=np.isfinite(y);ax.plot(x[mask],y[mask],ls=ls,label=f'{seed}: '+('LCB' if k.endswith('lcb') else 'skill'))
+    if all(t.empty for t in tables):
+        plt.close(fig)
+        write_json(out/'probabilistic_gate_status.json',dict(status='unavailable_no_completed_fits',note='No ensemble fit completed; no forecast skill inferred.'))
+        return
     for ax,label in zip(axes,('Forecast-mean RMSE skill','Fair CRPS skill')):
         ax.axhline(0,color='k',lw=.8);ax.set_ylabel(label);style(ax);ax.legend(fontsize=7,ncol=2)
     axes[-1].set_xlabel('Real simulator transitions');save_csv(out,'probabilistic_gate_history.csv',pd.concat(tables,ignore_index=True))

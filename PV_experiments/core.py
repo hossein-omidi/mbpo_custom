@@ -313,6 +313,15 @@ def verify_pair(cfg,seed,root=PROJECT_ROOT):
         raise ValueError('Train/validation/test scenario leakage detected')
     if set(sac.get('validation_scenario_ids',[]))!=partitions[1] or set(sac.get('test_scenario_ids',[]))!=partitions[2]:
         raise ValueError('Saved metadata scenario IDs disagree with frozen scenario protocol')
+    if sp.get('training_blocks') is not None:
+        import csv
+        from SAC_workspace.src.training.experiment_protocol import audit_block_history
+        fixed = []
+        for algorithm in ('sac','mbpo'):
+            with (run_path(cfg,algorithm,seed,root)/'episodes.csv').open(newline='',encoding='utf-8') as stream:
+                fixed.append(audit_block_history(sp, seed, csv.DictReader(stream), int(sac['horizon']), expected_epochs=cfg['epochs']))
+        if fixed[0] != fixed[1]:
+            raise ValueError('Paired fixed weather seeds differ')
     return sp
 
 

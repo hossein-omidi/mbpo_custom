@@ -47,7 +47,7 @@ def validate_reference_grid(physical, *, horizon=CLOCK.horizon, interval_seconds
 class PVEnv(gym.Env):
     metadata = {'render_modes': []}
 
-    def __init__(self, physical, protocol=None, scenario_rng=None):
+    def __init__(self, physical, protocol=None, scenario_rng=None, *, schedule_seed=None):
         super().__init__()
         self.physical = physical
         self.protocol = protocol
@@ -62,6 +62,15 @@ class PVEnv(gym.Env):
             self.probabilities = np.asarray(protocol['train_probabilities'], dtype=float)
             if scenario_rng is None or not self.ids or len(set(self.ids)) != len(self.ids) or self.probabilities.shape != (len(self.ids),) or not np.isfinite(self.probabilities).all() or (self.probabilities < 0).any() or not np.isclose(self.probabilities.sum(), 1):
                 raise ValueError('Invalid training scenario scheduler')
+        self.block_schedule = None
+        self.completed_episodes = 0
+        if protocol is not None and protocol.get('training_blocks') is not None:
+            from SAC_workspace.src.training.experiment_protocol import DayBlockSchedule
+            if schedule_seed is None:
+                raise ValueError('Block scheduling requires the frozen training seed')
+            self.block_schedule = DayBlockSchedule(protocol, schedule_seed)
+            if bool(physical.unwrapped.randomize_initial_orientation) == self.block_schedule.spec['fixed_initial_orientation']:
+                raise ValueError('Physical initial-pose policy differs from frozen block schedule')
         self.before_reset = None
         self.scenario_id = None
         self.steps = 0
@@ -81,15 +90,26 @@ class PVEnv(gym.Env):
                 raise ValueError('Managed training cannot override its scenario scheduler')
             # DummyVecEnv auto-resets before storing the terminal transition. Save
             # the RNG state just before this reset, so resume can replay the reset.
+            if self.block_schedule is not None and self.steps and not self.terminal:
+                raise RuntimeError('Cannot reset an incomplete managed block episode')
             self.before_reset = (rng_state(self.scenario_rng), rng_state(self.physical.unwrapped.np_random))
-            self.scenario_id = self.ids[int(self.scenario_rng.choice(len(self.ids), p=self.probabilities))]
-            options = {'scenario_id': self.scenario_id}
+            if self.block_schedule is None:
+                self.scenario_id = self.ids[int(self.scenario_rng.choice(len(self.ids), p=self.probabilities))]
+                options = {'scenario_id': self.scenario_id}
+            else:
+                self.scenario_id = self.block_schedule.at(self.completed_episodes)[0]
+                options = {'scenario_id': self.scenario_id, 'realization_id': self.block_schedule.spec['fixed_draw']}
         else:
             self.scenario_id = options.get('scenario_id')
         obs = check_batch(self.physical.reset(**options))
         decode_panel_azimuth(obs[PANEL_AZ])
         if obs.shape != (STATE_DIM,) or not np.isclose(obs[TAU], 1., atol=1e-6):
             raise ValueError('Invalid initial Geometry10 observation')
+        if self.block_schedule is not None:
+            draw = self.block_schedule.spec['fixed_draw']
+            base = self.physical.unwrapped
+            if draw is not None and base.weather_uncertainty['enabled'] and base._weather_realization_id != draw:
+                raise RuntimeError('Physical reset did not honor the frozen weather draw')
         self.steps, self.terminal = 0, False
         return obs, {'scenario_id': self.scenario_id}
 
@@ -115,11 +135,20 @@ class PVEnv(gym.Env):
         # Capture before SB3 auto-reset changes the underlying physical metadata.
         info['pv_weather_realization_seed'] = getattr(self.physical.unwrapped, '_weather_realization_seed', None)
         info['pv_weather_uncertainty_enabled'] = bool(self.physical.unwrapped.weather_uncertainty['enabled'])
+        if self.block_schedule is not None and self.terminal:
+            self.completed_episodes += 1
         return obs, float(reward), self.terminal, False, info
 
     def close(self):
         # The existing experiment manager owns physical-environment lifetime.
         pass
+
+    def restore_schedule_index(self, completed_episodes):
+        if self.block_schedule is not None:
+            if self.steps != 0 or self.before_reset is not None:
+                raise RuntimeError('Block schedule recovery requires a fresh native adapter')
+            self.block_schedule.at(completed_episodes)  # validate index
+            self.completed_episodes = completed_episodes
 
     def checkpoint_rng(self):
         if self.protocol is None:

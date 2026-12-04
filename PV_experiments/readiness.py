@@ -14,13 +14,18 @@ from mbpo.audit_support import runtime_identity, sha_file, exclusive_lock
 from mbpo.env.simulation_clock import CLOCK
 
 
-def audit_history(rows, algorithm, sac, model, protocol, epochs, horizon):
+def audit_history(rows, algorithm, sac, model, protocol, epochs, horizon, *, seed=None):
     """Strictly audit observed execution; never certify model skill from a mock."""
     if len(rows) != epochs:
         raise ValueError('Incomplete pilot history')
     start = int(sac['start_steps']); repeat = int(sac['updates_per_step'])
     batch = int(sac['batch_size']); capacity = int(sac['replay_size'])
     train_ids = set(protocol['train_ids'])
+    if protocol.get('training_blocks') is not None:
+        from SAC_workspace.src.training.experiment_protocol import audit_block_history
+        if seed is None:
+            raise ValueError('Block audit requires the actual training seed')
+        audit_block_history(protocol, seed, rows, horizon, expected_epochs=epochs)
     prior_updates = 0
     totals = dict(updates=0, model_fit_attempted=0, model_fit_completed=0,
                   model_skill_pass=0, synthetic_attempted=0, synthetic_accepted=0,
@@ -137,7 +142,7 @@ def audit_pilot(name, root=PROJECT_ROOT):
             meta=read_json(directory/'run_metadata.json')
             with (directory/'episodes.csv').open(newline='',encoding='utf-8') as stream:
                 rows=list(csv.DictReader(stream))
-            stats=audit_history(rows,algorithm,sac['algo'],model,split,cfg['epochs'],CLOCK.horizon)
+            stats=audit_history(rows,algorithm,sac['algo'],model,split,cfg['epochs'],CLOCK.horizon,seed=seed)
             receipt_path=directory/'stage6_pause_receipt.json'
             receipt=read_json(receipt_path) if receipt_path.is_file() else {}
             pause=receipt.get('epoch')

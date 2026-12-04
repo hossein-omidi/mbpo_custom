@@ -51,7 +51,20 @@ def attach_native(owner, device, mbpo):
     validate_reference_grid(owner.env)
     if a.get('training_backend') != 'geometry10_sb3_native_multirate_v1' or a['min_alpha'] is not None:
         raise ValueError('Expected the native SB3 configuration')
-    owner.native_env = PVEnv(owner.env, owner.scenario_protocol, owner.scenario_rng)
+    owner.native_env = PVEnv(owner.env, owner.scenario_protocol, owner.scenario_rng,
+                             schedule_seed=int(owner.seed))
+    schedule = owner.native_env.block_schedule
+    if mbpo and schedule is not None and schedule.rehearsal == 0:
+        import warnings
+        from SAC_workspace.src.training.experiment_protocol import strict_block_max_days, required_model_days
+        max_days = strict_block_max_days(schedule, int(a['replay_size']), int(owner.env.horizon))
+        required = required_model_days(owner.cfg.model)
+        if max_days < required:
+            warnings.warn(f'Strict blocks: at most {max_days} active days vs {required} required; MBPO gate remains closed. This is a real-only diagnostic, not model-based sample-efficiency evidence.', RuntimeWarning)
+    if mbpo and schedule is not None and schedule.rehearsal > 0:
+        import warnings
+        if schedule.width*int(owner.env.horizon) > int(a['replay_size']):
+            warnings.warn('One focus/rehearsal block exceeds real replay capacity; some preceding diverse days will be evicted during focus. Model admission still requires independent active days.', RuntimeWarning)
     kwargs = None
     if mbpo:
         m = owner.cfg.model
@@ -150,6 +163,9 @@ def run_native_episode(owner, mbpo):
     before_steps, before_updates = int(model.num_timesteps), owner.agent.updates
     if before_steps != owner.env_steps or before_steps != owner.epoch*horizon:
         raise RuntimeError('Native and managed training counters disagree')
+    schedule = getattr(owner.native_env, 'block_schedule', None)
+    if schedule is not None and owner.native_env.completed_episodes != owner.epoch:
+        raise RuntimeError('Block scheduler and committed episode counter disagree')
     owner.agent.logger.reset_episode()
     rb = model.replay_buffer
     expected_updates = max(0, before_steps+horizon-max(before_steps, int(a['start_steps'])))*int(a['updates_per_step'])
@@ -181,6 +197,11 @@ def run_native_episode(owner, mbpo):
     if any(len(v) != update_delta//int(a['updates_per_step']) for v in owner.agent.logger.episode.values()):
         raise RuntimeError('Native training log count differs from optimizer invocations')
     info = callback.infos[-1]
+    if schedule is not None:
+        expected_day = schedule.at(int(owner.epoch))[0]
+        if (info['scenario_id'] != expected_day or owner.native_env.completed_episodes != owner.epoch+1
+                or owner.native_env.scenario_id != schedule.at(int(owner.epoch)+1)[0]):
+            raise RuntimeError('Native terminal/auto-reset block schedule mismatch')
     owner.epoch += 1
     row = {'epoch':owner.epoch,'env_steps':owner.env_steps,'updates':owner.agent.updates,
            'scenario_id':info['scenario_id'],'weather_realization_seed':info['pv_weather_realization_seed'],
@@ -242,3 +263,9 @@ def restore_replay(owner, state, mbpo):
     bind_replay(owner, mbpo)
     if owner.agent.model.replay_buffer.size() != min(owner.agent.model.num_timesteps, owner.agent.model.replay_buffer.buffer_size):
         raise ValueError('Checkpoint native replay and interaction count disagree')
+    adapter = getattr(owner, 'native_env', None)
+    if getattr(adapter, 'block_schedule', None) is not None:
+        completed, remainder = divmod(int(owner.agent.model.num_timesteps), int(owner.env.horizon))
+        if remainder:
+            raise ValueError('Block checkpoint is not at a complete episode boundary')
+        adapter.restore_schedule_index(completed)
