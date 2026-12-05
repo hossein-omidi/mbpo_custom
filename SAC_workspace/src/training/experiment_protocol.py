@@ -243,7 +243,10 @@ def configure_training_blocks(protocol, settings):
     if weights.shape != (len(ids),) or not np.allclose(weights, 1./len(ids), rtol=0., atol=1e-12):
         raise ValueError('Block scheduling requires uniform original scenario weights; weighted IID remains available')
     body = dict(protocol)
-    body['training_blocks'] = dict(mode=BLOCK_SCHEDULE_MODE, **spec)
+    mode = ('uniform_day_cycles_v3' if spec['focus_ids'] is None
+            and spec['focus_episodes'] == 1 and spec['rehearsal_episodes'] == 0
+            else BLOCK_SCHEDULE_MODE)
+    body['training_blocks'] = dict(mode=mode, **spec)
     body.pop('protocol_sha256', None)
     body['protocol_sha256'] = canonical_json_sha256(body)
     return body
@@ -259,7 +262,8 @@ class DayBlockSchedule:
     """
     def __init__(self, protocol, seed):
         raw = dict(protocol['training_blocks'])
-        if raw.pop('mode', None) != BLOCK_SCHEDULE_MODE:
+        self.mode = raw.pop('mode', None)
+        if self.mode not in (BLOCK_SCHEDULE_MODE, 'uniform_day_cycles_v3'):
             raise ValueError('Unknown training block mode')
         self.spec = validate_block_settings(raw)
         self.ids = tuple(protocol['train_ids'])
@@ -293,13 +297,15 @@ class DayBlockSchedule:
 
     def _anchor_order(self, cycle):
         if cycle != self._cycle:
-            n = len(self.anchor_ids)
-            # With exactly two days, alternating is the only order that
-            # avoids merging blocks at every pass boundary. For n>=3 the
-            # swap never changes the last entry, enabling random access.
-            order = self._raw_order(0 if n <= 2 else cycle)
-            if n >= 3 and cycle and order[0] == self._raw_order(cycle-1)[-1]:
-                order[0], order[1] = order[1], order[0]
+            if self.mode == 'uniform_day_cycles_v3':
+                # Independent uniform permutations; a repeat across a pass boundary is valid.
+                order = self._raw_order(cycle)
+            else:
+                # Historical V2 behavior for explicit cohorts and longer/hybrid blocks.
+                n = len(self.anchor_ids)
+                order = self._raw_order(0 if n <= 2 else cycle)
+                if n >= 3 and cycle and order[0] == self._raw_order(cycle-1)[-1]:
+                    order[0], order[1] = order[1], order[0]
             self.order, self._cycle = order, cycle
         return self.order
 
@@ -348,6 +354,7 @@ def audit_block_history(protocol, seed, rows, horizon, *, expected_epochs=None):
     """Check actual collected days and fixed draw consistency, not return values."""
     schedule = DayBlockSchedule(protocol, seed)
     fixed = {}
+    uncertainty_enabled = None
     count = 0
     for count, row in enumerate(rows, 1):
         sid = row['scenario_id']
@@ -355,9 +362,27 @@ def audit_block_history(protocol, seed, rows, horizon, *, expected_epochs=None):
                 or sid != schedule.at(count-1)[0]):
             raise ValueError(f'Real collection differs from frozen block schedule at episode {count}')
         if schedule.spec['fixed_draw'] is not None:
-            # Managed runs require enabled uncertainty. CSV stores exact decimal seeds.
-            v = row['weather_realization_seed']
-            if v is None or int(v)<0 or str(v)!=str(int(v)):
+            # Legacy histories without this flag keep strict seed validation.
+            flag = row.get('weather_uncertainty_enabled', True)
+            if flag is True or flag == 'True':
+                enabled = True
+            elif flag is False or flag == 'False':
+                enabled = False
+            else:
+                raise ValueError('Invalid weather uncertainty flag')
+            if uncertainty_enabled is not None and enabled != uncertainty_enabled:
+                raise ValueError('Weather uncertainty setting changed within run')
+            uncertainty_enabled = enabled
+            v = row.get('weather_realization_seed')
+            if not enabled:
+                if v not in (None, ''):
+                    raise ValueError('Disabled uncertainty must not report a weather seed')
+                continue
+            try:
+                valid = v is not None and int(v) >= 0 and str(v) == str(int(v))
+            except (ValueError, TypeError, OverflowError):
+                valid = False
+            if not valid:
                 raise ValueError('Missing or invalid fixed weather seed')
             if sid in fixed and fixed[sid] != int(v):
                 raise ValueError('Fixed weather draw changed for a repeated historical day')

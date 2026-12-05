@@ -224,3 +224,32 @@ def test_no_completed_fit_representation_is_explicit(tmp_path):
     render_probabilistic_gate({('mbpo',0):frame},[0],NoFigure(),tmp_path)
     assert json.loads((tmp_path/'probabilistic_gate_status.json').read_text())['status']=='unavailable_no_completed_fits'
     assert not (tmp_path/'probabilistic_gate_history.csv').exists()
+
+def test_thermal6_final_full_catalogue_permutation_and_audit():
+    from SAC_workspace.src.training.experiment_protocol import audit_block_history
+    p = configure_training_blocks(base(17), settings(focus=1, rehearsal=0))
+    assert p['training_blocks']['mode'] == 'uniform_day_cycles_v3'
+    s = DayBlockSchedule(p, 31)
+    plan = [s.at(i)[0] for i in range(17*4)]
+    for c in range(4):
+        assert plan[c*17:(c+1)*17] == [s.anchor_ids[int(j)] for j in s._raw_order(c)]
+    fresh = DayBlockSchedule(p, 31)
+    assert all(fresh.at(i)[0] == plan[i] for i in reversed(range(len(plan))))
+    rows = [dict(epoch=i+1,env_steps=(i+1)*195,scenario_id=day,
+                 weather_uncertainty_enabled='False',weather_realization_seed='') for i,day in enumerate(plan)]
+    assert audit_block_history(p,31,rows,195,expected_epochs=len(rows)) == {}
+    for row in rows:
+        row.update(weather_uncertainty_enabled='True',weather_realization_seed=str(p['train_ids'].index(row['scenario_id'])))
+    assert len(audit_block_history(p,31,rows,195)) == 17
+    rows[-1]['weather_realization_seed'] = '99999'
+    with pytest.raises(ValueError,match='weather draw'):
+        audit_block_history(p,31,rows,195)
+    # Historical V2 protocol still reconstructs its old ordering.
+    old = deepcopy(p); old['training_blocks']['mode'] = 'focused_day_blocks_v2'
+    legacy = DayBlockSchedule(old,31)
+    for c in range(4):
+        expected = legacy._raw_order(c)
+        if c and expected[0] == legacy._raw_order(c-1)[-1]:
+            expected[0],expected[1] = expected[1],expected[0]
+        assert [legacy.at(c*17+i)[0] for i in range(17)] == [legacy.anchor_ids[int(j)] for j in expected]
+

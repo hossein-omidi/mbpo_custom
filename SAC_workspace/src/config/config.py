@@ -153,12 +153,12 @@ POLICY_OBSERVATION_MODE = 'thermal6'  # or 'thermal6' (native SAC only)
 POLICY_OBSERVATION_MODE = 'thermal6'
 
 TRAINING_BLOCKS = dict(
-    focus_episodes=1,
-    rehearsal_episodes=0,
-    fixed_draw=0,
-    fixed_initial_orientation=True,
-    focus_ids=None,
-)
+        focus_episodes=1,
+        rehearsal_episodes=0,
+        fixed_draw=0,
+        fixed_initial_orientation=True,
+        focus_ids=None,
+    )
 
 
 @dataclass(frozen=True)
@@ -306,6 +306,21 @@ def load_config(require_data: bool = True, *, power_model='pvwatts_sapm',
             path = Path(row['_year_path'])
             if not path.is_file():
                 raise FileNotFoundError(f'NSRDB year data missing: {path}')
+    # Full-catalogue Thermal6 only. Reuse the existing partition builder.
+    if (require_data and POLICY_OBSERVATION_MODE == 'thermal6'
+            and protocol.get('training_blocks') is not None):
+        blocks = protocol['training_blocks']
+        if (blocks['focus_ids'] is None and blocks['focus_episodes'] == 1
+                and blocks['rehearsal_episodes'] == 0):
+            from SAC_workspace.src.training.experiment_protocol import build_scenario_protocol
+            split = build_scenario_protocol(manifest, protocol)
+            n_days = len(split['train_ids'])
+            if n_days < 1:
+                raise ValueError('Empty TRAIN catalogue')
+            # Two complete passes, or round a larger requested default up to a full pass.
+            passes = max(2, (algo['epochs'] + n_days - 1) // n_days)
+            algo['epochs'] = passes * n_days
+            algo['replay_size'] = max(algo['replay_size'], algo['epochs'] * CLOCK.horizon)
     return SACConfig(nsrdb, eval_env, algo, manifest, (_BASE, _REFERENCE, _SKELETON), protocol)
 
 

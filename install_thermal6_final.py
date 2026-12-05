@@ -52,8 +52,15 @@ def fn(s, name, cls=None):
     return one((n for n in body if isinstance(n, ast.FunctionDef) and n.name == name), name)
 
 
+def assignments(s, name):
+    """Return all top-level assignments to name, preserving duplicate evidence."""
+    return [n for n in ast.parse(s).body
+            if isinstance(n, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == name for t in n.targets)]
+
+
 def assignment(s, name):
-    return one((n for n in ast.parse(s).body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in n.targets)), name)
+    return one(assignments(s, name), name)
 
 
 def rewrite_lines(s, node, replacement):
@@ -100,7 +107,16 @@ if (require_data and POLICY_OBSERVATION_MODE == 'thermal6'
 
 
 def config_edit(s):
-    require(ast.literal_eval(assignment(s, 'POLICY_OBSERVATION_MODE').value) == 'thermal6', 'Expected active Thermal6 mode; refusing to convert another observation mode')
+    # This branch contains two identical top-level declarations. Accept duplicates
+    # only when every declaration resolves to the same literal Thermal6 mode.
+    mode_nodes = assignments(s, 'POLICY_OBSERVATION_MODE')
+    require(bool(mode_nodes), 'POLICY_OBSERVATION_MODE is missing')
+    try:
+        mode_values = [ast.literal_eval(node.value) for node in mode_nodes]
+    except (ValueError, TypeError) as exc:
+        raise ValueError('POLICY_OBSERVATION_MODE must use literal values') from exc
+    require(all(value == 'thermal6' for value in mode_values),
+            f'Conflicting or unsupported POLICY_OBSERVATION_MODE declarations: {mode_values!r}')
     a = assignment(s, 'TRAINING_BLOCKS')
     # Accept a literal dict(), dict literal, or None; never erase arbitrary executable code.
     if isinstance(a.value, ast.Call):

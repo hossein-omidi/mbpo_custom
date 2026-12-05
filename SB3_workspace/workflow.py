@@ -171,6 +171,38 @@ class EpisodeCallback(BaseCallback):
             self.rollout_seconds += float(o.latest_model_metrics.get('model_rollout_seconds', 0.))
 
 
+def thermal6_episode_diagnostics(infos):
+    from collections import Counter
+    from mbpo.geometry10 import POWER_NORM
+    from .env import THERMAL6_TEMP_OFFSET_C, THERMAL6_TEMP_SCALE_C
+    def series(key):
+        vals = [row.get(key) for row in infos]
+        if any(v is None for v in vals):
+            return None
+        try:
+            x = np.asarray(vals, dtype=float)
+        except (ValueError, TypeError):
+            return None
+        return x if np.isfinite(x).all() else None
+    labels = Counter(str(row.get('weather_condition') or 'unknown') for row in infos)
+    sources = sorted({str(row.get('weather_condition_source') or 'unspecified') for row in infos})
+    power, temp = series('power_dc_w'), series('cell_temperature_c')
+    pn = None if power is None else power / POWER_NORM
+    tn = None if temp is None else (temp-THERMAL6_TEMP_OFFSET_C)/THERMAL6_TEMP_SCALE_C
+    out = dict(weather_condition_source=';'.join(sources),
+               weather_clear_steps=labels['clear'],
+               weather_partly_cloudy_steps=labels['partly_cloudy'],
+               weather_overcast_steps=labels['overcast'],
+               weather_unknown_steps=len(infos)-sum(labels[k] for k in ('clear','partly_cloudy','overcast')),
+               episode_power_norm_mean=None if pn is None else float(np.mean(pn)),
+               episode_power_norm_p95=None if pn is None else float(np.quantile(pn,.95)),
+               episode_power_norm_max=None if pn is None else float(np.max(pn)),
+               episode_temperature_norm_min=None if tn is None else float(np.min(tn)),
+               episode_temperature_norm_max=None if tn is None else float(np.max(tn)))
+    for k in ('episode_diffuse_fraction','episode_dni_fraction','episode_clearsky_ratio','episode_cloud_type_mode'):
+        x = series(k)
+        out[k] = float(x[0]) if x is not None and np.allclose(x,x[0],rtol=0.,atol=1e-10) else None
+    return out
 def run_native_episode(owner, mbpo):
     started = time.perf_counter()
     model = owner.agent.model
@@ -231,6 +263,8 @@ def run_native_episode(owner, mbpo):
            'gross_energy_kwh':float(sum(x['energy_kwh'] for x in callback.infos)),
            'movement_cost_kwh':float(sum(x['movement_cost'] for x in callback.infos)),
            'alpha':owner.agent.alpha}
+    if getattr(owner.agent, 'observation_mode', 'geometry10') == 'thermal6':
+        row.update(thermal6_episode_diagnostics(callback.infos))
     if mbpo:
         counts = rb.batch_counts
         if len(counts) != update_delta or any(nr+nm != a['batch_size'] for nr,nm in counts):

@@ -51,6 +51,8 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     group=p.add_mutually_exclusive_group(required=True)
     group.add_argument('--epochs',type=int,help='Preview the active config before training')
+    group.add_argument('--preview-config', action='store_true', help='Preview configured default budget')
+    p.add_argument('--algorithm', choices=('sac','mbpo'), default='mbpo')
     group.add_argument('--run',type=Path,help='Audit an existing managed runs/{algorithm}_seed{seed} directory')
     group.add_argument('--reset-check',nargs=2,metavar=('DAY_A','DAY_B'),help='Physical A-B-A test on two TRAIN dates')
     p.add_argument('--uncertainty-spec',type=Path,help='Required for --reset-check')
@@ -90,11 +92,22 @@ def main():
         saved=json.loads((a.run/'config.json').read_text()); sac=saved.get('sac',saved)
         replay_size=int(sac['algo']['replay_size'])
     else:
-        from MBPO_workspace.src.config import load_config
-        if a.seed is None or a.seed<0 or a.epochs<1:p.error('Preview needs --seed >= 0 and --epochs >= 1')
-        cfg=load_config(); protocol=build_scenario_protocol(cfg.sac.manifest,cfg.sac.protocol)
-        replay_size=int(cfg.sac.algo['replay_size'])
-        n,seed,actual=a.epochs,a.seed,None
+        if a.seed is None or a.seed < 0:
+            p.error('Preview needs --seed >= 0')
+        if a.algorithm == 'sac':
+            from SAC_workspace.src.config.config import load_config
+            cfg = load_config()
+            sac = cfg
+        else:
+            from MBPO_workspace.src.config import load_config
+            cfg = load_config()
+            sac = cfg.sac
+        protocol = build_scenario_protocol(sac.manifest, sac.protocol)
+        replay_size = int(sac.algo['replay_size'])
+        n = int(sac.algo['epochs']) if a.preview_config else a.epochs
+        if n is None or n < 1:
+            p.error('Preview needs positive epochs')
+        seed, actual = a.seed, None
     blocks=protocol.get('training_blocks')
     if blocks is None and actual is None:
         p.error('Active configuration is IID (TRAINING_BLOCKS=None). Enable blocks in config.py before previewing a new block run.')
@@ -156,12 +169,31 @@ def main():
                   active_days_at_final_episode=len(counts),complete_block_end_active_days=end_counts)
     if schedule is not None and schedule.rehearsal==0:
         result['strict_block_upper_bound']=strict_block_max_days(schedule,replay_size,CLOCK.horizon,n)
-        if actual is None:
+        if actual is None and a.algorithm == "mbpo":
             required=required_model_days(cfg.model)
             result.update(required_model_days=required,mbpo_day_count_structurally_possible=max_active>=required)
-    if actual is None and schedule is not None and schedule.rehearsal:
+    if actual is None and schedule is not None and schedule.rehearsal and a.algorithm == "mbpo":
         result['required_model_days']=required_model_days(cfg.model)
         result['mbpo_day_count_structurally_possible']=max_active>=result['required_model_days']
+    eligible = set(protocol['train_ids'])
+    seen = {r['scenario_id'] for r in out}
+    result['catalogue_coverage'] = dict(train_days=len(eligible), visited=len(seen & eligible), missing=len(eligible-seen))
+    result['replay_retains_entire_plan'] = replay_size >= n * CLOCK.horizon
+    if schedule is not None:
+        result['cycle_episodes'] = len(schedule.anchor_ids)*schedule.width
+        result['complete_cycles'] = n // result['cycle_episodes']
+    if actual is not None:
+        weather_keys = ('weather_clear_steps','weather_partly_cloudy_steps','weather_overcast_steps','weather_unknown_steps')
+        if all(k in actual[0] for k in weather_keys):
+            result['weather_step_counts'] = {k:sum(int(r[k]) for r in actual if r.get(k) not in (None,'')) for k in weather_keys}
+            ranges = {}
+            for k in ('episode_diffuse_fraction','episode_dni_fraction','episode_power_norm_mean','episode_power_norm_p95','episode_power_norm_max','episode_temperature_norm_min','episode_temperature_norm_max'):
+                import math
+                vals = [float(r[k]) for r in actual if r.get(k) not in (None,'')]
+                vals = [v for v in vals if math.isfinite(v)]
+                if vals:
+                    ranges[k] = dict(min=min(vals),mean=sum(vals)/len(vals),max=max(vals))
+            result['recorded_episode_feature_ranges'] = ranges
     print(json.dumps(result,indent=2,allow_nan=False))
 
 if __name__=='__main__':main()
