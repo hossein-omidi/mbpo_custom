@@ -1,3 +1,4 @@
+# THERMAL6_MODE_V2
 # POSTPROCESSING_TRAJECTORY_UNCERTAINTY_V1
 # PVWATT_DEV_REPAIR_V3
 """Modern, Ray-free MBPO runner. Reference MDP + SAME PyTorch SAC optimizer.
@@ -78,6 +79,8 @@ class MBPOTrainer:
     def __init__(self, cfg: MBPOConfig, outdir, seed=0, device='cpu', resume=None,
                  env_factory=SACEnvironment):
         require_cpu_runtime(device)
+        if cfg.sac.algo.get('policy_observation_mode', 'geometry10') != 'geometry10':
+            raise ValueError('Thermal6 is SAC-only; MBPO requires Geometry10')
         seed_all(int(seed), device='cpu')
         self.cfg = cfg
         self.seed = int(seed)

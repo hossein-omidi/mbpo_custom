@@ -1,3 +1,4 @@
+# THERMAL6_MODE_V2
 """Episode-boundary orchestration, not a second RL collector or optimizer.
 
 Each chunk uses official SAC.learn() for all 195 steps and their optimization.
@@ -51,8 +52,11 @@ def attach_native(owner, device, mbpo):
     validate_reference_grid(owner.env)
     if a.get('training_backend') != 'geometry10_sb3_native_multirate_v1' or a['min_alpha'] is not None:
         raise ValueError('Expected the native SB3 configuration')
+    mode = a.get("policy_observation_mode", "geometry10")
+    if mbpo and mode != "geometry10":
+        raise ValueError("Thermal6 is SAC-only; the current MBPO ensemble cannot predict cell temperature")
     owner.native_env = PVEnv(owner.env, owner.scenario_protocol, owner.scenario_rng,
-                             schedule_seed=int(owner.seed))
+                             schedule_seed=int(owner.seed), observation_mode=mode)
     schedule = owner.native_env.block_schedule
     if mbpo and schedule is not None and schedule.rehearsal == 0:
         import warnings
@@ -69,7 +73,7 @@ def attach_native(owner, device, mbpo):
     if mbpo:
         m = owner.cfg.model
         kwargs = dict(real_ratio=m.real_ratio, model_capacity=min(m.model_pool_capacity, m.model_retain_epochs*m.rollout_batch_size*m.rollout_length), reward_scale=a['reward_scale'], scenario_seed=owner.seed+1, model_seed=owner.seed+2, validation_fraction=m.model_holdout_fraction, max_model_reuse_per_episode=m.model_max_reuse_per_episode, updates_per_episode=int(owner.env.horizon)*int(a['updates_per_step']))
-    owner.agent = NativePolicy(hidden_sizes=a['hidden_sizes'], lr=a['lr'], gamma=a['gamma'], tau=a['tau'], reward_scale=a['reward_scale'], alpha_init=a['alpha_init'], target_entropy=a['target_entropy'], min_alpha=a['min_alpha'], device=device, env=owner.native_env, replay_size=a['replay_size'], start_steps=a['start_steps'], batch_size=a['batch_size'], updates_per_step=a['updates_per_step'], mbpo_kwargs=kwargs)
+    owner.agent = NativePolicy(hidden_sizes=a['hidden_sizes'], lr=a['lr'], gamma=a['gamma'], tau=a['tau'], reward_scale=a['reward_scale'], alpha_init=a['alpha_init'], target_entropy=a['target_entropy'], min_alpha=a['min_alpha'], device=device, env=owner.native_env, replay_size=a['replay_size'], start_steps=a['start_steps'], batch_size=a['batch_size'], updates_per_step=a['updates_per_step'], mbpo_kwargs=kwargs, observation_mode=mode)
     # Native SB3 warm-up uses action_space.sample(). Preserve the separate,
     # paired exploration generator (the physical scenario stream is independent).
     owner.agent.model.action_space.seed(int(owner.seed)+int((owner.cfg.sac if mbpo else owner.cfg).protocol['split_seed'])+29)
@@ -112,12 +116,24 @@ class EpisodeCallback(BaseCallback):
         if bool(info.get('TimeLimit.truncated', False)):
             raise RuntimeError('Unexpected truncated PV day')
         next_obs = info['terminal_observation'] if self.done else self.locals['new_obs'][0]
-        if self.done != bool(np.isclose(next_obs[-1], 0., atol=1e-7)):
+        mode = getattr(self.owner.agent, 'observation_mode', 'geometry10')
+        if mode == 'geometry10':
+            remaining = next_obs[-1]
+        else:
+            from .env import check_policy_observation
+            check_policy_observation(next_obs, mode)
+            remaining = info['pv_remaining_fraction']
+            expected = (self.owner.env.horizon - len(self.infos) - 1) / self.owner.env.horizon
+            if not np.isclose(remaining, expected, atol=1e-6):
+                raise RuntimeError('Physical clock differs from episode step')
+        if self.done != bool(np.isclose(remaining, 0., atol=1e-7)):
             raise RuntimeError('Terminal next observation was lost by the native collector')
         if self.infos and info['scenario_id'] != self.infos[0]['scenario_id']:
             raise RuntimeError('Episode scenario changed')
         if not np.isclose(info['physical_reward_kwh'] * self.owner.agent.spec['reward_scale'], float(self.locals['rewards'][0]), rtol=2e-6, atol=1e-7):
             raise RuntimeError('Training reward wrapper mismatch')
+        if self.done and mode != 'geometry10':
+            self.terminal_policy_observation = np.array(next_obs, copy=True)
         self.infos.append(info)
         if self.mbpo:
             if max(float(info['dni_wm2']), float(info['dhi_wm2'])) >= 2000.:
@@ -182,6 +198,11 @@ def run_native_episode(owner, mbpo):
         raise RuntimeError('Incorrect native step/update budget or episode termination')
     if rb.size() != min(owner.env_steps, rb.buffer_size):
         raise RuntimeError('Native replay count mismatch')
+    if getattr(owner.agent, 'observation_mode', 'geometry10') != 'geometry10':
+        slot = (rb.pos-1) % rb.buffer_size
+        if (not bool(rb.dones[slot, 0]) or bool(rb.timeouts[slot, 0]) or
+                not np.array_equal(rb.next_observations[slot, 0], callback.terminal_policy_observation)):
+            raise RuntimeError('Reduced observation terminal replay insertion mismatch')
     if owner.native_env.steps != 0:
         raise RuntimeError('Expected the next day to have been auto-reset')
     if not np.isfinite(owner.agent.alpha) or owner.agent.alpha <= 0:

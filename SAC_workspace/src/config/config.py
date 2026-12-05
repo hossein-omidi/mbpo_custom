@@ -1,3 +1,4 @@
+# THERMAL6_MODE_V2
 # POSTPROCESSING_TRAJECTORY_UNCERTAINTY_V1
 # PVWATT_DEV_REPAIR_V3
 """Read the existing PV configuration without importing Ray or TensorFlow.
@@ -143,6 +144,9 @@ def _literal_mapping_fields(path: Path, name: str, keys: set[str]) -> dict:
     return {}
 
 
+# Policy observation only; the physical simulator remains Geometry10.
+POLICY_OBSERVATION_MODE = 'thermal6'  # or 'thermal6' (native SAC only)
+
 # Optional experimental collection schedule; None preserves original IID training.
 # Recommended paired experiment: dict(focus_episodes=100, rehearsal_episodes=150,
 #                                     fixed_draw=0, fixed_initial_orientation=True)
@@ -242,6 +246,12 @@ def load_config(require_data: bool = True, *, power_model='pvwatts_sapm',
             'lr': 3e-4, 'alpha_init': 1.0, 'target_entropy': -2.0,
             'min_alpha': None, 'training_backend': 'geometry10_sb3_native_multirate_v1',
             'eval_interval': 50, 'checkpoint_interval': 50}
+    if POLICY_OBSERVATION_MODE not in ('geometry10', 'thermal6'):
+        raise ValueError('Unknown policy observation mode')
+    if POLICY_OBSERVATION_MODE == 'thermal6':
+        if power_model != 'pvwatts_sapm':
+            raise ValueError('Thermal6 requires PVWatts/SAPM')
+        algo['policy_observation_mode'] = POLICY_OBSERVATION_MODE
     protocol = {
         'version': 'pv_nsrdb_month_stratified_v1',
         'split_seed': 2026,

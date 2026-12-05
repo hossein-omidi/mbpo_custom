@@ -1,3 +1,4 @@
+# THERMAL6_MODE_V2
 """TRAIN-only controlled overfitting diagnostic; not a managed production run."""
 from __future__ import annotations
 import argparse, csv, json, random, sys, subprocess, time
@@ -45,12 +46,18 @@ def evaluate(env, agent, sid, draw, method, *, trace=False):
     sig=u._weather_profile_sha256; pose=(float(u.tilt),float(u.azimuth)); rows=[]; states=[]
     gross=cost=net=tilt_travel=az_travel=0.
     for t in range(env.horizon):
-        if method=='sac': a=agent.act(obs,deterministic=True)
+        if method=='sac':
+            from SB3_workspace.env import observation_for_policy
+            policy_obs=observation_for_policy(agent,env,obs)
+            a=agent.act(policy_obs,deterministic=True)
         elif method=='fixed': a=hold_action(u.tilt,u.azimuth)
         elif method=='astronomical': a=astronomical_action(u)
         elif method=='horizontal': a=action_for_target_orientation(u.tilt,u.azimuth,0.,pose[1])
         else: raise ValueError(method)
-        if trace: states.append((obs.copy(),np.asarray(a).copy()))
+        if trace:
+            state_for_q=policy_obs if method=='sac' else obs
+            pair=(state_for_q.copy(),np.asarray(a).copy())
+            states.append((*pair,float(obs[6])) if len(state_for_q)==6 else pair)
         obs,r,done,i=env.step(a)
         if (str(i['scenario_id'])!=sid or i['weather_profile_sha256']!=sig or
                 int(i['weather_realization_id'])!=draw or bool(done)!=(t==env.horizon-1)):
@@ -76,14 +83,14 @@ def assert_pair(rows):
 def critic_grid(agent, states):
     """Native soft-Q action preference, not physical reward or optimality certificate."""
     import torch
-    daylight=[i for i,(s,_) in enumerate(states) if s[6]<.5]
+    daylight=[i for i,row in enumerate(states) if (row[2] if len(row)==3 else row[0][6])<.5]
     if not daylight:return []
     indices=sorted(set(daylight[j] for j in np.linspace(0,len(daylight)-1,3,dtype=int)))
     vals=np.linspace(-1,1,25,dtype=np.float32)
     grid=np.stack(np.meshgrid(vals,vals,indexing='ij'),axis=-1).reshape(-1,2)
     rows=[]
     for i in indices:
-        s,a=states[i]; actions=np.vstack([grid,a]); obs=np.repeat(s[None,:],len(actions),axis=0)
+        s,a=states[i][:2]; actions=np.vstack([grid,a]); obs=np.repeat(s[None,:],len(actions),axis=0)
         with torch.no_grad():
             q1,q2=agent.model.critic(torch.as_tensor(obs,device=agent.device),torch.as_tensor(actions,device=agent.device))
             q1=q1.cpu().numpy().ravel();q2=q2.cpu().numpy().ravel()
@@ -175,8 +182,9 @@ def main(argv=None):
                 return obs
         physical=FrozenDay(kwargs);validate_reference_grid(physical);physical.seed(a.seed)
         torch.set_num_threads(a.threads);random.seed(a.seed);np.random.seed(a.seed);torch.manual_seed(a.seed)
-        native=PVEnv(physical)
-        agent=NativePolicy(env=native,device='cpu',**{k:opts[k] for k in ('hidden_sizes','lr','gamma','tau','reward_scale','alpha_init','target_entropy','min_alpha','replay_size','start_steps','batch_size','updates_per_step')})
+        mode=opts.get("policy_observation_mode","geometry10")
+        native=PVEnv(physical,observation_mode=mode)
+        agent=NativePolicy(env=native,device='cpu',observation_mode=mode,**{k:opts[k] for k in ('hidden_sizes','lr','gamma','tau','reward_scale','alpha_init','target_entropy','min_alpha','replay_size','start_steps','batch_size','updates_per_step')})
         agent.model.action_space.seed(a.seed+cfg.protocol['split_seed']+29)
         atomic_json(out/'diagnostic_metadata.json',dict(status='running',scope='TRAIN same-day overfitting only',scenario_id=sid,training_draw=0,weather_sha256=expected,seed=a.seed,epochs=a.epochs,algo=opts,action_semantics=ACTION_SEMANTICS,protocol_sha256=split['protocol_sha256'],runtime=runtime_identity(ROOT,'training'),diagnostic_sha256=sha_file(Path(__file__)),resolved_mdp=physical.resolved_mdp,preflight_sha256=sha_file(audit)))
         methods=('fixed','astronomical','horizontal');refs=[evaluate(ev,agent,sid,0,m)[0] for m in methods];assert_pair(refs)

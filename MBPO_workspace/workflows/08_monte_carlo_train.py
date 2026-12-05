@@ -1,3 +1,4 @@
+# THERMAL6_MODE_V2
 """Train SAC or MBPO on complete correlated-uncertainty NSRDB trajectories.
 
 Nothing is sampled per action: each episode is one sampled historical day and
@@ -60,6 +61,8 @@ def main(argv=None):
         if args.model_epochs is not None:overrides['model_epochs']=args.model_epochs
         if args.model_max_train_samples is not None:overrides['model_max_train_samples']=args.model_max_train_samples
         cfg=load_config(weather_uncertainty=spec,model_overrides=overrides)
+        if cfg.sac.algo.get("policy_observation_mode", "geometry10") != "geometry10":
+            parser.error("Thermal6 is SAC-only; MBPO requires Geometry10")
         trainer=MBPOTrainer(cfg,args.run_dir,seed=args.seed,device=args.device,resume=args.resume)
     if receipt is not None and not receipt.get('resumed'):
         from mbpo.audit_support import atomic_json

@@ -1,3 +1,4 @@
+# THERMAL6_MODE_V2
 """Train all planned SAC/MBPO seeds with frozen uncertainty settings.
 
 Example: python -m PV_experiments.train --name mc_5pct --seeds 0:4 --epochs 2000
@@ -41,6 +42,9 @@ def train_plan(args,root=PROJECT_ROOT,dry_run=False):
 
 def run(args,root=PROJECT_ROOT):
     require_cpu_runtime(args.device or 'cpu')
+    from SAC_workspace.src.config.config import POLICY_OBSERVATION_MODE
+    if POLICY_OBSERVATION_MODE != 'geometry10':
+        raise ValueError('Thermal6 is SAC-only. Use the native standalone SAC trainer; paired MBPO requires Geometry10.')
     if args.dry_run: return _run_locked(args,root)
     with exclusive_lock(base_path(args.name,root).parent/('.'+args.name+'.training.lock')):
         return _run_locked(args,root)

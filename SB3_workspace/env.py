@@ -1,8 +1,67 @@
+# THERMAL6_MODE_V2
 """Gymnasium protocol adapter; the PV simulator owns all physics."""
 from copy import deepcopy
 import numpy as np
 import gymnasium as gym
-from mbpo.geometry10 import LOW, HIGH, STATE_DIM, ACTION_DIM, TAU, PANEL_AZ, check_batch, decode_panel_azimuth
+from mbpo.geometry10 import LOW, HIGH, STATE_DIM, ACTION_DIM, TAU, PANEL_AZ, check_batch, decode_panel_azimuth, POWER_NORM
+
+# Policy observation contracts. The physical simulator always keeps Geometry10.
+THERMAL6 = 'thermal6'
+THERMAL6_FEATURES = ('dni_norm', 'dhi_norm', 'power_norm', 'panel_tilt_norm',
+                     'panel_azimuth_bounded_norm', 'cell_temperature_norm')
+# Affine, invertible normalization in Celsius, not a physical temperature clamp.
+THERMAL6_TEMP_OFFSET_C = 25.0
+THERMAL6_TEMP_SCALE_C = 100.0
+THERMAL6_LOW = np.array([0., 0., 0., 0., -1., -np.inf], dtype=np.float32)
+THERMAL6_HIGH = np.array([1., 1., 1., 1., 1., np.inf], dtype=np.float32)
+
+
+def policy_bounds(mode):
+    if mode == 'geometry10':
+        return LOW, HIGH
+    if mode == THERMAL6:
+        return THERMAL6_LOW, THERMAL6_HIGH
+    raise ValueError(f'Unknown policy observation mode: {mode!r}')
+
+
+def check_policy_observation(observation, mode):
+    if mode == 'geometry10':
+        return check_batch(observation)
+    low, high = policy_bounds(mode)
+    x = np.asarray(observation, dtype=np.float32)
+    if x.ndim < 1 or x.shape[-1] != len(low) or not np.isfinite(x).all():
+        raise ValueError('Invalid Thermal6 observation shape or nonfinite value')
+    if np.any(x < low - 1e-5) or np.any(x > high + 1e-5):
+        raise ValueError('Thermal6 observation outside bounds')
+    return x
+
+
+def project_policy_observation(physical, observation, mode):
+    x = check_batch(observation)
+    if mode == 'geometry10':
+        return x
+    if mode != THERMAL6 or x.shape != (STATE_DIM,):
+        raise ValueError('Thermal6 projection requires one current physical observation')
+    from mbpo.geometry10 import AZIMUTH_CENTER_DEG, AZIMUTH_HALF_RANGE_DEG
+    base = physical.unwrapped
+    if getattr(base, 'power_model', None) != 'pvwatts_sapm':
+        raise ValueError('Thermal6 requires the physical PVWatts/SAPM cell-temperature backend')
+    result = getattr(base, '_last_power_result', None)
+    temp = getattr(result, 'cell_temperature_c', None)
+    if temp is None or not np.isfinite(temp):
+        raise ValueError('Thermal6 requires finite current-boundary cell temperature')
+    if not np.isclose(float(result.power_w), float(x[2])*POWER_NORM, rtol=2e-6, atol=2e-4):
+        raise ValueError('Cell temperature and boundary power are not synchronized')
+    az = (float(decode_panel_azimuth(x[PANEL_AZ])) - AZIMUTH_CENTER_DEG) / AZIMUTH_HALF_RANGE_DEG
+    y = np.array([*x[:4], az, (float(temp)-THERMAL6_TEMP_OFFSET_C)/THERMAL6_TEMP_SCALE_C], dtype=np.float32)
+    return check_policy_observation(y, mode)
+
+
+def observation_for_policy(policy, physical, observation):
+    mode = getattr(policy, 'observation_mode', 'geometry10')
+    if mode == 'geometry10':
+        return observation  # preserve the original evaluator interface
+    return project_policy_observation(physical, observation, mode)
 
 
 def rng_state(rng):
@@ -47,7 +106,7 @@ def validate_reference_grid(physical, *, horizon=CLOCK.horizon, interval_seconds
 class PVEnv(gym.Env):
     metadata = {'render_modes': []}
 
-    def __init__(self, physical, protocol=None, scenario_rng=None, *, schedule_seed=None):
+    def __init__(self, physical, protocol=None, scenario_rng=None, *, schedule_seed=None, observation_mode="geometry10"):
         super().__init__()
         self.physical = physical
         self.protocol = protocol
@@ -57,6 +116,9 @@ class PVEnv(gym.Env):
         for ours, theirs in ((self.observation_space, physical.observation_space), (self.action_space, physical.action_space)):
             if ours.shape != theirs.shape or not np.allclose(ours.low, theirs.low) or not np.allclose(ours.high, theirs.high):
                 raise ValueError('PV/Gymnasium space mismatch')
+        self.observation_mode = observation_mode
+        low, high = policy_bounds(observation_mode)
+        self.observation_space = gym.spaces.Box(low, high, dtype=np.float32)
         if protocol is not None:
             self.ids = tuple(protocol['train_ids'])
             self.probabilities = np.asarray(protocol['train_probabilities'], dtype=float)
@@ -111,7 +173,7 @@ class PVEnv(gym.Env):
             if draw is not None and base.weather_uncertainty['enabled'] and base._weather_realization_id != draw:
                 raise RuntimeError('Physical reset did not honor the frozen weather draw')
         self.steps, self.terminal = 0, False
-        return obs, {'scenario_id': self.scenario_id}
+        return project_policy_observation(self.physical, obs, self.observation_mode), {'scenario_id': self.scenario_id}
 
     def step(self, action):
         if self.terminal:
@@ -132,12 +194,20 @@ class PVEnv(gym.Env):
         if not np.isclose(reward, float(info['energy_kwh'])-float(info['movement_cost']), rtol=0., atol=1e-9):
             raise ValueError('Physical net-energy identity failed')
         info['physical_reward_kwh'] = float(reward)
+        info['pv_remaining_fraction'] = float(obs[TAU])
         # Capture before SB3 auto-reset changes the underlying physical metadata.
         info['pv_weather_realization_seed'] = getattr(self.physical.unwrapped, '_weather_realization_seed', None)
         info['pv_weather_uncertainty_enabled'] = bool(self.physical.unwrapped.weather_uncertainty['enabled'])
         if self.block_schedule is not None and self.terminal:
             self.completed_episodes += 1
-        return obs, float(reward), self.terminal, False, info
+        policy_obs = project_policy_observation(self.physical, obs, self.observation_mode)
+        if self.observation_mode == THERMAL6:
+            temp = info.get("cell_temperature_c")
+            if (temp is None or not np.isfinite(temp) or not np.isclose(
+                    policy_obs[5], (float(temp)-THERMAL6_TEMP_OFFSET_C)/THERMAL6_TEMP_SCALE_C,
+                    rtol=2e-6, atol=1e-6)):
+                raise RuntimeError("Thermal6 next observation disagrees with boundary temperature metadata")
+        return policy_obs, float(reward), self.terminal, False, info
 
     def close(self):
         # The existing experiment manager owns physical-environment lifetime.

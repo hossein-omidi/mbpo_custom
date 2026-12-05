@@ -1,3 +1,4 @@
+# THERMAL6_MODE_V2
 # POSTPROCESSING_TRAJECTORY_UNCERTAINTY_V1
 # PVWATT_DEV_REPAIR_V3
 """Standalone finite-horizon SAC trainer; never calls a learned dynamics model."""
@@ -90,7 +91,8 @@ class SACTrainer:
                 config_sha256=config_hash(cfg),
                 shared_sac_config_sha256=canonical_json_sha256(cfg.to_dict()),
                 resolved_mdp=self.env.resolved_mdp, protocol=self.scenario_protocol,
-                horizon=self.env.horizon, resume=resume is not None)
+                horizon=self.env.horizon, resume=resume is not None,
+                policy_observation_mode=cfg.algo.get("policy_observation_mode", "geometry10"))
             self.epoch, self.env_steps = 0, 0
             attach_native(self, device, mbpo=False)
             bind_run(self.outdir, resume is not None, self.env.resolved_mdp)

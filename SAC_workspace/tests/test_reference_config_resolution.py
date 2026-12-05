@@ -1,3 +1,4 @@
+# THERMAL6_MODE_V2
 """Regression tests for config extraction without importing the TF/Ray stack."""
 import tempfile
 import unittest
@@ -56,8 +57,18 @@ def default_nsrdb_algo_kwargs(**overrides):
             with (patch.object(reference, 'ROOT', root),
                   patch.object(reference, '_BASE', base),
                   patch.object(reference, '_REFERENCE', compact),
-                  patch.object(reference, '_SKELETON', skeleton)):
+                  patch.object(reference, '_SKELETON', skeleton),
+                  patch.object(reference, 'TRAINING_BLOCKS', None),
+                  patch.object(reference, 'POLICY_OBSERVATION_MODE', 'geometry10')):
                 cfg = reference.load_config(require_data=False, power_model='legacy')
+                with patch.object(reference, 'TRAINING_BLOCKS', dict(
+                        focus_episodes=1, rehearsal_episodes=0, fixed_draw=0,
+                        fixed_initial_orientation=True, focus_ids=['2018-01-01'])):
+                    focused = reference.load_config(require_data=False, power_model='legacy')
+                self.assertFalse(focused.train_env['randomize_initial_orientation'])
+                self.assertEqual(focused.eval_env, cfg.eval_env)
+                self.assertNotIn('training_blocks', cfg.protocol)
+                self.assertEqual(focused.protocol['training_blocks']['focus_ids'], ['2018-01-01'])
             self.assertTrue(cfg.train_env['randomize_initial_orientation'])
             self.assertFalse(cfg.eval_env['randomize_initial_orientation'])
             self.assertTrue(cfg.train_env['randomize_scenario'])

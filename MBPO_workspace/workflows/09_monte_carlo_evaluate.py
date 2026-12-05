@@ -1,3 +1,4 @@
+# THERMAL6_MODE_V2
 # POSTPROCESSING_MC_CURVE_STATS_AND_VERIFY_FIX_V1
 """Nested Monte Carlo test of *trained*, deterministic SAC and MBPO policies.
 
@@ -32,7 +33,8 @@ def action_for(method,env,obs,agent):
     if method=='fixed_no_motion':
         return hold_action(float(u.tilt), float(u.azimuth))
     if method in ('mbpo','sac'):
-        return agent.act(obs,deterministic=True)
+        from SB3_workspace.env import observation_for_policy
+        return agent.act(observation_for_policy(agent, env, obs),deterministic=True)
     if method!='sun_tracking':
         raise ValueError(method)
     return astronomical_action(u)
@@ -201,7 +203,8 @@ def load_policy(cfg,which,checkpoint,device,expected_protocol_sha256=None, *, ex
     a=cfg.sac.algo
     agent=SACAgent(hidden_sizes=a['hidden_sizes'],lr=a['lr'],gamma=a['gamma'],
           tau=a['tau'],reward_scale=a['reward_scale'],alpha_init=a['alpha_init'],
-          target_entropy=a['target_entropy'],min_alpha=a['min_alpha'],device=device)
+          target_entropy=a['target_entropy'],min_alpha=a['min_alpha'],device=device,
+          observation_mode=a.get('policy_observation_mode','geometry10'))
     agent.load_state_dict(data['agent']);agent.actor.eval()
     agent.loaded_checkpoint_sha256=loaded_sha
     agent.loaded_checkpoint_seed=int(data['seed']); agent.loaded_checkpoint_epoch=int(data['epoch'])

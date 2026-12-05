@@ -1,3 +1,4 @@
+# THERMAL6_MODE_V2
 # POSTPROCESSING_TRAJECTORY_UNCERTAINTY_V1
 """Reproducible scenario partitioning and deterministic periodic policy evaluation.
 
@@ -219,10 +220,10 @@ def validate_block_settings(settings):
         raise ValueError('fixed_initial_orientation must be boolean')
     chosen = settings.get('focus_ids')
     if chosen is not None:
-        if (not isinstance(chosen, (list, tuple)) or len(chosen)<2
+        if (not isinstance(chosen, (list, tuple)) or len(chosen)<1
                 or any(not isinstance(sid, str) or not sid for sid in chosen)
                 or len(set(chosen))!=len(chosen)):
-            raise ValueError('focus_ids must be None or at least two unique TRAIN scenario IDs')
+            raise ValueError('focus_ids must be None or a nonempty list of unique TRAIN scenario IDs')
         chosen = list(chosen)
     return dict(settings, focus_ids=chosen)
 
@@ -402,7 +403,7 @@ def persist_scenario_protocol(run_dir: str | Path, protocol: dict, *, resume: bo
 def prepare_run_metadata(
     run_dir: str | Path, *, algorithm: str, seed: int, config_sha256: str,
     shared_sac_config_sha256: str, resolved_mdp: dict, protocol: dict,
-    horizon: int, resume: bool,
+    horizon: int, resume: bool, policy_observation_mode: str = "geometry10",
 ) -> dict:
     run_dir = Path(run_dir)
     path = run_dir / "run_metadata.json"
@@ -438,6 +439,11 @@ def prepare_run_metadata(
         "test_scenario_ids": list(protocol["test_ids"]),
         "training_status": "in_progress",
     }
+    if policy_observation_mode != "geometry10":
+        from SB3_workspace.env import policy_bounds, THERMAL6_FEATURES
+        metadata["policy_observation_mode"] = policy_observation_mode
+        metadata["policy_state_dim"] = len(policy_bounds(policy_observation_mode)[0])
+        metadata["policy_observation_features"] = list(THERMAL6_FEATURES)
     if resume:
         if not path.is_file():
             raise FileNotFoundError("Resume requires run_metadata.json from the original run")
@@ -549,7 +555,8 @@ class PeriodicEvaluator:
         underlying = self.env.unwrapped
         for _ in range(self.env.horizon):
             if controller == "policy":
-                action = policy.act(obs, deterministic=True)
+                from SB3_workspace.env import observation_for_policy
+                action = policy.act(observation_for_policy(policy, self.env, obs), deterministic=True)
             elif controller == "fixed":
                 action = hold_action(float(underlying.tilt), float(underlying.azimuth))
             elif controller == "dual_axis_instantaneous":
@@ -711,6 +718,9 @@ class PeriodicEvaluator:
             "state_dim": STATE_DIM, "action_dim": ACTION_DIM, "observation_mode": MODE,
             "policy_action": "tanh(actor_mean); deterministic evaluation",
         }
+        if getattr(policy, "observation_mode", "geometry10") != "geometry10":
+            metadata["policy_observation_mode"] = policy.observation_mode
+            metadata["policy_state_dim"] = policy.state_dim
         state = {k: v.detach().cpu().clone() for k, v in policy.actor.state_dict().items()}
         tmp = path.with_suffix(".tmp")
         torch.save({"metadata": metadata, "actor_state_dict": state}, tmp)

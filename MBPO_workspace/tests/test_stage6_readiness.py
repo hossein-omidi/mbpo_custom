@@ -1,3 +1,4 @@
+# THERMAL6_MODE_V2
 """Stage 6/7 software acceptance tests; no fabricated NSRDB skill evidence."""
 from copy import deepcopy
 from types import SimpleNamespace
@@ -71,7 +72,7 @@ def test_stage6_pause_is_not_a_completed_or_shortened_experiment(monkeypatch,tmp
     def train_episode():
         owner.epoch+=1;owner.env_steps+=2;owner.agent.updates+=2
         events.append(('train',owner.epoch))
-        return dict(epoch=owner.epoch,env_steps=owner.env_steps,return_kwh=.09,alpha=.9,model_fits=0,
+        return dict(epoch=owner.epoch,env_steps=owner.env_steps,scenario_id='train-day',return_kwh=.09,alpha=.9,model_fits=0,
                     synthetic_accepted=0,mean_model_batch=0.)
     owner.train_episode=train_episode
     owner.save=lambda: events.append(('save',owner.epoch))
