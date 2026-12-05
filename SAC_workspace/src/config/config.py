@@ -150,16 +150,14 @@ POLICY_OBSERVATION_MODE = 'thermal6'  # or 'thermal6' (native SAC only)
 # Optional experimental collection schedule; None preserves original IID training.
 # Recommended paired experiment: dict(focus_episodes=100, rehearsal_episodes=150,
 #                                     fixed_draw=0, fixed_initial_orientation=True)
+POLICY_OBSERVATION_MODE = 'thermal6'
+
 TRAINING_BLOCKS = dict(
     focus_episodes=1,
     rehearsal_episodes=0,
     fixed_draw=0,
     fixed_initial_orientation=True,
-    focus_ids=[
-        '2023-04-02',
-        '2020-02-14',
-        '2020-09-03',
-    ],
+    focus_ids=None,
 )
 
 

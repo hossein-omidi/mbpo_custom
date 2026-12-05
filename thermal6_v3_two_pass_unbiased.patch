@@ -1,0 +1,637 @@
+diff --git a/SAC_workspace/src/config/config.py b/SAC_workspace/src/config/config.py
+--- a/SAC_workspace/src/config/config.py
++++ b/SAC_workspace/src/config/config.py
+@@ -150,14 +150,9 @@
+-# Optional experimental collection schedule; None preserves original IID training.
+-# Recommended paired experiment: dict(focus_episodes=100, rehearsal_episodes=150,
+-#                                     fixed_draw=0, fixed_initial_orientation=True)
++# Thermal6 V3: two seeded, shuffled passes through every TRAIN day.
++# Hold each historical day's weather realization fixed during this diagnostic.
+ TRAINING_BLOCKS = dict(
+     focus_episodes=1,
+     rehearsal_episodes=0,
+-    fixed_draw=0,
++    fixed_draw=0,
+     fixed_initial_orientation=True,
+-    focus_ids=[
+-        '2023-04-02',
+-        '2020-02-14',
+-        '2020-09-03',
+-    ],
++    focus_ids=None,
+ )
+@@ -179,6 +174,33 @@
+                 'reference_configs': [str(p) for p in self.config_paths]}
+ 
+ 
++def _thermal6_full_pass_budget(base_epochs, base_replay_size, train_ids,
++                               block_settings, horizon):
++    """Size the default Thermal6 run for at least two complete TRAIN-day cycles."""
++    from SAC_workspace.src.training.experiment_protocol import validate_block_settings
++
++    if type(base_epochs) is not int or base_epochs < 1:
++        raise ValueError('base_epochs must be a positive integer')
++    if type(base_replay_size) is not int or base_replay_size < 1:
++        raise ValueError('base_replay_size must be a positive integer')
++    if type(horizon) is not int or horizon < 1:
++        raise ValueError('horizon must be a positive integer')
++    ids = list(train_ids)
++    if not ids or len(ids) != len(set(ids)):
++        raise ValueError('TRAIN scenario IDs must be nonempty and unique')
++    spec = validate_block_settings(block_settings)
++    anchors = list(spec['focus_ids'] or ids)
++    if not set(anchors) <= set(ids):
++        raise ValueError('Focus IDs must belong to the TRAIN partition')
++    cycle_episodes = len(anchors) * (
++        spec['focus_episodes'] + spec['rehearsal_episodes'])
++    if cycle_episodes < 1:
++        raise ValueError('The configured training cycle is empty')
++    epochs = max(base_epochs, 2 * cycle_episodes)
++    replay_size = max(base_replay_size, epochs * horizon)
++    return epochs, replay_size, cycle_episodes
++
++
+ def load_config(require_data: bool = True, *, power_model='pvwatts_sapm',
+                 wind_reference_height_m=2.0, gamma_pdc=-0.004,
+                 sapm_mount='open_rack_glass_polymer',
+@@ -308,6 +330,29 @@
+             path = Path(row['_year_path'])
+             if not path.is_file():
+                 raise FileNotFoundError(f'NSRDB year data missing: {path}')
++        if POLICY_OBSERVATION_MODE == 'thermal6' and TRAINING_BLOCKS is not None:
++            from SAC_workspace.src.training.experiment_protocol import (
++                build_scenario_protocol_from_rows, configure_training_blocks,
++                file_sha256,
++            )
++            split = build_scenario_protocol_from_rows(
++                loaded['scenarios'],
++                manifest_sha256=file_sha256(manifest),
++                split_seed=protocol['split_seed'],
++                validation_days_per_month=protocol['validation_days_per_month'],
++                test_days_per_month=protocol['test_days_per_month'],
++                preferred_validation_ids=protocol['preferred_validation_ids'],
++                evaluation_interval_episodes=protocol['evaluation_interval_episodes'],
++                target_fraction=protocol['target_fraction'],
++                sustain_checkpoints=protocol['sustain_checkpoints'],
++                bootstrap_replicates=protocol['bootstrap_replicates'],
++            )
++            # Reuse the production validator so weighted/nonuniform manifests
++            # fail explicitly instead of silently changing their sampling law.
++            split = configure_training_blocks(split, TRAINING_BLOCKS)
++            algo['epochs'], algo['replay_size'], _ = _thermal6_full_pass_budget(
++                algo['epochs'], algo['replay_size'], split['train_ids'],
++                TRAINING_BLOCKS, expected_periods - 1)
+     return SACConfig(nsrdb, eval_env, algo, manifest, (_BASE, _REFERENCE, _SKELETON), protocol)
+ 
+ 
+diff --git a/SB3_workspace/workflow.py b/SB3_workspace/workflow.py
+--- a/SB3_workspace/workflow.py
++++ b/SB3_workspace/workflow.py
+@@ -5,6 +5,7 @@
+ Only MBPO data generation and PV scientific accounting use callbacks.
+ """
+ import csv
++from collections import Counter
+ from copy import deepcopy
+ import time
+ import numpy as np
+@@ -12,7 +13,9 @@
+ from stable_baselines3.common.callbacks import BaseCallback
+ from stable_baselines3.common.buffers import ReplayBuffer
+ from mbpo.audit_support import envelope_counts
++from mbpo.geometry10 import POWER_NORM
++from .env import (PVEnv, validate_reference_grid, THERMAL6_TEMP_OFFSET_C,
++                  THERMAL6_TEMP_SCALE_C)
+-from .env import PVEnv, validate_reference_grid
+ from .policy import NativePolicy
+ from .replay import MixedReplay
+ 
+@@ -43,6 +46,67 @@
+                 else float(metrics.get(k, float('nan')))) for k in MODEL_METRICS}
+ 
+ 
++def _episode_numeric_series(infos, key):
++    values = [item.get(key) for item in infos]
++    if all(value is None for value in values):
++        return None
++    if any(value is None for value in values):
++        raise RuntimeError(f'Episode diagnostic {key!r} is only partially recorded')
++    result = np.asarray(values, dtype=float)
++    if not np.isfinite(result).all():
++        raise FloatingPointError(f'Episode diagnostic {key!r} is nonfinite')
++    return result
++
++
++def _constant_episode_metric(infos, key):
++    values = _episode_numeric_series(infos, key)
++    if values is None:
++        return None
++    if not np.allclose(values, values[0], rtol=0.0, atol=1e-10):
++        raise RuntimeError(f'Episode-level weather diagnostic {key!r} changed within an episode')
++    return float(values[0])
++
++
++def episode_diagnostics(infos):
++    """Summarize exogenous weather and observed Thermal6 feature ranges per day."""
++    if not infos:
++        raise ValueError('Cannot summarize an empty episode')
++    labels = [str(item.get('weather_condition') or 'unknown') for item in infos]
++    counts = Counter(labels)
++    sources = {str(item.get('weather_condition_source') or 'unspecified') for item in infos}
++    if len(sources) != 1:
++        raise RuntimeError('Weather-condition label source changed within an episode')
++
++    power = _episode_numeric_series(infos, 'power_dc_w')
++    if power is not None and np.any(power < -1e-8):
++        raise ValueError('Episode contains negative DC power')
++    power_norm = None if power is None else power / POWER_NORM
++
++    temperature = _episode_numeric_series(infos, 'cell_temperature_c')
++    temperature_norm = (None if temperature is None else
++                        (temperature - THERMAL6_TEMP_OFFSET_C) / THERMAL6_TEMP_SCALE_C)
++
++    return {
++        'episode_diffuse_fraction': _constant_episode_metric(infos, 'episode_diffuse_fraction'),
++        'episode_dni_fraction': _constant_episode_metric(infos, 'episode_dni_fraction'),
++        'episode_clearsky_ratio': _constant_episode_metric(infos, 'episode_clearsky_ratio'),
++        'episode_cloud_type_mode': _constant_episode_metric(infos, 'episode_cloud_type_mode'),
++        'weather_condition_source': next(iter(sources)),
++        'weather_clear_steps': int(counts.get('clear', 0)),
++        'weather_partly_cloudy_steps': int(counts.get('partly_cloudy', 0)),
++        'weather_overcast_steps': int(counts.get('overcast', 0)),
++        'weather_unknown_steps': int(len(infos) - sum(
++            counts.get(label, 0) for label in ('clear', 'partly_cloudy', 'overcast'))),
++        'episode_power_norm_mean': None if power_norm is None else float(np.mean(power_norm)),
++        'episode_power_norm_p95': None if power_norm is None else float(np.quantile(power_norm, .95)),
++        'episode_power_norm_max': None if power_norm is None else float(np.max(power_norm)),
++        'episode_temperature_norm_min': (None if temperature_norm is None
++                                         else float(np.min(temperature_norm))),
++        'episode_temperature_norm_max': (None if temperature_norm is None
++                                         else float(np.max(temperature_norm))),
++    }
++
++
+ def config(owner, mbpo):
+     return owner.cfg.sac.algo if mbpo else owner.cfg.algo
+ 
+@@ -231,6 +289,7 @@
+            'gross_energy_kwh':float(sum(x['energy_kwh'] for x in callback.infos)),
+            'movement_cost_kwh':float(sum(x['movement_cost'] for x in callback.infos)),
+            'alpha':owner.agent.alpha}
++    row.update(episode_diagnostics(callback.infos))
+     if mbpo:
+         counts = rb.batch_counts
+         if len(counts) != update_delta or any(nr+nm != a['batch_size'] for nr,nm in counts):
+diff --git a/geometry10_block_schedule_v2/inspect_schedule.py b/geometry10_block_schedule_v2/inspect_schedule.py
+--- a/geometry10_block_schedule_v2/inspect_schedule.py
++++ b/geometry10_block_schedule_v2/inspect_schedule.py
+@@ -1,6 +1,6 @@
+ #!/usr/bin/env python3
+ """Read-only schedule preview, history audit, or physical A-B-A reset check."""
++import argparse, csv, json, math, sys
+-import argparse, csv, json, sys
+ from collections import Counter
+ from pathlib import Path
+ 
+@@ -47,12 +47,104 @@
+         env.close()
+ 
+ 
++def _column_summary(rows, key):
++    values = []
++    for row in rows:
++        raw = row.get(key)
++        if raw in (None, ''):
++            continue
++        value = float(raw)
++        if not math.isfinite(value):
++            raise ValueError(f'Nonfinite weather-coverage field {key!r}')
++        values.append(value)
++    if not values:
++        return None
++    values.sort()
++    def quantile(q):
++        position = (len(values) - 1) * q
++        lo = int(position)
++        hi = min(lo + 1, len(values) - 1)
++        fraction = position - lo
++        return float(values[lo] * (1.0 - fraction) + values[hi] * fraction)
++    return dict(n=len(values), minimum=float(values[0]), q10=quantile(.10),
++                median=quantile(.50), q90=quantile(.90), maximum=float(values[-1]))
++
++
++def weather_coverage_summary(rows, train_ids):
++    """Summarize recorded per-episode weather labels and Thermal6 input ranges."""
++    required = {'weather_clear_steps', 'weather_partly_cloudy_steps',
++                'weather_overcast_steps', 'weather_unknown_steps'}
++    if not rows or not required <= set(rows[0]):
++        return {'status': 'not_recorded'}
++    step_keys = {
++        'clear': 'weather_clear_steps',
++        'partly_cloudy': 'weather_partly_cloudy_steps',
++        'overcast': 'weather_overcast_steps',
++        'unknown': 'weather_unknown_steps',
++    }
++    step_counts = Counter()
++    dominant = Counter()
++    monthly = {}
++    seeds = set()
++    sources = set()
++    for row in rows:
++        current = {}
++        for label, key in step_keys.items():
++            raw = row.get(key, '')
++            value = 0 if raw in (None, '') else int(float(raw))
++            if value < 0 or (raw not in (None, '') and float(raw) != value):
++                raise ValueError(f'Invalid weather step count {key!r}')
++            current[label] = value
++            step_counts[label] += value
++        maximum = max(current.values())
++        winner = ('unknown' if maximum == 0 else
++                  'mixed' if sum(v == maximum for v in current.values()) > 1 else
++                  next(k for k, v in current.items() if v == maximum))
++        dominant[winner] += 1
++        sid = str(row.get('scenario_id', ''))
++        month = sid[5:7] if len(sid) >= 7 and sid[4] == '-' else 'unknown'
++        monthly.setdefault(month, Counter())[winner] += 1
++        seed = row.get('weather_realization_seed')
++        if seed not in (None, ''):
++            seeds.add(str(seed))
++        sources.add(str(row.get('weather_condition_source') or 'unspecified'))
++
++    expected = set(str(x) for x in train_ids)
++    observed = set(str(row.get('scenario_id')) for row in rows)
++    covered = observed & expected
++    return {
++        'status': 'available',
++        'episodes': len(rows),
++        'unique_train_days_seen': len(covered),
++        'train_days_available': len(expected),
++        'train_day_coverage_fraction': len(covered) / max(1, len(expected)),
++        'missing_train_days': len(expected - covered),
++        'unique_weather_realization_seeds': len(seeds),
++        'weather_condition_sources': sorted(sources),
++        'weather_condition_step_counts': dict(step_counts),
++        'dominant_episode_conditions': dict(dominant),
++        'monthly_dominant_episode_conditions': {
++            month: dict(counts) for month, counts in sorted(monthly.items())},
++        'episode_diffuse_fraction': _column_summary(rows, 'episode_diffuse_fraction'),
++        'episode_dni_fraction': _column_summary(rows, 'episode_dni_fraction'),
++        'episode_clearsky_ratio': _column_summary(rows, 'episode_clearsky_ratio'),
++        'episode_power_norm_mean': _column_summary(rows, 'episode_power_norm_mean'),
++        'episode_power_norm_p95': _column_summary(rows, 'episode_power_norm_p95'),
++        'episode_temperature_norm_min': _column_summary(rows, 'episode_temperature_norm_min'),
++        'episode_temperature_norm_max': _column_summary(rows, 'episode_temperature_norm_max'),
++    }
++
++
+ def main():
+     p=argparse.ArgumentParser(description=__doc__)
+     group=p.add_mutually_exclusive_group(required=True)
+     group.add_argument('--epochs',type=int,help='Preview the active config before training')
++    group.add_argument('--preview-config',action='store_true',
++                       help='Preview the configured default training budget')
+     group.add_argument('--run',type=Path,help='Audit an existing managed runs/{algorithm}_seed{seed} directory')
+     group.add_argument('--reset-check',nargs=2,metavar=('DAY_A','DAY_B'),help='Physical A-B-A test on two TRAIN dates')
++    p.add_argument('--algorithm',choices=('sac','mbpo'),default='mbpo',
++                   help='Configuration to preview; ignored with --run')
+     p.add_argument('--uncertainty-spec',type=Path,help='Required for --reset-check')
+     p.add_argument('--seed',type=int,help='Required for preview; inferred from run_metadata.json for audit')
+     p.add_argument('--csv',type=Path,help='Optional new file with the exact episode schedule')
+@@ -90,11 +169,27 @@
+         saved=json.loads((a.run/'config.json').read_text()); sac=saved.get('sac',saved)
+         replay_size=int(sac['algo']['replay_size'])
+     else:
++        if a.seed is None or a.seed < 0:
++            p.error('Preview needs --seed >= 0')
++        if a.algorithm == 'sac':
++            from SAC_workspace.src.config.config import load_config
++            cfg = load_config()
++            protocol = build_scenario_protocol(cfg.manifest, cfg.protocol)
++            replay_size = int(cfg.algo['replay_size'])
++            configured_epochs = int(cfg.algo['epochs'])
++        else:
++            from MBPO_workspace.src.config import load_config
++            cfg = load_config()
++            protocol = build_scenario_protocol(cfg.sac.manifest, cfg.sac.protocol)
++            replay_size = int(cfg.sac.algo['replay_size'])
++            configured_epochs = int(cfg.sac.algo['epochs'])
++        if a.preview_config:
++            n = configured_epochs
++        else:
++            if a.epochs is None or a.epochs < 1:
++                p.error('Preview needs --epochs >= 1 or --preview-config')
++            n = a.epochs
++        seed,actual=a.seed,None
+-        from MBPO_workspace.src.config import load_config
+-        if a.seed is None or a.seed<0 or a.epochs<1:p.error('Preview needs --seed >= 0 and --epochs >= 1')
+-        cfg=load_config(); protocol=build_scenario_protocol(cfg.sac.manifest,cfg.sac.protocol)
+-        replay_size=int(cfg.sac.algo['replay_size'])
+-        n,seed,actual=a.epochs,a.seed,None
+     blocks=protocol.get('training_blocks')
+     if blocks is None and actual is None:
+         p.error('Active configuration is IID (TRAINING_BLOCKS=None). Enable blocks in config.py before previewing a new block run.')
+@@ -154,12 +249,27 @@
+         if schedule is not None and row['epoch']%schedule.width==0:end_counts.append(len(counts))
+     result.update(replay_capacity=replay_size,max_active_days_at_episode_boundaries=max_active,
+                   active_days_at_final_episode=len(counts),complete_block_end_active_days=end_counts)
++    if schedule is not None:
++        cycle_episodes = len(schedule.anchor_ids) * schedule.width
++        result['full_train_cycle_episodes'] = cycle_episodes
++        result['full_train_cycle_transitions'] = cycle_episodes * CLOCK.horizon
++        result['preview_completes_full_train_cycle'] = n >= cycle_episodes if actual is None else None
++    if actual is not None:
++        summary = weather_coverage_summary(actual, protocol['train_ids'])
++        blocks = protocol.get('training_blocks')
++        if blocks is not None:
++            summary['configured_weather_draw_mode'] = (
++                'fresh_episode_rng' if blocks['fixed_draw'] is None else
++                f'fixed_realization_id:{blocks["fixed_draw"]}')
++            summary['initial_pose_mode'] = (
++                'fixed' if blocks['fixed_initial_orientation'] else 'randomized')
++        result['weather_coverage'] = summary
+     if schedule is not None and schedule.rehearsal==0:
+         result['strict_block_upper_bound']=strict_block_max_days(schedule,replay_size,CLOCK.horizon,n)
++        if actual is None and a.algorithm == 'mbpo':
+-        if actual is None:
+             required=required_model_days(cfg.model)
+             result.update(required_model_days=required,mbpo_day_count_structurally_possible=max_active>=required)
++    if actual is None and schedule is not None and schedule.rehearsal and a.algorithm == 'mbpo':
+-    if actual is None and schedule is not None and schedule.rehearsal:
+         result['required_model_days']=required_model_days(cfg.model)
+         result['mbpo_day_count_structurally_possible']=max_active>=result['required_model_days']
+     print(json.dumps(result,indent=2,allow_nan=False))
+diff --git a/SAC_workspace/tests/test_reference_config_resolution.py b/SAC_workspace/tests/test_reference_config_resolution.py
+--- a/SAC_workspace/tests/test_reference_config_resolution.py
++++ b/SAC_workspace/tests/test_reference_config_resolution.py
+@@ -80,7 +80,27 @@
+             self.assertEqual(cfg.algo['reward_scale'], 100.)
+             self.assertEqual(cfg.algo['replay_size'], 50000)
+ 
++    def test_thermal6_v3_budget_covers_two_complete_training_cycles(self):
++        blocks = dict(
++            focus_episodes=1,
++            rehearsal_episodes=0,
++            fixed_draw=0,
++            fixed_initial_orientation=True,
++            focus_ids=None,
++        )
++        self.assertEqual(reference.TRAINING_BLOCKS, blocks)
++        train_ids = [f'2018-{(i % 12) + 1:02d}-{(i % 28) + 1:02d}-{i}'
++                     for i in range(2521)]
++        epochs, replay_size, cycle = reference._thermal6_full_pass_budget(
++            2000, 200000, train_ids, blocks, CLOCK.horizon)
++        self.assertEqual(cycle, 2521)
++        self.assertEqual(epochs, 2 * 2521)
++        self.assertEqual(replay_size, 2 * 2521 * CLOCK.horizon)
++        epochs, replay_size, cycle = reference._thermal6_full_pass_budget(
++            6000, 200000, train_ids, blocks, CLOCK.horizon)
++        self.assertEqual(epochs, 6000)
++        self.assertEqual(replay_size, 6000 * CLOCK.horizon)
+ 
+ 
+ if __name__ == '__main__':
+     unittest.main()
+diff --git a/SB3_workspace/tests/test_thermal6_mode.py b/SB3_workspace/tests/test_thermal6_mode.py
+--- a/SB3_workspace/tests/test_thermal6_mode.py
++++ b/SB3_workspace/tests/test_thermal6_mode.py
+@@ -151,4 +151,64 @@
+     for k,v in b.model.policy.state_dict().items():
+         torch.testing.assert_close(v,expected[k],atol=1e-7,rtol=1e-6)
+ 
+ 
++
++def test_thermal6_v3_schedule_covers_all_train_days_with_fixed_draw_mode():
++    old = base(17)
++    blocks = dict(focus_episodes=1, rehearsal_episodes=0, fixed_draw=0,
++                  fixed_initial_orientation=True, focus_ids=None)
++    protocol = configure_training_blocks(old, blocks)
++    schedule = DayBlockSchedule(protocol, seed=19)
++    first_cycle = [schedule.at(i) for i in range(len(old['train_ids']))]
++    selected = [item[0] for item in first_cycle]
++    assert len(selected) == len(set(selected)) == len(old['train_ids'])
++    assert set(selected) == set(old['train_ids'])
++    assert all(item[1] == 'focus' for item in first_cycle)
++    second_cycle = [schedule.at(len(old['train_ids']) + i)[0]
++                    for i in range(len(old['train_ids']))]
++    assert len(set(second_cycle)) == len(old['train_ids'])
++    assert set(second_cycle) == set(old['train_ids'])
++    assert schedule.spec['fixed_draw'] == 0
++    assert schedule.spec['fixed_initial_orientation'] is True
++
++    class FixedPoseFixture(Physical):
++        randomize_initial_orientation = False
++        def reset(self, scenario_id=None, realization_id=None):
++            self._weather_realization_id = realization_id
++            return super().reset(scenario_id, realization_id)
++
++    env = PVEnv(FixedPoseFixture(), protocol, np.random.default_rng(42),
++                schedule_seed=19)
++    env.reset()
++    assert env.physical._weather_realization_id == 0
++    assert env.physical.randomize_initial_orientation is False
++
++
++def test_episode_diagnostics_record_weather_and_thermal6_normalization_ranges():
++    from SB3_workspace.workflow import episode_diagnostics
++    infos = [
++        dict(episode_diffuse_fraction=.6, episode_dni_fraction=.4,
++             episode_clearsky_ratio=.55, episode_cloud_type_mode=4.,
++             weather_condition='clear',
++             weather_condition_source='original_nsrdb_label',
++             power_dc_w=100., cell_temperature_c=45.),
++        dict(episode_diffuse_fraction=.6, episode_dni_fraction=.4,
++             episode_clearsky_ratio=.55, episode_cloud_type_mode=4.,
++             weather_condition='overcast',
++             weather_condition_source='original_nsrdb_label',
++             power_dc_w=200., cell_temperature_c=55.),
++    ]
++    summary = episode_diagnostics(infos)
++    assert summary['weather_clear_steps'] == 1
++    assert summary['weather_overcast_steps'] == 1
++    assert summary['weather_partly_cloudy_steps'] == 0
++    assert summary['weather_unknown_steps'] == 0
++    assert summary['weather_condition_source'] == 'original_nsrdb_label'
++    assert summary['episode_power_norm_mean'] == pytest.approx(.075)
++    assert summary['episode_power_norm_p95'] == pytest.approx(.0975)
++    assert summary['episode_temperature_norm_min'] == pytest.approx(.2)
++    assert summary['episode_temperature_norm_max'] == pytest.approx(.3)
++
++    changed = [dict(infos[0]), dict(infos[1], episode_diffuse_fraction=.7)]
++    with pytest.raises(RuntimeError, match='changed within an episode'):
++        episode_diagnostics(changed)
+
+diff --git a/SAC_workspace/src/training/experiment_protocol.py b/SAC_workspace/src/training/experiment_protocol.py
+--- a/SAC_workspace/src/training/experiment_protocol.py
++++ b/SAC_workspace/src/training/experiment_protocol.py
+@@ -294,11 +294,6 @@
+     def _anchor_order(self, cycle):
+         if cycle != self._cycle:
+-            n = len(self.anchor_ids)
+-            # With exactly two days, alternating is the only order that
+-            # avoids merging blocks at every pass boundary. For n>=3 the
+-            # swap never changes the last entry, enabling random access.
+-            order = self._raw_order(0 if n <= 2 else cycle)
+-            if n >= 3 and cycle and order[0] == self._raw_order(cycle-1)[-1]:
+-                order[0], order[1] = order[1], order[0]
+-            self.order, self._cycle = order, cycle
++            # Each pass is an independent uniform permutation. Do not swap
++            # entries to avoid a boundary repeat: that would bias the order.
++            self.order, self._cycle = self._raw_order(cycle), cycle
+         return self.order
+
+diff --git a/SB3_workspace/tests/test_day_block_schedule_v2.py b/SB3_workspace/tests/test_day_block_schedule_v2.py
+--- a/SB3_workspace/tests/test_day_block_schedule_v2.py
++++ b/SB3_workspace/tests/test_day_block_schedule_v2.py
+@@ -44,6 +44,8 @@
+     s = DayBlockSchedule(p, 11)
+     anchors = [s.at(i*100)[0] for i in range(6)]
+-    assert len(set(anchors[:5])) == 5 and anchors[5] != anchors[4]
++    assert len(set(anchors[:5])) == 5
++    assert set(anchors[:5]) == set(p['train_ids'])
++    assert anchors[5] in p['train_ids']
+     for b in range(6):
+         assert all(s.at(b*100+j) == (anchors[b], 'focus', b, anchors[b]) for j in range(100))
+     assert s.at(99)[0] != s.at(100)[0]
+@@ -174,1 +176,1 @@
+-def test_multiple_passes_no_boundary_merge_and_random_access():
++def test_multiple_passes_full_permutations_and_random_access():
+@@ -179,7 +181,10 @@
+         s=DayBlockSchedule(p, 31)
+         plan=[s.at(i*2)[0] for i in range(20*n)]
+-        assert all(a!=b for a,b in zip(plan,plan[1:]))
+         assert all(set(plan[i:i+n])==set(p['train_ids']) for i in range(0,len(plan),n))
++        for cycle in range(20):
++            expected = s._raw_order(cycle)
++            actual = [p['train_ids'].index(s.at(cycle*n+i)[0]) for i in range(n)]
++            assert actual == expected.tolist()
+         other=DayBlockSchedule(p,31)
+         for i in reversed(range(len(plan))):assert other.at(2*i)[0]==plan[i]
+         if n>2:assert len({tuple(plan[i:i+n]) for i in range(0,len(plan),n)})>1
+
+diff --git a/thermal6_mode_v3/README.md b/thermal6_mode_v3/README.md
+new file mode 100644
+--- /dev/null
++++ b/thermal6_mode_v3/README.md
+@@ -0,0 +1,121 @@
++# Thermal6 V3 — targeted training-coverage patch
++
++Apply to the current Thermal6D workspace; no branch checkout or commit ID is required.
++
++## Scope
++
++This patch changes the default managed Thermal6 SAC training protocol without
++changing the physical simulator, the six-feature policy observation, the action
++contract, SB3 SAC losses, actor/critic widths, optimizer settings, or replay
++implementation.
++
++1. The block schedule visits **all TRAIN scenario IDs once per pass**, in
++   an independently seeded shuffled permutation. The default budget is at
++   least two complete passes (`focus_episodes=1`, `rehearsal_episodes=0`,
++   `focus_ids=None`).
++2. `fixed_draw=0` holds the uncertainty realization fixed for each historical
++   day across repeated passes. This isolates schedule and optimizer behavior;
++   fresh per-episode draws are a separate robustness experiment.
++3. The initial pose remains fixed at the existing physical reset pose
++   (30-degree tilt, 180-degree azimuth). This preserves the paired training /
++   deterministic-evaluation reset contract; randomized-pose robustness should
++   be a separate experiment.
++4. When the local manifest is available, config loading computes the actual
++   TRAIN partition and raises the default episode budget to at least two full
++   schedule cycles. Replay capacity is raised to retain the default run's
++   complete real-transition history. With 2,520 TRAIN days this means 5,040
++   episodes and 982,800 transitions; exact values are derived from the local
++   manifest, not hardcoded.
++5. Each completed episode records weather-regime exposure (clear / partly
++   cloudy / overcast interval counts), episode diffuse and DNI fractions,
++   clear-sky ratio when available, cloud-type mode when available, and observed
++   Thermal6 power/temperature normalization ranges. The schedule inspector
++   summarizes these fields and reports actual TRAIN-day coverage.
++
++## Deliberately unchanged
++
++- Thermal6 remains six-dimensional. No clock, solar azimuth, solar zenith, or
++  other hidden-context feature is added.
++- Existing feature transformations remain unchanged:
++  `DNI/2000`, `DHI/2000`, `P/2000`, tilt/90, bounded azimuth, and
++  `(cell_temperature_c - 25)/100`. The new logs provide empirical ranges;
++  rescaling the power feature is deferred until the actual catalog distribution
++  is measured and the observation/checkpoint contract can be versioned safely.
++- The fixed initial pose is retained. The patch does not claim that Thermal6 is
++  a fully Markov state; decision-relevant state aliasing remains a separate
++  empirical validation.
++- Native SB3 replay sampling remains uniform. No prioritized replay, custom
++  optimizer, synthetic replay, or MBPO Thermal6 support is introduced.
++- SAC loss definitions and the 64x64 actor/critic are unchanged. SAC actor
++  and critic losses are not expected to decrease monotonically to zero;
++  judge learning using moving averages of available actor/critic/alpha
++  losses, entropy coefficient, and fixed-day validation returns. Q/TD and
++  gradient-norm diagnostics are not added by this patch.
++
++## Fresh-run procedure
++
++Use a **new run directory**. The training schedule, default episode count, and
++replay capacity change the configuration fingerprint; old V2 checkpoints must
++not be resumed under V3.
++
++First inspect the resolved local budget:
++
++```bash
++python - <<'PY'
++from SAC_workspace.src.config.config import load_config
++cfg = load_config()
++print("default episodes:", cfg.algo["epochs"])
++print("replay capacity:", cfg.algo["replay_size"])
++print("training blocks:", cfg.protocol["training_blocks"])
++PY
++```
++
++Preview the complete configured schedule:
++
++```bash
++python geometry10_block_schedule_v2/inspect_schedule.py \
++  --algorithm sac --preview-config --seed 0
++```
++
++Run the uncertainty-augmented Thermal6 SAC workflow on CPU:
++
++```bash
++SPEC=PostProcessing_MC_patch/examples/hypothetical_uncertainty_5pct.json
++PV_AUDIT_EXPECTED_CONVERGENCE="$(sha256sum multirate_convergence.json | cut -d' ' -f1)" \
++python -m MBPO_workspace.workflows.08_monte_carlo_train \
++  --algorithm sac --uncertainty-spec "$SPEC" \
++  --run-dir outputs/thermal6_v3_sac_seed0 --seed 0 --device cpu
++```
++
++The example uncertainty file is a hypothetical sensitivity assumption, not a
++calibrated NSRDB measurement-error model. Use the same frozen uncertainty
++specification when comparing runs.
++
++After training, audit the committed schedule and weather exposure:
++
++```bash
++python geometry10_block_schedule_v2/inspect_schedule.py \
++  --run outputs/thermal6_v3_sac_seed0
++```
++
++For a short smoke run, pass an explicit smaller `--epochs` value to the
++training workflow. The resulting audit will report the fraction of TRAIN days
++actually visited; a shortened run is not evidence of full-catalog coverage.
++
++## Verification
++
++Run the focused regression tests first:
++
++```bash
++python -m pytest -q \
++  SAC_workspace/tests/test_reference_config_resolution.py \
++  SB3_workspace/tests/test_thermal6_mode.py \
++  SB3_workspace/tests/test_day_block_schedule_v2.py \
++  SB3_workspace/tests/test_native_runtime.py
++```
++
++Then run the full SAC and SB3 workspace regression suites and the existing
++physical NSRDB preflight on the machine that has the local manifest and yearly
++CSV files. This patch does not claim those data-dependent tests have been run
++by the remote source editor.
++
