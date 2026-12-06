@@ -3,17 +3,22 @@
 from copy import deepcopy
 import numpy as np
 import gymnasium as gym
-from mbpo.geometry10 import LOW, HIGH, STATE_DIM, ACTION_DIM, TAU, PANEL_AZ, check_batch, decode_panel_azimuth, POWER_NORM
+from mbpo.geometry10 import LOW, HIGH, STATE_DIM, ACTION_DIM, TAU, PANEL_AZ, check_batch, decode_panel_azimuth, POWER_NORM, FEATURE_NAMES, IRRADIANCE_NORM
 
 # Policy observation contracts. The physical simulator always keeps Geometry10.
 THERMAL6 = 'thermal6'
+THERMAL6_GHI = 'thermal6_ghi'
 THERMAL6_FEATURES = ('dni_norm', 'dhi_norm', 'power_norm', 'panel_tilt_norm',
                      'panel_azimuth_bounded_norm', 'cell_temperature_norm')
-# Affine, invertible normalization in Celsius, not a physical temperature clamp.
+THERMAL6_GHI_FEATURES = THERMAL6_FEATURES + ('ghi_norm',)
+# Affine, invertible normalizations; neither temperature nor GHI is clipped.
 THERMAL6_TEMP_OFFSET_C = 25.0
 THERMAL6_TEMP_SCALE_C = 100.0
+THERMAL6_GHI_NORM = IRRADIANCE_NORM
 THERMAL6_LOW = np.array([0., 0., 0., 0., -1., -np.inf], dtype=np.float32)
 THERMAL6_HIGH = np.array([1., 1., 1., 1., 1., np.inf], dtype=np.float32)
+THERMAL6_GHI_LOW = np.array([0., 0., 0., 0., -1., -np.inf, 0.], dtype=np.float32)
+THERMAL6_GHI_HIGH = np.array([1., 1., 1., 1., 1., np.inf, np.inf], dtype=np.float32)
 
 
 def policy_bounds(mode):
@@ -21,6 +26,18 @@ def policy_bounds(mode):
         return LOW, HIGH
     if mode == THERMAL6:
         return THERMAL6_LOW, THERMAL6_HIGH
+    if mode == THERMAL6_GHI:
+        return THERMAL6_GHI_LOW, THERMAL6_GHI_HIGH
+    raise ValueError(f'Unknown policy observation mode: {mode!r}')
+
+
+def policy_features(mode):
+    if mode == 'geometry10':
+        return FEATURE_NAMES
+    if mode == THERMAL6:
+        return THERMAL6_FEATURES
+    if mode == THERMAL6_GHI:
+        return THERMAL6_GHI_FEATURES
     raise ValueError(f'Unknown policy observation mode: {mode!r}')
 
 
@@ -30,9 +47,9 @@ def check_policy_observation(observation, mode):
     low, high = policy_bounds(mode)
     x = np.asarray(observation, dtype=np.float32)
     if x.ndim < 1 or x.shape[-1] != len(low) or not np.isfinite(x).all():
-        raise ValueError('Invalid Thermal6 observation shape or nonfinite value')
+        raise ValueError(f'Invalid {mode} observation shape or nonfinite value')
     if np.any(x < low - 1e-5) or np.any(x > high + 1e-5):
-        raise ValueError('Thermal6 observation outside bounds')
+        raise ValueError(f'{mode} observation outside bounds')
     return x
 
 
@@ -40,21 +57,35 @@ def project_policy_observation(physical, observation, mode):
     x = check_batch(observation)
     if mode == 'geometry10':
         return x
-    if mode != THERMAL6 or x.shape != (STATE_DIM,):
-        raise ValueError('Thermal6 projection requires one current physical observation')
+    if mode not in (THERMAL6, THERMAL6_GHI) or x.shape != (STATE_DIM,):
+        raise ValueError(f'{mode} projection requires one current physical observation')
     from mbpo.geometry10 import AZIMUTH_CENTER_DEG, AZIMUTH_HALF_RANGE_DEG
     base = physical.unwrapped
     if getattr(base, 'power_model', None) != 'pvwatts_sapm':
-        raise ValueError('Thermal6 requires the physical PVWatts/SAPM cell-temperature backend')
+        raise ValueError('Thermal6-family modes require the physical PVWatts/SAPM backend')
     result = getattr(base, '_last_power_result', None)
     temp = getattr(result, 'cell_temperature_c', None)
     if temp is None or not np.isfinite(temp):
-        raise ValueError('Thermal6 requires finite current-boundary cell temperature')
+        raise ValueError('Thermal6-family modes require finite current-boundary cell temperature')
     if not np.isclose(float(result.power_w), float(x[2])*POWER_NORM, rtol=2e-6, atol=2e-4):
         raise ValueError('Cell temperature and boundary power are not synchronized')
     az = (float(decode_panel_azimuth(x[PANEL_AZ])) - AZIMUTH_CENTER_DEG) / AZIMUTH_HALF_RANGE_DEG
-    y = np.array([*x[:4], az, (float(temp)-THERMAL6_TEMP_OFFSET_C)/THERMAL6_TEMP_SCALE_C], dtype=np.float32)
-    return check_policy_observation(y, mode)
+    values = [*x[:4], az, (float(temp)-THERMAL6_TEMP_OFFSET_C)/THERMAL6_TEMP_SCALE_C]
+    if mode == THERMAL6_GHI:
+        current_weather = getattr(base, '_current_weather', None)
+        if not callable(current_weather):
+            raise ValueError('Thermal6+GHI requires the current synchronized NSRDB weather row')
+        weather = current_weather()
+        try:
+            ghi = float(weather['ghi'])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError('Thermal6+GHI requires a numeric current weather-profile GHI') from exc
+        if not np.isfinite(ghi) or ghi < 0.0:
+            raise ValueError('Thermal6+GHI requires finite nonnegative current weather-profile GHI')
+        # Same episode-realized GHI as the physical pvlib power calculation.
+        # Do not reconstruct it from DNI/DHI/solar zenith or clip it.
+        values.append(ghi / THERMAL6_GHI_NORM)
+    return check_policy_observation(np.asarray(values, dtype=np.float32), mode)
 
 
 def observation_for_policy(policy, physical, observation):
@@ -201,12 +232,18 @@ class PVEnv(gym.Env):
         if self.block_schedule is not None and self.terminal:
             self.completed_episodes += 1
         policy_obs = project_policy_observation(self.physical, obs, self.observation_mode)
-        if self.observation_mode == THERMAL6:
+        if self.observation_mode in (THERMAL6, THERMAL6_GHI):
             temp = info.get("cell_temperature_c")
             if (temp is None or not np.isfinite(temp) or not np.isclose(
                     policy_obs[5], (float(temp)-THERMAL6_TEMP_OFFSET_C)/THERMAL6_TEMP_SCALE_C,
                     rtol=2e-6, atol=1e-6)):
                 raise RuntimeError("Thermal6 next observation disagrees with boundary temperature metadata")
+        if self.observation_mode == THERMAL6_GHI:
+            ghi = info.get("ghi_wm2")
+            if (ghi is None or not np.isfinite(ghi) or ghi < 0.0 or not np.isclose(
+                    policy_obs[6], float(ghi)/THERMAL6_GHI_NORM,
+                    rtol=2e-6, atol=1e-7)):
+                raise RuntimeError("Thermal6+GHI next observation disagrees with boundary weather GHI")
         return policy_obs, float(reward), self.terminal, False, info
 
     def close(self):

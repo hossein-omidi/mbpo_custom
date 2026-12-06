@@ -62,7 +62,7 @@ def main(argv=None):
         if args.model_max_train_samples is not None:overrides['model_max_train_samples']=args.model_max_train_samples
         cfg=load_config(weather_uncertainty=spec,model_overrides=overrides)
         if cfg.sac.algo.get("policy_observation_mode", "geometry10") != "geometry10":
-            parser.error("Thermal6 is SAC-only; MBPO requires Geometry10")
+            parser.error("Thermal6-family modes are SAC-only; MBPO requires Geometry10")
         trainer=MBPOTrainer(cfg,args.run_dir,seed=args.seed,device=args.device,resume=args.resume)
     if receipt is not None and not receipt.get('resumed'):
         from mbpo.audit_support import atomic_json

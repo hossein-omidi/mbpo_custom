@@ -54,7 +54,7 @@ def attach_native(owner, device, mbpo):
         raise ValueError('Expected the native SB3 configuration')
     mode = a.get("policy_observation_mode", "geometry10")
     if mbpo and mode != "geometry10":
-        raise ValueError("Thermal6 is SAC-only; the current MBPO ensemble cannot predict cell temperature")
+        raise ValueError("Thermal6-family modes are SAC-only; the current MBPO ensemble does not predict cell temperature")
     owner.native_env = PVEnv(owner.env, owner.scenario_protocol, owner.scenario_rng,
                              schedule_seed=int(owner.seed), observation_mode=mode)
     schedule = owner.native_env.block_schedule

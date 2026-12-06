@@ -40,7 +40,7 @@ def write_csv(path, rows):
 
 
 def evaluate(env, agent, sid, draw, method, *, trace=False):
-    from mbpo.geometry10 import hold_action, action_for_target_orientation
+    from mbpo.geometry10 import hold_action, action_for_target_orientation, IRRADIANCE_NORM
     from mbpo.env.baseline_contract import astronomical_action
     obs=env.reset(scenario_id=sid,realization_id=draw);u=env.unwrapped
     sig=u._weather_profile_sha256; pose=(float(u.tilt),float(u.azimuth)); rows=[]; states=[]
@@ -57,7 +57,10 @@ def evaluate(env, agent, sid, draw, method, *, trace=False):
         if trace:
             state_for_q=policy_obs if method=='sac' else obs
             pair=(state_for_q.copy(),np.asarray(a).copy())
-            states.append((*pair,float(obs[6])) if len(state_for_q)==6 else pair)
+            if method=='sac' and getattr(agent,'observation_mode','geometry10')!='geometry10':
+                states.append((*pair,float(obs[6])))
+            else:
+                states.append(pair)
         obs,r,done,i=env.step(a)
         if (str(i['scenario_id'])!=sid or i['weather_profile_sha256']!=sig or
                 int(i['weather_realization_id'])!=draw or bool(done)!=(t==env.horizon-1)):
@@ -69,7 +72,8 @@ def evaluate(env, agent, sid, draw, method, *, trace=False):
               tilt_deg=float(i['tilt']),azimuth_deg=float(i['azimuth']),
               action_tilt=float(a[0]),action_azimuth=float(a[1]),interval_mean_power_w=float(i['interval_mean_power_w']),
               gross_kwh=e,movement_kwh=c,net_kwh=float(r),cumulative_net_kwh=net,
-              solar_zenith_deg=float(i['solar_zenith_deg']),solar_azimuth_deg=float(i['solar_azimuth_deg'])))
+              solar_zenith_deg=float(i['solar_zenith_deg']),solar_azimuth_deg=float(i['solar_azimuth_deg']),
+              ghi_wm2=float(i['ghi_wm2']),ghi_norm=float(i['ghi_wm2'])/IRRADIANCE_NORM))
     summary=dict(method=method,draw=draw,weather_sha256=sig,initial_tilt_deg=pose[0],initial_azimuth_deg=pose[1],
                  gross_kwh=gross,movement_kwh=cost,net_kwh=net,tilt_travel_deg=tilt_travel,azimuth_travel_deg=az_travel)
     return summary,rows,states

@@ -145,7 +145,7 @@ def _literal_mapping_fields(path: Path, name: str, keys: set[str]) -> dict:
 
 
 # Policy observation only; the physical simulator remains Geometry10.
-POLICY_OBSERVATION_MODE = 'thermal6'  # or 'thermal6' (native SAC only)
+POLICY_OBSERVATION_MODE = 'thermal6_ghi'  # seven-feature native-SAC policy; physical MDP remains Geometry10
 
 # Optional experimental collection schedule; None preserves original IID training.
 # Recommended paired experiment: dict(focus_episodes=100, rehearsal_episodes=150,
@@ -246,12 +246,17 @@ def load_config(require_data: bool = True, *, power_model='pvwatts_sapm',
             'lr': 3e-4, 'alpha_init': 1.0, 'target_entropy': -2.0,
             'min_alpha': None, 'training_backend': 'geometry10_sb3_native_multirate_v1',
             'eval_interval': 50, 'checkpoint_interval': 50}
-    if POLICY_OBSERVATION_MODE not in ('geometry10', 'thermal6'):
+    if POLICY_OBSERVATION_MODE not in ('geometry10', 'thermal6', 'thermal6_ghi'):
         raise ValueError('Unknown policy observation mode')
-    if POLICY_OBSERVATION_MODE == 'thermal6':
+    if POLICY_OBSERVATION_MODE in ('thermal6', 'thermal6_ghi'):
         if power_model != 'pvwatts_sapm':
-            raise ValueError('Thermal6 requires PVWatts/SAPM')
+            raise ValueError('Thermal6-family modes require PVWatts/SAPM')
         algo['policy_observation_mode'] = POLICY_OBSERVATION_MODE
+    if POLICY_OBSERVATION_MODE == 'thermal6_ghi':
+        for env_name, env in (('training', nsrdb), ('evaluation', eval_env)):
+            if env.get('weather_source') != 'nsrdb_multiyear':
+                raise ValueError(
+                    f'Thermal6+GHI requires NSRDB multiyear weather for {env_name}')
     protocol = {
         'version': 'pv_nsrdb_month_stratified_v1',
         'split_seed': 2026,

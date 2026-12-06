@@ -80,7 +80,7 @@ class MBPOTrainer:
                  env_factory=SACEnvironment):
         require_cpu_runtime(device)
         if cfg.sac.algo.get('policy_observation_mode', 'geometry10') != 'geometry10':
-            raise ValueError('Thermal6 is SAC-only; MBPO requires Geometry10')
+            raise ValueError('Thermal6-family modes are SAC-only; MBPO requires Geometry10')
         seed_all(int(seed), device='cpu')
         self.cfg = cfg
         self.seed = int(seed)

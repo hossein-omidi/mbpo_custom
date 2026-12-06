@@ -440,10 +440,10 @@ def prepare_run_metadata(
         "training_status": "in_progress",
     }
     if policy_observation_mode != "geometry10":
-        from SB3_workspace.env import policy_bounds, THERMAL6_FEATURES
+        from SB3_workspace.env import policy_bounds, policy_features
         metadata["policy_observation_mode"] = policy_observation_mode
         metadata["policy_state_dim"] = len(policy_bounds(policy_observation_mode)[0])
-        metadata["policy_observation_features"] = list(THERMAL6_FEATURES)
+        metadata["policy_observation_features"] = list(policy_features(policy_observation_mode))
     if resume:
         if not path.is_file():
             raise FileNotFoundError("Resume requires run_metadata.json from the original run")
