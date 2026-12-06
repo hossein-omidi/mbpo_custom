@@ -23,10 +23,12 @@ def train_plan(args,root=PROJECT_ROOT,dry_run=False):
     uncertainty_file=resolve_uncertainty_input(
         args.name, args.uncertainty_spec,
         getattr(args, 'use_default_hypothetical_uncertainty', False), root)
+    from SAC_workspace.src.config.config import POLICY_OBSERVATION_MODE
+    selection={'algorithms':['sac'],'policy_observation_mode':POLICY_OBSERVATION_MODE} if getattr(args,'algorithm','paired')=='sac' else {}
     cfg=initialize_experiment(args.name,seeds=specified,epochs=args.epochs,
         uncertainty_file=uncertainty_file,device=args.device or 'cpu',
         model_epochs=args.model_epochs,model_max_train_samples=args.model_max_train_samples,
-        root=root,dry_run=dry_run)
+        root=root,dry_run=dry_run,**selection)
     reference=getattr(args,'readiness_reference',None)
     if reference is not None:
         from mbpo.audit_support import runtime_identity,dataset_identity
@@ -43,7 +45,7 @@ def train_plan(args,root=PROJECT_ROOT,dry_run=False):
 def run(args,root=PROJECT_ROOT):
     require_cpu_runtime(args.device or 'cpu')
     from SAC_workspace.src.config.config import POLICY_OBSERVATION_MODE
-    if POLICY_OBSERVATION_MODE != 'geometry10':
+    if getattr(args,'algorithm','paired')!='sac' and POLICY_OBSERVATION_MODE != 'geometry10':
         raise ValueError('Thermal6-family modes are SAC-only. Use the native standalone SAC trainer; paired MBPO requires Geometry10.')
     if args.dry_run: return _run_locked(args,root)
     with exclusive_lock(base_path(args.name,root).parent/('.'+args.name+'.training.lock')):
@@ -82,7 +84,7 @@ def _run_locked(args,root=PROJECT_ROOT):
             if data.get('audit_identity')!=identity: raise RuntimeError('Preflight source/dataset identity changed')
         else:print('Preflight already passed; reusing verified environment audit.',flush=True)
     for seed in seeds:
-        for algorithm in ('sac','mbpo'):
+        for algorithm in cfg.get('algorithms',['sac','mbpo']):
             state,meta=inspect_training_run(cfg,algorithm,seed,root)
             if pause_after is not None and state=='incomplete' and meta and meta.get('training_status')=='paused' and meta.get('final_epoch')==pause_after:
                 print(f'SKIP already paused: {algorithm} seed {seed}',flush=True)
@@ -125,6 +127,7 @@ def _run_locked(args,root=PROJECT_ROOT):
 def build_parser():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--name',required=True,help='Immutable experiment ID')
+    p.add_argument('--algorithm',choices=('paired','sac'),default='paired',help='Use sac for a standalone native SAC experiment; paired preserves the original manager')
     p.add_argument('--seeds',default=None,help='0:4 inclusive, or 0,2,4; default on first run 0:4')
     p.add_argument('--epochs',type=int,default=None,help='Default on first run: 2000; frozen thereafter')
     p.add_argument('--uncertainty-spec',default=None,help='Explicit uncertainty specification for a new experiment')

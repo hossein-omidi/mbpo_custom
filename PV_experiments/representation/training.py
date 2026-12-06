@@ -10,7 +10,8 @@ from .motion_diagnostics import render_fit_history, render_probabilistic_gate
 def render_training(cfg,seeds,root,out):
     from PV_experiments.core import run_path
     figs=Figures(out); frames={}; sources={}; warmups=set()
-    for alg in ('sac','mbpo'):
+    algorithms=cfg.get('algorithms',['sac','mbpo'])
+    for alg in algorithms:
         for seed in seeds:
             p=run_path(cfg,alg,seed,root)/'episodes.csv'; f=pd.read_csv(p); steps=finite(f.env_steps); meta=read_json(p.parent/'run_metadata.json')
             if len(f)!=cfg['epochs'] or not np.array_equal(steps,np.arange(1,len(f)+1)*meta['horizon']) or steps[-1]!=meta['final_env_steps']:raise ValueError(f'Incomplete training history: {p}')
@@ -33,7 +34,7 @@ def render_training(cfg,seeds,root,out):
     # Training trajectories can use different days: diagnostic, never controlled performance curve.
     fig,axes=plt.subplots(2,2,figsize=(10,7),sharex=True); stats=[]
     for ax,field in zip(axes.flat,('return_kwh','critic_loss','actor_loss','alpha')):
-        for alg in ('sac','mbpo'):
+        for alg in algorithms:
             a=np.stack([frames[alg,s][field].rolling(25,min_periods=1).mean().to_numpy() for s in seeds]); valid=np.isfinite(a).all(axis=0);steps=frames[alg,seeds[0]].env_steps.to_numpy(); mu=a[:,valid].mean(axis=0);sd=a[:,valid].std(axis=0,ddof=1) if len(seeds)>1 else None
             line(ax,steps[valid],mu,alg,sd); stats.extend(dict(algorithm=alg,field=field,env_steps=int(t),mean=v,sd_seed_means=(sd[i] if sd is not None else np.nan)) for i,(t,v) in enumerate(zip(steps[valid],mu)))
         if 0<warmup<=steps[-1]:ax.axvline(warmup,color='k',ls=':',lw=.9,label=f'Warm-up end ({warmup:,})' if field=='return_kwh' else '_nolegend_')
@@ -43,6 +44,8 @@ def render_training(cfg,seeds,root,out):
         if no_updates and field=='alpha':
             ax.set_title('Initial entropy coefficient (not optimized)')
     axes[0,0].legend();axes[-1,0].set_xlabel('Real simulator transitions');axes[-1,1].set_xlabel('Real simulator transitions');save_csv(out,'training_diagnostics.csv',stats);fig.suptitle(('Warm-up only: ' if no_updates else '')+'25-episode trailing means' + (' ± sample seed SD' if len(seeds)>1 else ' — one seed'));figs.save(fig,'T01_optimizer_diagnostics','Are optimization and exploratory returns behaving plausibly?','25-episode rolling means within seed, then sample SD across seed curves; only common finite points. Warm-up boundary from saved configuration; loss smoothing is an episode-level average, not update-weighted. Different sampled days; not policy evaluation. Missing losses before optimization are not zero.','episodes.csv')
+    if algorithms==['sac']:
+        figs.finish();return sources
     fig,axes=plt.subplots(2,1,figsize=(9,7),sharex=True); rows=[]
     for seed in seeds:
         f=frames['mbpo',seed]; attempt=finite(f.synthetic_attempted);accepted=finite(f.synthetic_accepted);rejected=finite(f.synthetic_rejected);used=finite(f.synthetic_samples_used);real=finite(f.real_samples_used)
@@ -60,6 +63,8 @@ def render_training(cfg,seeds,root,out):
 
 def render_learning(cfg,seeds,root,out):
     from PV_experiments.core import run_path
+    if cfg.get('algorithms')==['sac']:
+        return render_sac_learning(cfg,seeds,root,out)
     from MBPO_workspace.src.sample_complexity import analyze_sample_complexity
     import tempfile,shutil
     from pathlib import Path
@@ -97,6 +102,32 @@ def render_learning(cfg,seeds,root,out):
             p=run_path(cfg,alg,seed,root)
             for file in ('run_metadata.json','scenario_split.json','episodes.csv','periodic_evaluation/evaluations.csv','periodic_evaluation/evaluation_days.csv','periodic_evaluation/evaluation_references.csv'):sources[f'{alg}_seed{seed}/{file}']=sha(p/file)
     return sources
+
+
+def render_sac_learning(cfg,seeds,root,out):
+    """Frozen validation draw-zero learning curves, no paired MBPO assumption."""
+    from PV_experiments.core import run_path
+    figs=Figures(out);frames=[];refs=[];sources={};grid=None
+    for seed in seeds:
+        run=run_path(cfg,'sac',seed,root);p=run/'periodic_evaluation'
+        frame=pd.read_csv(p/'evaluations.csv');ref=pd.read_csv(p/'evaluation_references.csv')
+        meta=read_json(run/'run_metadata.json')
+        if frame.empty or frame.env_steps.iloc[-1]!=meta['final_env_steps'] or not (frame.seed==seed).all() or not (frame.algorithm=='sac').all() or frame.env_steps.duplicated().any():raise ValueError('Invalid sealed validation curve')
+        x=finite(frame.env_steps);values=finite(frame.mean_net_energy_kwh)
+        if np.any(np.diff(x)<=0):raise ValueError('Non-monotone validation step grid')
+        if grid is None:grid=x
+        elif not np.array_equal(grid,x):raise ValueError('Training seeds use different validation grids')
+        if set(ref.scenario_id)!=set(meta['validation_scenario_ids']) or ref.scenario_id.duplicated().any():raise ValueError('Reference validation days differ')
+        refs.append([finite(ref.fixed_net_energy_kwh).mean(),finite(ref.dual_axis_net_energy_kwh).mean()]);frames.append(values)
+        for f in ('evaluations.csv','evaluation_references.csv','evaluation_days.csv'):sources[f'sac_seed{seed}/{f}']=sha(p/f)
+    ref=np.asarray(refs)
+    if not np.allclose(ref,ref[0],rtol=0,atol=1e-9):raise ValueError('Fixed validation references differ across training seeds')
+    a=np.stack(frames);mean=a.mean(axis=0);sd=a.std(axis=0,ddof=1) if len(seeds)>1 else None
+    fig,ax=plt.subplots(figsize=(8,4.8));line(ax,grid,mean,'sac',sd)
+    ax.axhline(ref[0,0],label='Fixed (draw 0)',ls=':',color='0.4');ax.axhline(ref[0,1],label='Astronomical (draw 0)',ls='--',color='0.2')
+    ax.set(xlabel='Real simulator transitions',ylabel='Mean validation net energy (kWh/day)');style(ax);ax.legend()
+    save_csv(out,'sac_validation_learning.csv',dict(env_steps=grid,mean_net_energy_kwh=mean,sd_seed_means_kwh=sd if sd is not None else np.full_like(mean,np.nan),fixed_net_kwh=np.full_like(mean,ref[0,0]),astronomical_net_kwh=np.full_like(mean,ref[0,1])))
+    figs.save(fig,'L01_sac_validation_learning','Does the deterministic policy improve on the same held-out days?','Equal fixed validation days, realization zero; mean across training seeds, sample SD if multiple seeds. No test tuning or MBPO comparison.','periodic_evaluation/evaluations.csv and evaluation_references.csv');figs.finish();return sources
 
 
 def render_model(cfg,seeds,root,out,realization=0):

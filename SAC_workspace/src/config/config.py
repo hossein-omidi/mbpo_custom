@@ -9,6 +9,7 @@ Failures are explicit; SAC must never silently run a different weather/MDP.
 from __future__ import annotations
 import ast
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -145,7 +146,8 @@ def _literal_mapping_fields(path: Path, name: str, keys: set[str]) -> dict:
 
 
 # Policy observation only; the physical simulator remains Geometry10.
-POLICY_OBSERVATION_MODE = 'thermal6_ghi'  # seven-feature native-SAC policy; physical MDP remains Geometry10
+# Preserve the default baseline. Select the composed experiment explicitly.
+POLICY_OBSERVATION_MODE = os.environ.get('PV_POLICY_OBSERVATION_MODE', 'thermal6_ghi')
 
 # Optional experimental collection schedule; None preserves original IID training.
 # Recommended paired experiment: dict(focus_episodes=100, rehearsal_episodes=150,
@@ -246,13 +248,13 @@ def load_config(require_data: bool = True, *, power_model='pvwatts_sapm',
             'lr': 3e-4, 'alpha_init': 1.0, 'target_entropy': -2.0,
             'min_alpha': None, 'training_backend': 'geometry10_sb3_native_multirate_v1',
             'eval_interval': 50, 'checkpoint_interval': 50}
-    if POLICY_OBSERVATION_MODE not in ('geometry10', 'thermal6', 'thermal6_ghi'):
+    if POLICY_OBSERVATION_MODE not in ('geometry10', 'thermal6', 'thermal6_ghi', 'thermal6_diffuse'):
         raise ValueError('Unknown policy observation mode')
-    if POLICY_OBSERVATION_MODE in ('thermal6', 'thermal6_ghi'):
+    if POLICY_OBSERVATION_MODE in ('thermal6', 'thermal6_ghi', 'thermal6_diffuse'):
         if power_model != 'pvwatts_sapm':
             raise ValueError('Thermal6-family modes require PVWatts/SAPM')
         algo['policy_observation_mode'] = POLICY_OBSERVATION_MODE
-    if POLICY_OBSERVATION_MODE == 'thermal6_ghi':
+    if POLICY_OBSERVATION_MODE in ('thermal6_ghi', 'thermal6_diffuse'):
         for env_name, env in (('training', nsrdb), ('evaluation', eval_env)):
             if env.get('weather_source') != 'nsrdb_multiyear':
                 raise ValueError(

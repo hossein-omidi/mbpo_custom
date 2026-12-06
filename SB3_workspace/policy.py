@@ -144,11 +144,11 @@ class NativePolicy:
     def replay_state(self):
         archive = BytesIO()
         self.model.save_replay_buffer(archive)
-        return {'backend': BACKEND, 'native_pickle': archive.getvalue(), 'count': self.model.replay_buffer.size()}
+        return {'backend': BACKEND, 'native_pickle': archive.getvalue(), 'count': self.model.replay_buffer.size(), 'policy_observation_mode': self.observation_mode}
 
     def load_replay_state(self, state):
-        if state.get('backend') != BACKEND:
-            raise ValueError('Incompatible native replay checkpoint')
+        if state.get('backend') != BACKEND or state.get('policy_observation_mode', 'geometry10') != self.observation_mode:
+            raise ValueError('Incompatible native replay checkpoint or policy observation mode')
         self.model.load_replay_buffer(BytesIO(state['native_pickle']), truncate_last_traj=False)
         rb = self.model.replay_buffer
         if rb.observations.shape[-1] != self.state_dim:

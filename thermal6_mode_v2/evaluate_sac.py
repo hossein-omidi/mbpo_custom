@@ -11,7 +11,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--run',type=Path,required=True)
     p.add_argument('--out',type=Path,required=True)
-    p.add_argument('--stage',choices=('validation','test'),default='validation')
+    p.add_argument('--stage',choices=('smoke','validation','test'),default='validation')
     p.add_argument('--draws',type=int,default=3)
     p.add_argument('--confirm-test',action='store_true')
     p.add_argument('--trusted-local-checkpoint',action='store_true',required=True)
@@ -41,7 +41,8 @@ def main():
     if build_scenario_protocol(cfg.sac.manifest,cfg.sac.protocol)!=split:raise ValueError('Current scenario protocol differs from frozen run')
     mode=cfg.sac.algo.get('policy_observation_mode','geometry10')
     if mode!=frozen['algo'].get('policy_observation_mode','geometry10'):raise ValueError('Policy observation mode mismatch')
-    days=list(split[a.stage+'_ids'])
+    days=list(split['validation_ids' if a.stage=='smoke' else a.stage+'_ids'])
+    if a.stage=='smoke': days=days[:2]
     if not days or len(set(days))!=len(days) or set(days)&set(split['train_ids']):raise ValueError('Invalid independent evaluation partition')
     agent=mc.load_policy(cfg,'sac',run/'latest.pt','cpu',expected_protocol_sha256=digest,expected_seed=meta['seed'],expected_epoch=meta['final_epoch'],expected_sha=meta['final_checkpoint_sha256'])
     env=SACEnvironment(cfg.sac.eval_env)

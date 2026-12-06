@@ -45,7 +45,14 @@ def evaluate(env, agent, sid, draw, method, *, trace=False):
     obs=env.reset(scenario_id=sid,realization_id=draw);u=env.unwrapped
     sig=u._weather_profile_sha256; pose=(float(u.tilt),float(u.azimuth)); rows=[]; states=[]
     gross=cost=net=tilt_travel=az_travel=0.
+    diffuse_steps=diffuse_tilt=diffuse_az=tilt_reversals=az_reversals=0
+    previous=None
     for t in range(env.horizon):
+        # Diagnostic only: label the weather at the decision boundary, not the
+        # next boundary. This never changes the policy, reward or action.
+        weather=u._current_weather()
+        dni,dhi,ghi=(float(weather[k]) for k in ('dni','dhi','ghi'))
+        diffuse=ghi>=20. and dhi>=.8*ghi
         if method=='sac':
             from SB3_workspace.env import observation_for_policy
             policy_obs=observation_for_policy(agent,env,obs)
@@ -67,15 +74,28 @@ def evaluate(env, agent, sid, draw, method, *, trace=False):
             raise RuntimeError('Diagnostic pairing/horizon mismatch')
         e,c=float(i['energy_kwh']),float(i['movement_cost'])
         if not np.isclose(r,e-c,atol=1e-10,rtol=0):raise RuntimeError('Reward accounting mismatch')
-        gross+=e;cost+=c;net+=float(r);tilt_travel+=abs(float(i['delta_tilt_deg']));az_travel+=abs(float(i['delta_azimuth_deg']))
+        dt,da=float(i['delta_tilt_deg']),float(i['delta_azimuth_deg'])
+        gross+=e;cost+=c;net+=float(r);tilt_travel+=abs(dt);az_travel+=abs(da)
+        if diffuse:
+            diffuse_steps+=1;diffuse_tilt+=abs(dt);diffuse_az+=abs(da)
+            if previous is not None:
+                pt,pa=previous
+                tilt_reversals+=int(abs(dt)>=1. and abs(pt)>=1. and dt*pt<0.)
+                az_reversals+=int(abs(da)>=1. and abs(pa)>=1. and da*pa<0.)
+            previous=(dt,da)
+        else: previous=None
         if trace: rows.append(dict(method=method,step=t+1,timestamp_utc=i['timestamp_utc_iso'],
               tilt_deg=float(i['tilt']),azimuth_deg=float(i['azimuth']),
               action_tilt=float(a[0]),action_azimuth=float(a[1]),interval_mean_power_w=float(i['interval_mean_power_w']),
               gross_kwh=e,movement_kwh=c,net_kwh=float(r),cumulative_net_kwh=net,
               solar_zenith_deg=float(i['solar_zenith_deg']),solar_azimuth_deg=float(i['solar_azimuth_deg']),
-              ghi_wm2=float(i['ghi_wm2']),ghi_norm=float(i['ghi_wm2'])/IRRADIANCE_NORM))
+              ghi_wm2=float(i['ghi_wm2']),ghi_norm=float(i['ghi_wm2'])/IRRADIANCE_NORM,
+              decision_dni_wm2=dni,decision_dhi_wm2=dhi,decision_ghi_wm2=ghi,
+              delta_tilt_deg=dt,delta_azimuth_deg=da))
     summary=dict(method=method,draw=draw,weather_sha256=sig,initial_tilt_deg=pose[0],initial_azimuth_deg=pose[1],
-                 gross_kwh=gross,movement_kwh=cost,net_kwh=net,tilt_travel_deg=tilt_travel,azimuth_travel_deg=az_travel)
+                 gross_kwh=gross,movement_kwh=cost,net_kwh=net,tilt_travel_deg=tilt_travel,azimuth_travel_deg=az_travel,
+                 diffuse_steps=diffuse_steps,diffuse_tilt_travel_deg=diffuse_tilt,diffuse_azimuth_travel_deg=diffuse_az,
+                 diffuse_tilt_reversals=tilt_reversals,diffuse_azimuth_reversals=az_reversals)
     return summary,rows,states
 
 

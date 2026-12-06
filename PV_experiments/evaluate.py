@@ -158,6 +158,9 @@ def evaluate_one(cfg,mode,seed,draws,root=PROJECT_ROOT,dry_run=False):
 def run(args,root=PROJECT_ROOT):
     cfg=load_experiment(args.name,root)
     seeds=selected_seeds(cfg,parse_seeds(args.seeds))
+    if cfg.get('algorithms')==['sac']:
+        from .standalone_sac import evaluate_managed
+        return evaluate_managed(args,cfg,seeds,root)
     mode=args.mode
     if mode=='test' and not args.confirm_test:
         raise ValueError('Holdout test evaluation requires --confirm-test to prevent accidental use while tuning')

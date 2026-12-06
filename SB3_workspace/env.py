@@ -8,9 +8,12 @@ from mbpo.geometry10 import LOW, HIGH, STATE_DIM, ACTION_DIM, TAU, PANEL_AZ, che
 # Policy observation contracts. The physical simulator always keeps Geometry10.
 THERMAL6 = 'thermal6'
 THERMAL6_GHI = 'thermal6_ghi'
+THERMAL6_DIFFUSE = 'thermal6_diffuse'
 THERMAL6_FEATURES = ('dni_norm', 'dhi_norm', 'power_norm', 'panel_tilt_norm',
                      'panel_azimuth_bounded_norm', 'cell_temperature_norm')
 THERMAL6_GHI_FEATURES = THERMAL6_FEATURES + ('ghi_norm',)
+THERMAL6_DIFFUSE_FEATURES = (THERMAL6_GHI_FEATURES[0], 'diffuse_share_regularized', *THERMAL6_GHI_FEATURES[2:])
+DIFFUSE_REGULARIZER_WM2 = 20.0
 # Affine, invertible normalizations; neither temperature nor GHI is clipped.
 THERMAL6_TEMP_OFFSET_C = 25.0
 THERMAL6_TEMP_SCALE_C = 100.0
@@ -21,12 +24,22 @@ THERMAL6_GHI_LOW = np.array([0., 0., 0., 0., -1., -np.inf, 0.], dtype=np.float32
 THERMAL6_GHI_HIGH = np.array([1., 1., 1., 1., 1., np.inf, np.inf], dtype=np.float32)
 
 
+def diffuse_share(dhi, ghi):
+    """Current scalar sensor composition; no sun position or model-derived action."""
+    dhi, ghi = float(dhi), float(ghi)
+    if not np.isfinite([dhi, ghi]).all() or min(dhi, ghi) < 0.0:
+        raise ValueError('Diffuse composition requires finite nonnegative DHI and GHI')
+    # Scale before summation to avoid overflow for extreme finite inputs.
+    scale = max(dhi, ghi, DIFFUSE_REGULARIZER_WM2)
+    return (dhi/scale)/(dhi/scale + ghi/scale + DIFFUSE_REGULARIZER_WM2/scale)
+
+
 def policy_bounds(mode):
     if mode == 'geometry10':
         return LOW, HIGH
     if mode == THERMAL6:
         return THERMAL6_LOW, THERMAL6_HIGH
-    if mode == THERMAL6_GHI:
+    if mode in (THERMAL6_GHI, THERMAL6_DIFFUSE):
         return THERMAL6_GHI_LOW, THERMAL6_GHI_HIGH
     raise ValueError(f'Unknown policy observation mode: {mode!r}')
 
@@ -38,6 +51,8 @@ def policy_features(mode):
         return THERMAL6_FEATURES
     if mode == THERMAL6_GHI:
         return THERMAL6_GHI_FEATURES
+    if mode == THERMAL6_DIFFUSE:
+        return THERMAL6_DIFFUSE_FEATURES
     raise ValueError(f'Unknown policy observation mode: {mode!r}')
 
 
@@ -57,7 +72,7 @@ def project_policy_observation(physical, observation, mode):
     x = check_batch(observation)
     if mode == 'geometry10':
         return x
-    if mode not in (THERMAL6, THERMAL6_GHI) or x.shape != (STATE_DIM,):
+    if mode not in (THERMAL6, THERMAL6_GHI, THERMAL6_DIFFUSE) or x.shape != (STATE_DIM,):
         raise ValueError(f'{mode} projection requires one current physical observation')
     from mbpo.geometry10 import AZIMUTH_CENTER_DEG, AZIMUTH_HALF_RANGE_DEG
     base = physical.unwrapped
@@ -71,7 +86,7 @@ def project_policy_observation(physical, observation, mode):
         raise ValueError('Cell temperature and boundary power are not synchronized')
     az = (float(decode_panel_azimuth(x[PANEL_AZ])) - AZIMUTH_CENTER_DEG) / AZIMUTH_HALF_RANGE_DEG
     values = [*x[:4], az, (float(temp)-THERMAL6_TEMP_OFFSET_C)/THERMAL6_TEMP_SCALE_C]
-    if mode == THERMAL6_GHI:
+    if mode in (THERMAL6_GHI, THERMAL6_DIFFUSE):
         current_weather = getattr(base, '_current_weather', None)
         if not callable(current_weather):
             raise ValueError('Thermal6+GHI requires the current synchronized NSRDB weather row')
@@ -85,6 +100,17 @@ def project_policy_observation(physical, observation, mode):
         # Same episode-realized GHI as the physical pvlib power calculation.
         # Do not reconstruct it from DNI/DHI/solar zenith or clip it.
         values.append(ghi / THERMAL6_GHI_NORM)
+        if mode == THERMAL6_DIFFUSE:
+            try:
+                dhi = float(weather['dhi'])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError('Diffuse composition requires current weather-profile DHI') from exc
+            values[1] = diffuse_share(dhi, ghi)
+            # Cross-check the raw boundary DHI against the inherited Geometry10
+            # observation. The inherited DNI/DHI normalization saturates at one;
+            # the composed feature itself uses the actual weather value.
+            if not np.isclose(x[1], min(dhi/IRRADIANCE_NORM, 1.0), rtol=2e-6, atol=1e-7):
+                raise ValueError('Current DHI is not synchronized with physical observation')
     return check_policy_observation(np.asarray(values, dtype=np.float32), mode)
 
 
@@ -232,18 +258,25 @@ class PVEnv(gym.Env):
         if self.block_schedule is not None and self.terminal:
             self.completed_episodes += 1
         policy_obs = project_policy_observation(self.physical, obs, self.observation_mode)
-        if self.observation_mode in (THERMAL6, THERMAL6_GHI):
+        if self.observation_mode in (THERMAL6, THERMAL6_GHI, THERMAL6_DIFFUSE):
             temp = info.get("cell_temperature_c")
             if (temp is None or not np.isfinite(temp) or not np.isclose(
                     policy_obs[5], (float(temp)-THERMAL6_TEMP_OFFSET_C)/THERMAL6_TEMP_SCALE_C,
                     rtol=2e-6, atol=1e-6)):
                 raise RuntimeError("Thermal6 next observation disagrees with boundary temperature metadata")
-        if self.observation_mode == THERMAL6_GHI:
+        if self.observation_mode in (THERMAL6_GHI, THERMAL6_DIFFUSE):
             ghi = info.get("ghi_wm2")
             if (ghi is None or not np.isfinite(ghi) or ghi < 0.0 or not np.isclose(
                     policy_obs[6], float(ghi)/THERMAL6_GHI_NORM,
                     rtol=2e-6, atol=1e-7)):
                 raise RuntimeError("Thermal6+GHI next observation disagrees with boundary weather GHI")
+        if self.observation_mode == THERMAL6_DIFFUSE:
+            try:
+                expected = diffuse_share(info['dhi_wm2'], info['ghi_wm2'])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise RuntimeError('Missing or invalid boundary diffuse composition metadata') from exc
+            if not np.isclose(policy_obs[1], expected, rtol=2e-6, atol=1e-7):
+                raise RuntimeError('Diffuse composition disagrees with boundary weather metadata')
         return policy_obs, float(reward), self.terminal, False, info
 
     def close(self):

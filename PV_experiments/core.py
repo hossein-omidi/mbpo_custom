@@ -138,6 +138,13 @@ def load_experiment(name:str,root:Path=PROJECT_ROOT):
     cfg=read_json(path)
     if cfg.get('schema')!=SCHEMA or cfg.get('name')!=name or cfg.get('observation_mode')!=MODE or cfg.get('state_dim')!=STATE_DIM:
         raise ValueError('Invalid experiment configuration schema or name')
+    algorithms=cfg.get('algorithms',['sac','mbpo'])
+    if algorithms not in (['sac'],['sac','mbpo']):raise ValueError('Invalid algorithm registry')
+    if algorithms==['sac']:
+        from SB3_workspace.env import policy_features
+        mode=cfg.get('policy_observation_mode')
+        if mode not in ('geometry10','thermal6','thermal6_ghi','thermal6_diffuse') or cfg.get('policy_observation_features')!=list(policy_features(mode)):
+            raise ValueError('Invalid frozen SAC policy feature contract')
     if sorted(cfg.get('seeds',[]))!=cfg.get('seeds') or not cfg['seeds']:
         raise ValueError('Invalid experiment seed plan')
     frozen=base_path(name,root)/'uncertainty_spec.json'
@@ -154,14 +161,21 @@ def load_experiment(name:str,root:Path=PROJECT_ROOT):
 
 def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int | None=None,
     uncertainty_file:str | None=None, device:str='cpu',model_epochs:int | None=None,
-    model_max_train_samples:int | None=None,root:Path=PROJECT_ROOT,dry_run:bool=False):
+    model_max_train_samples:int | None=None,root:Path=PROJECT_ROOT,dry_run:bool=False,
+    algorithms=None,policy_observation_mode='geometry10'):
     require_repo(root)
     if device not in (None, 'cpu'):
         raise ValueError('Managed PV experiments are CPU-only; use --device cpu')
+    algorithms=['sac','mbpo'] if algorithms is None else list(algorithms)
+    if algorithms not in (['sac'],['sac','mbpo']):raise ValueError('Invalid algorithm selection')
+    if algorithms==['sac','mbpo'] and policy_observation_mode!='geometry10':raise ValueError('Paired MBPO requires Geometry10')
+    if algorithms==['sac'] and (model_epochs is not None or model_max_train_samples is not None):raise ValueError('MBPO model overrides are not applicable to standalone SAC')
     path=config_path(name,root)
     requested=sorted(seeds) if seeds is not None else None
     if path.exists():
         cfg=load_experiment(name,root)
+        if cfg.get('algorithms',['sac','mbpo'])!=algorithms or cfg.get('policy_observation_mode','geometry10')!=policy_observation_mode:
+            raise ValueError('Frozen algorithm or policy observation mode differs; use the original mode or a new experiment name')
         if cfg.get('training_runtime') is None or cfg.get('dataset_identity') is None:
             raise ValueError('Existing experiment predates source/data provenance; use a new experiment name')
         if cfg.get('training_runtime')!=runtime_identity(root) or cfg.get('dataset_identity')!=dataset_identity(root):
@@ -213,6 +227,12 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
              'sample_complexity':'MBPO_workspace.workflows.05_sample_complexity',
              'model_validation':'MBPO_workspace.workflows.06_model_validation'},
     }
+    if algorithms==['sac']:
+        from SB3_workspace.env import policy_features
+        data.update(algorithms=algorithms,policy_observation_mode=policy_observation_mode,
+                    policy_observation_features=list(policy_features(policy_observation_mode)))
+        data['repository_workflows']={'training':'MBPO_workspace.workflows.08_monte_carlo_train',
+            'evaluation':'thermal6_mode_v2.evaluate_sac','representation':'PV_experiments.represent'}
     dest=base_path(name,root)
     if dest.exists() and any(dest.iterdir()):
         raise FileExistsError(f'Experiment destination is nonempty and has no immutable experiment.json: {dest}')
@@ -258,6 +278,13 @@ def inspect_training_run(cfg,algorithm,seed,root=PROJECT_ROOT):
         raise ValueError(f'Run uses an incompatible action contract: {d}. Use a fresh experiment name.')
     if meta.get('observation_mode')!=MODE or meta.get('state_dim')!=STATE_DIM:
         raise ValueError(f'Run uses an incompatible observation contract: {d}. Use a fresh experiment name.')
+    if cfg.get('algorithms')==['sac']:
+        mode=cfg['policy_observation_mode']; features=cfg['policy_observation_features']
+        if algorithm!='sac' or meta.get('policy_observation_mode','geometry10')!=mode or meta.get('policy_state_dim',STATE_DIM)!=len(features) or meta.get('policy_observation_features',features if mode=='geometry10' else None)!=features:
+            raise ValueError('Run policy observation contract differs from frozen experiment')
+        saved=read_json(d/'config.json')
+        if saved['algo'].get('policy_observation_mode','geometry10')!=mode:
+            raise ValueError('Saved SAC configuration differs from frozen policy mode')
     identity_path=d/'training_identity.json'
     if cfg.get('training_runtime') is not None:
         identity=read_json(identity_path) if identity_path.is_file() else None
@@ -291,6 +318,8 @@ def inspect_training_run(cfg,algorithm,seed,root=PROJECT_ROOT):
 
 
 def verify_pair(cfg,seed,root=PROJECT_ROOT):
+    if cfg.get('algorithms',['sac','mbpo'])!=['sac','mbpo']:
+        raise ValueError('This report requires paired SAC/MBPO; use the standalone SAC representation workflow')
     sac_status,sac=inspect_training_run(cfg,'sac',seed,root)
     mbpo_status,mbpo=inspect_training_run(cfg,'mbpo',seed,root)
     if sac_status!='completed' or mbpo_status!='completed':

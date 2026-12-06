@@ -11,7 +11,7 @@ from SAC_workspace.src.evaluation.evaluation import METHODS
 from SAC_workspace.src.evaluation.time_axis import unwrapped_utc_hours
 
 LABELS = {'sac':'Standalone SAC', 'dual_axis_slew_limited':'Dual-axis (slew-limited)',
-          'fixed_no_motion':'Fixed (no motion)', 'dual_axis_instant_ideal':'Dual-axis (instantaneous)'}
+          'fixed_no_motion':'Fixed (no motion)', 'dual_axis_instant_ideal':'Dual-axis (instantaneous)', 'horizontal':'Horizontal target'}
 
 
 
@@ -27,11 +27,11 @@ def _daily_mean(paths, field):
     return float(np.mean([np.mean(day_values) for day_values in grouped.values()]))
 
 
-def plot_results(paths, outdir, training_csv=None):
+def plot_results(paths, outdir, training_csv=None, *, methods=METHODS, power_label='Boundary power (W)', sample_label='seed'):
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    method_paths = {m: [p for p in paths if p['method']==m] for m in METHODS}
-    available = tuple(m for m in METHODS if method_paths[m])
+    method_paths = {m: [p for p in paths if p['method']==m] for m in methods}
+    available = tuple(m for m in methods if method_paths[m])
     if not available:
         raise ValueError('No supported SAC evaluation methods were provided')
     fig, ax = plt.subplots(figsize=(9.2, 5))
@@ -62,7 +62,7 @@ def plot_results(paths, outdir, training_csv=None):
     # Preserve paired scenario variability, rather than showing only mean bars.
     fig, ax = plt.subplots(figsize=(10, 5))
     fixed = {(p['scenario_id'], p['seed']):p for p in method_paths['sac']} if 'sac' in available else {}
-    references = tuple(m for m in ('dual_axis_slew_limited', 'fixed_no_motion') if m in available and fixed)
+    references = tuple(m for m in ('dual_axis_slew_limited', 'fixed_no_motion','horizontal') if m in available and fixed)
     for j, method in enumerate(references):
         paired = [(p, fixed[(p['scenario_id'],p['seed'])]) for p in method_paths[method]]
         deltas = np.array([learned['net_energy_kwh']-ref['net_energy_kwh'] for ref, learned in paired])
@@ -77,7 +77,7 @@ def plot_results(paths, outdir, training_csv=None):
     ax.axhline(0.,linestyle='--',linewidth=1)
     ax.set_xticks(range(len(references)));ax.set_xticklabels([f'SAC minus {LABELS[m]}' for m in references])
     ax.set_ylabel('Paired net-energy difference (kWh / episode)')
-    ax.set_title('Same NSRDB scenarios — each dot is one scenario/seed pair')
+    ax.set_title('Same NSRDB scenarios — each dot is one day mean over matched repetitions')
     ax.grid(axis='y',alpha=.25)
     fig.tight_layout()
     fig.savefig(outdir/'paired_net_energy_differences.png',dpi=220)
@@ -95,19 +95,19 @@ def plot_results(paths, outdir, training_csv=None):
         axes[1].plot(time, np.cumsum(p['energy']), label=name)
         axes[2].plot(time, p['tilt'], label=name)
         axes[3].plot(time, p['azimuth'], label=name)
-    for ax, ylab in zip(axes, ('Power (W)','Cumulative gross energy (kWh)','Panel tilt (degrees)','Panel azimuth (degrees)')):
+    for ax, ylab in zip(axes, (power_label,'Cumulative gross energy (kWh)','Panel tilt (degrees)','Panel azimuth (degrees)')):
         ax.set_ylabel(ylab)
         ax.grid(alpha=.23)
     axes[0].legend(loc='best', fontsize=8)
     axes[-1].set_xlabel('Unwrapped UTC hour (24+ means next UTC date)')
-    fig.suptitle(f'Paired trajectory — {first_scenario}, seed={first_seed}')
+    fig.suptitle(f'Paired trajectory — {first_scenario}, {sample_label}={first_seed}')
     fig.tight_layout()
     fig.savefig(outdir/'matched_trajectory.png', dpi=220)
     plt.close(fig)
 
     # Seasonal mean net energy from paired scenarios; skip missing ideal net cost.
     season_groups = {}
-    for method in METHODS:
+    for method in methods:
         for p in method_paths[method]:
             if p['net_energy_kwh'] is None: continue
             season = p['infos'][0].get('season') or 'unknown'
@@ -152,7 +152,7 @@ def plot_results(paths, outdir, training_csv=None):
             plt.close(fig)
             # Diagnostics after warm-up; the pretraining section has NaN losses.
             panels = [('critic_loss','Twin critic loss'),('actor_loss','Actor loss'),
-                      ('entropy','Stochastic policy entropy'),('alpha','Entropy temperature')]
+                      ('alpha','Entropy temperature'),('updates','Optimizer iterations')]
             fig, axes = plt.subplots(2,2,figsize=(11,7))
             for ax,(key,title) in zip(axes.flat,panels):
                 values=np.array([float(r[key]) for r in rows], dtype=float)

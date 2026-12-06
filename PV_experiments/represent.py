@@ -27,6 +27,9 @@ def run(args,root=None):
             write_json(out/'representation_manifest.json',dict(schema=1,kind='dataset',scenario_protocol_sha256=split['protocol_sha256'],sources=fingerprint,note='Standalone catalogue description, not attached to trained checkpoint'))
         print('Published:',target);return
     cfg=load_experiment(args.name,root); seeds=selected_seeds(cfg,parse_seeds(args.seeds));base=experiment_dir(cfg,root)
+    if cfg.get('algorithms')==['sac']:
+        from .standalone_sac import represent_managed
+        return represent_managed(args,cfg,seeds,root)
     validate_name(args.tag);validate_name(args.trajectory_tag)
     if args.stage=='test' and args.kind in ('all','evaluation','collect','trajectories') and not args.confirm_test:raise ValueError('Use --confirm-test for final held-out reporting; do not tune against it')
     split=verify_runs(cfg,seeds,root)
