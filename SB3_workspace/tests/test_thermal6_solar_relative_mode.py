@@ -121,8 +121,11 @@ def test_config_and_manager_preserve_physics_and_schedule(monkeypatch,tmp_path):
     monkeypatch.setattr(core,'dependency_manifest_identity',lambda root:'test')
     spec=tmp_path/'spec.json';spec.write_text('{"enabled": true}')
     cfg=core.initialize_experiment('solar_test',seeds=[0],epochs=900,uncertainty_file=str(spec),
-        algorithms=['sac'],policy_observation_mode=MODE,root=tmp_path,dry_run=True)
+        algorithms=['sac'],root=tmp_path,dry_run=True)
     assert cfg['policy_observation_features']==list(policy_features(MODE)) and cfg['state_dim']==10
+    paired=core.initialize_experiment('paired_test',seeds=[0],epochs=900,uncertainty_file=str(spec),
+        algorithms=['sac','mbpo'],root=tmp_path,dry_run=True)
+    assert 'policy_observation_mode' not in paired  # paired default remains physical Geometry10
     path=core.config_path('solar_test',tmp_path);path.parent.mkdir(parents=True)
     core.atomic_json(path,cfg);core.atomic_json(path.parent/'uncertainty_spec.json',{'enabled':True})
     assert core.load_experiment('solar_test',tmp_path)==cfg

@@ -146,8 +146,9 @@ def _literal_mapping_fields(path: Path, name: str, keys: set[str]) -> dict:
 
 
 # Policy observation only; the physical simulator remains Geometry10.
-# Preserve the default baseline. Select the composed experiment explicitly.
-POLICY_OBSERVATION_MODE = os.environ.get('PV_POLICY_OBSERVATION_MODE', 'thermal6_ghi')
+# The primary standalone SAC experiment uses the validated solar-relative state.
+# Set PV_POLICY_OBSERVATION_MODE=thermal6_ghi to run the seven-feature baseline.
+POLICY_OBSERVATION_MODE = os.environ.get('PV_POLICY_OBSERVATION_MODE', 'thermal6_solar_relative')
 
 # Optional experimental collection schedule; None preserves original IID training.
 # Recommended paired experiment: dict(focus_episodes=100, rehearsal_episodes=150,

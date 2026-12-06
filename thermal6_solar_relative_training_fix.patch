@@ -1,0 +1,163 @@
+diff --git a/SAC_workspace/src/config/config.py b/SAC_workspace/src/config/config.py
+--- a/SAC_workspace/src/config/config.py
++++ b/SAC_workspace/src/config/config.py
+@@ -145,11 +145,12 @@
+     return {}
+ 
+ 
+ # Policy observation only; the physical simulator remains Geometry10.
+-# Preserve the default baseline. Select the composed experiment explicitly.
+-POLICY_OBSERVATION_MODE = os.environ.get('PV_POLICY_OBSERVATION_MODE', 'thermal6_ghi')
++# Standalone SAC defaults to the proposed 10D policy observation. Paired SAC/MBPO
++# is explicitly pinned to Geometry10 by the experiment manager.
++POLICY_OBSERVATION_MODE = os.environ.get('PV_POLICY_OBSERVATION_MODE', 'thermal6_solar_relative')
+ 
+ # Optional experimental collection schedule; None preserves original IID training.
+ # Recommended paired experiment: dict(focus_episodes=100, rehearsal_episodes=150,
+ diff --git a/PV_experiments/train.py b/PV_experiments/train.py
+--- a/PV_experiments/train.py
++++ b/PV_experiments/train.py
+diff --git a/PV_experiments/train.py b/PV_experiments/train.py
+--- a/PV_experiments/train.py
++++ b/PV_experiments/train.py
+@@ -23,8 +23,10 @@
+     uncertainty_file=resolve_uncertainty_input(
+         args.name, args.uncertainty_spec,
+         getattr(args, 'use_default_hypothetical_uncertainty', False), root)
+     from SAC_workspace.src.config.config import POLICY_OBSERVATION_MODE
+-    selection={'algorithms':['sac'],'policy_observation_mode':POLICY_OBSERVATION_MODE} if getattr(args,'algorithm','paired')=='sac' else {}
++    requested_mode=getattr(args,'policy_observation_mode',None)
++    selected_mode=requested_mode or POLICY_OBSERVATION_MODE
++    selection={'algorithms':['sac'],'policy_observation_mode':selected_mode} if getattr(args,'algorithm','paired')=='sac' else {}
+     cfg=initialize_experiment(args.name,seeds=specified,epochs=args.epochs,
+         uncertainty_file=uncertainty_file,device=args.device or 'cpu',
+         model_epochs=args.model_epochs,model_max_train_samples=args.model_max_train_samples,
+@@ -44,9 +46,9 @@
+ 
+ def run(args,root=PROJECT_ROOT):
+     require_cpu_runtime(args.device or 'cpu')
+-    from SAC_workspace.src.config.config import POLICY_OBSERVATION_MODE
+-    if getattr(args,'algorithm','paired')!='sac' and POLICY_OBSERVATION_MODE != 'geometry10':
+-        raise ValueError('Thermal6-family modes are SAC-only. Use the native standalone SAC trainer; paired MBPO requires Geometry10.')
++    requested_mode=getattr(args,'policy_observation_mode',None)
++    if getattr(args,'algorithm','paired')!='sac' and requested_mode not in (None,'geometry10'):
++        raise ValueError('Thermal6-family modes are SAC-only. Paired SAC/MBPO requires Geometry10.')
+     if args.dry_run: return _run_locked(args,root)
+     with exclusive_lock(base_path(args.name,root).parent/('.'+args.name+'.training.lock')):
+         return _run_locked(args,root)
+@@ -54,8 +56,13 @@
+ 
+ def _run_locked(args,root=PROJECT_ROOT):
+     cfg,seeds=train_plan(args,root,dry_run=args.dry_run)
+-    print(f"Experiment: {cfg['name']} | seeds={seeds} | epochs={cfg['epochs']} | "
+-          f"uncertainty SHA256={cfg['uncertainty_sha256'][:16]}…",flush=True)
++    print(f"Experiment: {cfg['name']} | seeds={seeds} | epochs={cfg['epochs']} | "
++          f"uncertainty SHA256={cfg['uncertainty_sha256'][:16]}…",flush=True)
++    if cfg.get('algorithms')==['sac']:
++        print(f"Policy observation: {cfg['policy_observation_mode']} "
++              f"({len(cfg['policy_observation_features'])} features)",flush=True)
++    else:
++        print('Policy observation: geometry10 (paired SAC/MBPO)',flush=True)
+     print('Uncertainty interpretation:', cfg['uncertainty_interpretation'], flush=True)
+     pause_after=getattr(args,'pause_after',None)
+     if pause_after is not None:
+@@ -127,7 +134,11 @@
+ def build_parser():
+     p=argparse.ArgumentParser(description=__doc__)
+     p.add_argument('--name',required=True,help='Immutable experiment ID')
+     p.add_argument('--algorithm',choices=('paired','sac'),default='paired',help='Use sac for a standalone native SAC experiment; paired preserves the original manager')
++    p.add_argument('--policy-observation-mode',
++                   choices=('geometry10','thermal6','thermal6_ghi','thermal6_diffuse','thermal6_solar_relative'),
++                   default=None,
++                   help='Standalone SAC policy observation; default: thermal6_solar_relative. Paired SAC/MBPO remains Geometry10.')
+     p.add_argument('--seeds',default=None,help='0:4 inclusive, or 0,2,4; default on first run 0:4')
+     p.add_argument('--epochs',type=int,default=None,help='Default on first run: 2000; frozen thereafter')
+     p.add_argument('--uncertainty-spec',default=None,help='Explicit uncertainty specification for a new experiment')
+diff --git a/PV_experiments/core.py b/PV_experiments/core.py
+--- a/PV_experiments/core.py
++++ b/PV_experiments/core.py
+@@ -162,11 +162,17 @@
+ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int | None=None,
+     uncertainty_file:str | None=None, device:str='cpu',model_epochs:int | None=None,
+     model_max_train_samples:int | None=None,root:Path=PROJECT_ROOT,dry_run:bool=False,
+-    algorithms=None,policy_observation_mode='geometry10'):
++    algorithms=None,policy_observation_mode=None):
+     require_repo(root)
+     if device not in (None, 'cpu'):
+         raise ValueError('Managed PV experiments are CPU-only; use --device cpu')
+     algorithms=['sac','mbpo'] if algorithms is None else list(algorithms)
++    if policy_observation_mode is None:
++        if algorithms==['sac']:
++            from SAC_workspace.src.config.config import POLICY_OBSERVATION_MODE
++            policy_observation_mode=POLICY_OBSERVATION_MODE
++        else:
++            policy_observation_mode='geometry10'
+     if algorithms not in (['sac'],['sac','mbpo']):raise ValueError('Invalid algorithm selection')
+     if algorithms==['sac','mbpo'] and policy_observation_mode!='geometry10':raise ValueError('Paired MBPO requires Geometry10')
+     if algorithms==['sac'] and (model_epochs is not None or model_max_train_samples is not None):raise ValueError('MBPO model overrides are not applicable to standalone SAC')
+@@ -384,9 +390,12 @@
+     try:
+         with log.open('a',encoding='utf-8') as f:
+             f.write('\n--- managed invocation ---\n'); f.flush()
+             child_env=os.environ.copy()
++            # The frozen experiment, not the caller's shell, owns the policy mode.
++            # Paired experiments intentionally default to Geometry10.
++            child_env['PV_POLICY_OBSERVATION_MODE']=cfg.get('policy_observation_mode','geometry10')
+             if kind.startswith('train_') and cfg.get('training_runtime') is not None:
+                 child_env['PV_AUDIT_EXPECTED_RUNTIME']=digest(cfg['training_runtime'])
+                 child_env['PV_AUDIT_EXPECTED_DATASET']=canonical(cfg['dataset_identity'])
+                 from mbpo.audit_support import sha_file
+                 child_env['PV_AUDIT_EXPECTED_CONVERGENCE']=sha_file(root/'multirate_convergence.json')
+diff --git a/mbpo/audit_support.py b/mbpo/audit_support.py
+--- a/mbpo/audit_support.py
++++ b/mbpo/audit_support.py
+@@ -65,9 +65,12 @@
+                'SAC_workspace/src/representation/representation.py']
+     physics += ['mbpo/env/'+name+'.py' for name in ('__init__','baseline_contract','historical_weather','nsrdb_iotools','nsrdb_weather','pv_power_backend','pv_power_batch','simulation_clock','interval_physics','pv_tracking','pvlib_physics','stage_a_data_contract','stage_a_pv_tracking','trajectory_uncertainty')]
+     policy = physics + ['SB3_workspace/'+name+'.py' for name in ('__init__','env','replay','policy','workflow')] + ['SAC_workspace/src/agents/sac_agent.py', 'SAC_workspace/src/evaluation/evaluation.py', 'MBPO_workspace/src/evaluation.py', 'MBPO_workspace/src/ensemble_tools.py']
+-    config = ['SAC_workspace/src/config/config.py','MBPO_workspace/src/config.py']
+-    config += ['examples/config/pv_tracking/'+name for name in ('0.py','_nsrdb_base.py','conf_geometry10.py')]
+-    common = policy + config + ['mbpo/audit_support.py','mbpo/audit_release.py']
++    config = ['SAC_workspace/src/config/config.py','MBPO_workspace/src/config.py']
++    config += ['examples/config/pv_tracking/'+name for name in ('0.py','_nsrdb_base.py','conf_geometry10.py')]
++    # Physical convergence depends on resolved environment values, not the
++    # SAC-only policy-mode selector implemented in the config loader.
++    physical_config = [p for p in config if p != 'SAC_workspace/src/config/config.py']
++    common = policy + config + ['mbpo/audit_support.py','mbpo/audit_release.py']
+     if kind == 'training':
+         paths = common + ['SAC_workspace/src/training/trainer.py','SAC_workspace/src/training/replay_buffer.py',
+             'SAC_workspace/src/training/experiment_protocol.py','MBPO_workspace/src/trainer.py',
+@@ -75,7 +78,7 @@
+             'MBPO_workspace/workflows/08_monte_carlo_train.py','PV_experiments/core.py','PV_experiments/train.py',
+             'PostProcessing_MC_patch/tools/verify_mc_environment.py']
+     elif kind in ('physical','model','evaluation'):
+-        paths = (physics + config + ['mbpo/audit_support.py','mbpo/audit_release.py'] if kind=='physical' else common) + ['SAC_workspace/src/training/experiment_protocol.py']
++        paths = (physics + physical_config + ['mbpo/audit_support.py','mbpo/audit_release.py'] if kind=='physical' else common) + ['SAC_workspace/src/training/experiment_protocol.py']
+         if kind!='physical': paths += ['PV_experiments/evaluate.py']
+         if kind == 'model': paths += ['MBPO_workspace/src/dynamics.py','MBPO_workspace/src/replay.py',
+             'SAC_workspace/src/training/replay_buffer.py','MBPO_workspace/workflows/06_model_validation.py']
+@@ -83,9 +86,21 @@
+         else: paths += ['PostProcessing_MC_patch/tools/verify_mc_environment.py']
+     else: raise ValueError(kind)
+     # The active config loader reads 0.py as a literal, not an executable legacy runner.
+     versions = {}
+-    for name in ('numpy','pandas','torch','pvlib','gym','scipy','gymnasium','stable-baselines3'):
++    dependency_names = (('numpy','pandas','pvlib','gym','scipy') if kind=='physical'
++                        else ('numpy','pandas','torch','pvlib','gym','scipy','gymnasium','stable-baselines3'))
++    for name in dependency_names:
+         try: versions[name] = metadata.version(name)
+         except metadata.PackageNotFoundError: versions[name] = None
+-    return {'schema':1,'kind':kind,'python':list(sys.version_info[:3]),'dependencies':versions,
+-            'sources':{p:sha_file(root/p) for p in sorted(set(paths))}}
++    identity = {'schema':1,'kind':kind,'python':list(sys.version_info[:3]),'dependencies':versions,
++                'sources':{p:sha_file(root/p) for p in sorted(set(paths))}}
++    if kind=='physical':
++        # Preserve protection against real environment changes while excluding
++        # unrelated SAC policy selection and optimizer dependency changes.
++        from SAC_workspace.src.config.config import load_config
++        cfg = load_config(require_data=False)
++        identity['physical_configuration'] = {
++            'train_env': cfg.train_env,
++            'eval_env': cfg.eval_env,
++        }
++    return identity

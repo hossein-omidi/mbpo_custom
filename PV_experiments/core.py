@@ -162,12 +162,20 @@ def load_experiment(name:str,root:Path=PROJECT_ROOT):
 def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int | None=None,
     uncertainty_file:str | None=None, device:str='cpu',model_epochs:int | None=None,
     model_max_train_samples:int | None=None,root:Path=PROJECT_ROOT,dry_run:bool=False,
-    algorithms=None,policy_observation_mode='geometry10'):
+    algorithms=None,policy_observation_mode=None):
     require_repo(root)
     if device not in (None, 'cpu'):
         raise ValueError('Managed PV experiments are CPU-only; use --device cpu')
     algorithms=['sac','mbpo'] if algorithms is None else list(algorithms)
     if algorithms not in (['sac'],['sac','mbpo']):raise ValueError('Invalid algorithm selection')
+    if policy_observation_mode is None:
+        if algorithms == ['sac']:
+            # Keep the config module as the single source of truth for standalone SAC.
+            from SAC_workspace.src.config.config import POLICY_OBSERVATION_MODE
+            policy_observation_mode = POLICY_OBSERVATION_MODE
+        else:
+            # Paired MBPO remains locked to the physical Geometry10 contract.
+            policy_observation_mode = 'geometry10'
     if algorithms==['sac','mbpo'] and policy_observation_mode!='geometry10':raise ValueError('Paired MBPO requires Geometry10')
     if algorithms==['sac'] and (model_epochs is not None or model_max_train_samples is not None):raise ValueError('MBPO model overrides are not applicable to standalone SAC')
     path=config_path(name,root)

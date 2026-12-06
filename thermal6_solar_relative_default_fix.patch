@@ -1,0 +1,55 @@
+diff --git a/SAC_workspace/src/config/config.py b/SAC_workspace/src/config/config.py
+--- a/SAC_workspace/src/config/config.py
++++ b/SAC_workspace/src/config/config.py
+@@ -146,7 +146,8 @@
+ 
+ # Policy observation only; the physical simulator remains Geometry10.
+-# Preserve the default baseline. Select the composed experiment explicitly.
+-POLICY_OBSERVATION_MODE = os.environ.get('PV_POLICY_OBSERVATION_MODE', 'thermal6_ghi')
++# The primary standalone SAC experiment uses the validated solar-relative state.
++# Set PV_POLICY_OBSERVATION_MODE=thermal6_ghi to run the seven-feature baseline.
++POLICY_OBSERVATION_MODE = os.environ.get('PV_POLICY_OBSERVATION_MODE', 'thermal6_solar_relative')
+ 
+ # Optional experimental collection schedule; None preserves original IID training.
+ # Recommended paired experiment: dict(focus_episodes=100, rehearsal_episodes=150,
+diff --git a/PV_experiments/core.py b/PV_experiments/core.py
+--- a/PV_experiments/core.py
++++ b/PV_experiments/core.py
+@@ -162,12 +162,20 @@
+ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int | None=None,
+     uncertainty_file:str | None=None, device:str='cpu',model_epochs:int | None=None,
+     model_max_train_samples:int | None=None,root:Path=PROJECT_ROOT,dry_run:bool=False,
+-    algorithms=None,policy_observation_mode='geometry10'):
++    algorithms=None,policy_observation_mode=None):
+     require_repo(root)
+     if device not in (None, 'cpu'):
+         raise ValueError('Managed PV experiments are CPU-only; use --device cpu')
+     algorithms=['sac','mbpo'] if algorithms is None else list(algorithms)
+     if algorithms not in (['sac'],['sac','mbpo']):raise ValueError('Invalid algorithm selection')
++    if policy_observation_mode is None:
++        if algorithms == ['sac']:
++            # Keep the config module as the single source of truth for standalone SAC.
++            from SAC_workspace.src.config.config import POLICY_OBSERVATION_MODE
++            policy_observation_mode = POLICY_OBSERVATION_MODE
++        else:
++            # Paired MBPO remains locked to the physical Geometry10 contract.
++            policy_observation_mode = 'geometry10'
+     if algorithms==['sac','mbpo'] and policy_observation_mode!='geometry10':raise ValueError('Paired MBPO requires Geometry10')
+     if algorithms==['sac'] and (model_epochs is not None or model_max_train_samples is not None):raise ValueError('MBPO model overrides are not applicable to standalone SAC')
+     path=config_path(name,root)
+diff --git a/SB3_workspace/tests/test_thermal6_solar_relative_mode.py b/SB3_workspace/tests/test_thermal6_solar_relative_mode.py
+--- a/SB3_workspace/tests/test_thermal6_solar_relative_mode.py
++++ b/SB3_workspace/tests/test_thermal6_solar_relative_mode.py
+@@ -120,8 +120,11 @@
+     monkeypatch.setattr(core,'dependency_manifest_identity',lambda root:'test')
+     spec=tmp_path/'spec.json';spec.write_text('{"enabled": true}')
+     cfg=core.initialize_experiment('solar_test',seeds=[0],epochs=900,uncertainty_file=str(spec),
+-        algorithms=['sac'],policy_observation_mode=MODE,root=tmp_path,dry_run=True)
++        algorithms=['sac'],root=tmp_path,dry_run=True)
+     assert cfg['policy_observation_features']==list(policy_features(MODE)) and cfg['state_dim']==10
++    paired=core.initialize_experiment('paired_test',seeds=[0],epochs=900,uncertainty_file=str(spec),
++        algorithms=['sac','mbpo'],root=tmp_path,dry_run=True)
++    assert 'policy_observation_mode' not in paired  # paired default remains physical Geometry10
+     path=core.config_path('solar_test',tmp_path);path.parent.mkdir(parents=True)
+     core.atomic_json(path,cfg);core.atomic_json(path.parent/'uncertainty_spec.json',{'enabled':True})
+     assert core.load_experiment('solar_test',tmp_path)==cfg
