@@ -26,7 +26,13 @@ def read_dataset(cfg, split):
     from mbpo.env.stage_a_data_contract import nsrdb_dataset_fingerprint
     from mbpo.env.simulation_clock import CLOCK
     from SAC_workspace.src.training.experiment_protocol import build_scenario_protocol
+    from mbpo.env.stage_a_pv_tracking import ALBEDO_COLUMNS
+    from mbpo.geometry10 import IRRADIANCE_NORM
+    from pvlib.location import Location
 
+    # Diagnostic only: use the same site, true zenith and UTC grid as PVTrackingEnv.
+    site = cfg.sac.eval_env
+    location = Location(site['latitude'], site['longitude'], tz=site['tz'], altitude=site['altitude'])
     if build_scenario_protocol(cfg.sac.manifest, cfg.sac.protocol) != split:
         raise ValueError("Catalogue differs from frozen split")
     manifest = load_scenario_manifest(cfg.sac.manifest)
@@ -93,6 +99,17 @@ def read_dataset(cfg, split):
             clear_sky_kwh = integrate_boundary_samples(clear_sky, dt_h)
             clear_sky_ratio = ghi_kwh / clear_sky_kwh if clear_sky_kwh > 0 else np.nan
 
+        # Audit proposed observation channels on ORIGINAL NSRDB boundaries.
+        # Never use the closure residual to reconstruct/replace policy GHI.
+        zenith = finite(location.get_solarposition(boundary_grid)['zenith'])
+        closure = ghi_b - dhi_b - dni_b*np.maximum(np.cos(np.deg2rad(zenith)), 0.)
+        albedo_cols = [c for c in ALBEDO_COLUMNS if c in aligned_boundary.columns]
+        albedo = None
+        if albedo_cols:
+            a = finite(aligned_boundary[albedo_cols])
+            if np.any((a < 0.) | (a > 1.)) or not np.allclose(a, a[:, :1], rtol=0., atol=1e-8):
+                raise ValueError(f'Invalid or conflicting NSRDB albedo at {sid}')
+            albedo = a[:, 0]
         rows.append(dict(
             scenario_id=sid, source_year=year_id, month=date.month, day=date.day,
             season=season(date.month), role=lookup[sid],
@@ -100,6 +117,13 @@ def read_dataset(cfg, split):
             temperature_c=temperature_mean, wind_m_s=wind_mean,
             diffuse_fraction=dhi_kwh / ghi_kwh if ghi_kwh > 0 else np.nan,
             clearsky_ghi_ratio=clear_sky_ratio,
+            albedo_min=float(albedo.min()) if albedo is not None else np.nan,
+            albedo_max=float(albedo.max()) if albedo is not None else np.nan,
+            ghi_closure_rmse_wm2=float(np.sqrt(np.mean(closure**2))),
+            ghi_closure_max_abs_wm2=float(np.max(np.abs(closure))),
+            dni_above_norm_count=int(np.count_nonzero(dni_b > IRRADIANCE_NORM)),
+            dhi_above_norm_count=int(np.count_nonzero(dhi_b > IRRADIANCE_NORM)),
+            ghi_above_norm_count=int(np.count_nonzero(ghi_b > IRRADIANCE_NORM)),
         ))
         # Preserve the existing 195 post-action profile for the heatmap.
         profiles.append(ghi)
@@ -111,6 +135,21 @@ def read_dataset(cfg, split):
 
 def render_dataset(df,profiles,out,fingerprint):
     figs=Figures(out);save_csv(out,'historical_day_weather.csv',df)
+    # Model-design audit uses TRAIN only, never held-out outcomes.
+    train = df.loc[df.role=='train']
+    if train.empty:raise ValueError('Missing TRAIN data for observation audit')
+    available = train.albedo_min.notna() & train.albedo_max.notna()
+    write_json(out/'train_observation_input_audit.json',dict(
+        n_days=int(len(train)),n_boundaries=int(len(train)*CLOCK.periods),
+        days_with_albedo=int(available.sum()),
+        albedo_min=float(train.loc[available,'albedo_min'].min()) if available.any() else None,
+        albedo_max=float(train.loc[available,'albedo_max'].max()) if available.any() else None,
+        ghi_closure_rmse_wm2=float(np.sqrt(np.mean(train.ghi_closure_rmse_wm2**2))),
+        ghi_closure_max_abs_wm2=float(train.ghi_closure_max_abs_wm2.max()),
+        dni_above_norm_count=int(train.dni_above_norm_count.sum()),
+        dhi_above_norm_count=int(train.dhi_above_norm_count.sum()),
+        ghi_above_norm_count=int(train.ghi_above_norm_count.sum()),
+        note='Original unperturbed NSRDB boundaries, TRAIN only; counts are per episode boundary, not unique UTC samples. No threshold-based feature selection or physical model change. Missing albedo is not imputed.'))
     cover=df.groupby(['source_year','month','role']).size().rename('n_days').reset_index();save_csv(out,'scenario_coverage.csv',cover)
     fig,ax=plt.subplots(figsize=(9,4)); tab=cover.groupby(['month','role']).n_days.sum().unstack(fill_value=0);tab.plot.bar(stacked=True,ax=ax);ax.set(xlabel='Calendar month',ylabel='Historical scenarios');style(ax);figs.save(fig,'D01_split_coverage','Are seasonal conditions represented in each partition?','Actual catalogue counts, not probability estimates.','scenario_coverage.csv')
     monthly=[];fig,axes=plt.subplots(3,1,figsize=(9,8),sharex=True)

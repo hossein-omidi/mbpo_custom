@@ -76,7 +76,8 @@ class NativePolicy:
         state_dim = self.state_dim if state_dim is None else state_dim
         if observation_mode != "geometry10" and mbpo_kwargs is not None:
             raise ValueError("Thermal6-family modes do not support synthetic replay; MBPO remains Geometry10-only")
-        if env is not None and (env.observation_space.shape != (self.state_dim,) or
+        if env is not None and (getattr(env, 'observation_mode', 'geometry10') != observation_mode or
+                env.observation_space.shape != (self.state_dim,) or
                 not np.array_equal(env.observation_space.low, low) or
                 not np.array_equal(env.observation_space.high, high)):
             raise ValueError("Native environment and policy observation contracts differ")

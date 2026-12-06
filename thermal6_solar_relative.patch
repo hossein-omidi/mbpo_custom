@@ -1,0 +1,555 @@
+diff --git a/SB3_workspace/env.py b/SB3_workspace/env.py
+--- a/SB3_workspace/env.py
++++ b/SB3_workspace/env.py
+@@ -8,10 +8,13 @@
+ # Policy observation contracts. The physical simulator always keeps Geometry10.
+ THERMAL6 = 'thermal6'
+ THERMAL6_GHI = 'thermal6_ghi'
+-THERMAL6_DIFFUSE = 'thermal6_diffuse'
++THERMAL6_DIFFUSE = 'thermal6_diffuse'
++THERMAL6_SOLAR_RELATIVE = 'thermal6_solar_relative'
+ THERMAL6_FEATURES = ('dni_norm', 'dhi_norm', 'power_norm', 'panel_tilt_norm',
+                      'panel_azimuth_bounded_norm', 'cell_temperature_norm')
+-THERMAL6_GHI_FEATURES = THERMAL6_FEATURES + ('ghi_norm',)
++THERMAL6_GHI_FEATURES = THERMAL6_FEATURES + ('ghi_norm',)
++THERMAL6_SOLAR_RELATIVE_FEATURES = THERMAL6_GHI_FEATURES + (
++    'solar_up', 'solar_forward', 'solar_cross')
+ THERMAL6_DIFFUSE_FEATURES = (THERMAL6_GHI_FEATURES[0], 'diffuse_share_regularized', *THERMAL6_GHI_FEATURES[2:])
+ DIFFUSE_REGULARIZER_WM2 = 20.0
+ # Affine, invertible normalizations; neither temperature nor GHI is clipped.
+@@ -21,7 +24,9 @@
+ THERMAL6_LOW = np.array([0., 0., 0., 0., -1., -np.inf], dtype=np.float32)
+ THERMAL6_HIGH = np.array([1., 1., 1., 1., 1., np.inf], dtype=np.float32)
+ THERMAL6_GHI_LOW = np.array([0., 0., 0., 0., -1., -np.inf, 0.], dtype=np.float32)
+-THERMAL6_GHI_HIGH = np.array([1., 1., 1., 1., 1., np.inf, np.inf], dtype=np.float32)
++THERMAL6_GHI_HIGH = np.array([1., 1., 1., 1., 1., np.inf, np.inf], dtype=np.float32)
++THERMAL6_SOLAR_RELATIVE_LOW = np.r_[THERMAL6_GHI_LOW, [-1., -1., -1.]].astype(np.float32)
++THERMAL6_SOLAR_RELATIVE_HIGH = np.r_[THERMAL6_GHI_HIGH, [1., 1., 1.]].astype(np.float32)
+ 
+ 
+ def diffuse_share(dhi, ghi):
+@@ -34,13 +39,25 @@
+     return (dhi/scale)/(dhi/scale + ghi/scale + DIFFUSE_REGULARIZER_WM2/scale)
+ 
+ 
+-def policy_bounds(mode):
++def solar_relative_components(zenith_deg, solar_azimuth_deg, panel_azimuth_deg):
++    """Current ephemeris in the panel-azimuth frame; no optimal action or forecast."""
++    z, sun, panel = map(float, (zenith_deg, solar_azimuth_deg, panel_azimuth_deg))
++    if not np.isfinite([z, sun, panel]).all() or not 0. <= z <= 180.:
++        raise ValueError('Invalid solar-relative geometry')
++    z, delta = np.deg2rad([z, sun-panel])
++    return np.array([np.cos(z), np.sin(z)*np.cos(delta),
++                     np.sin(z)*np.sin(delta)], dtype=np.float32)
++
++
++def policy_bounds(mode):
+     if mode == 'geometry10':
+         return LOW, HIGH
+     if mode == THERMAL6:
+         return THERMAL6_LOW, THERMAL6_HIGH
+-    if mode in (THERMAL6_GHI, THERMAL6_DIFFUSE):
+-        return THERMAL6_GHI_LOW, THERMAL6_GHI_HIGH
++    if mode in (THERMAL6_GHI, THERMAL6_DIFFUSE):
++        return THERMAL6_GHI_LOW, THERMAL6_GHI_HIGH
++    if mode == THERMAL6_SOLAR_RELATIVE:
++        return THERMAL6_SOLAR_RELATIVE_LOW, THERMAL6_SOLAR_RELATIVE_HIGH
+     raise ValueError(f'Unknown policy observation mode: {mode!r}')
+ 
+ 
+@@ -51,8 +68,10 @@
+         return THERMAL6_FEATURES
+     if mode == THERMAL6_GHI:
+         return THERMAL6_GHI_FEATURES
+-    if mode == THERMAL6_DIFFUSE:
+-        return THERMAL6_DIFFUSE_FEATURES
++    if mode == THERMAL6_DIFFUSE:
++        return THERMAL6_DIFFUSE_FEATURES
++    if mode == THERMAL6_SOLAR_RELATIVE:
++        return THERMAL6_SOLAR_RELATIVE_FEATURES
+     raise ValueError(f'Unknown policy observation mode: {mode!r}')
+ 
+ 
+@@ -64,17 +83,20 @@
+     if x.ndim < 1 or x.shape[-1] != len(low) or not np.isfinite(x).all():
+         raise ValueError(f'Invalid {mode} observation shape or nonfinite value')
+     if np.any(x < low - 1e-5) or np.any(x > high + 1e-5):
+-        raise ValueError(f'{mode} observation outside bounds')
+-    return x
++        raise ValueError(f'{mode} observation outside bounds')
++    if mode == THERMAL6_SOLAR_RELATIVE and not np.allclose(
++            np.linalg.norm(x[..., 7:10], axis=-1), 1., rtol=0., atol=2e-5):
++        raise ValueError('Invalid solar-relative unit vector')
++    return x
+ 
+ 
+ def project_policy_observation(physical, observation, mode):
+     x = check_batch(observation)
+     if mode == 'geometry10':
+         return x
+-    if mode not in (THERMAL6, THERMAL6_GHI, THERMAL6_DIFFUSE) or x.shape != (STATE_DIM,):
++    if mode not in (THERMAL6, THERMAL6_GHI, THERMAL6_DIFFUSE, THERMAL6_SOLAR_RELATIVE) or x.shape != (STATE_DIM,):
+         raise ValueError(f'{mode} projection requires one current physical observation')
+-    from mbpo.geometry10 import AZIMUTH_CENTER_DEG, AZIMUTH_HALF_RANGE_DEG
++    from mbpo.geometry10 import AZIMUTH_CENTER_DEG, AZIMUTH_HALF_RANGE_DEG, azimuth
+     base = physical.unwrapped
+     if getattr(base, 'power_model', None) != 'pvwatts_sapm':
+         raise ValueError('Thermal6-family modes require the physical PVWatts/SAPM backend')
+@@ -84,10 +106,11 @@
+         raise ValueError('Thermal6-family modes require finite current-boundary cell temperature')
+     if not np.isclose(float(result.power_w), float(x[2])*POWER_NORM, rtol=2e-6, atol=2e-4):
+         raise ValueError('Cell temperature and boundary power are not synchronized')
+-    az = (float(decode_panel_azimuth(x[PANEL_AZ])) - AZIMUTH_CENTER_DEG) / AZIMUTH_HALF_RANGE_DEG
++    panel_azimuth = float(decode_panel_azimuth(x[PANEL_AZ]))
++    az = (panel_azimuth - AZIMUTH_CENTER_DEG) / AZIMUTH_HALF_RANGE_DEG
+     values = [*x[:4], az, (float(temp)-THERMAL6_TEMP_OFFSET_C)/THERMAL6_TEMP_SCALE_C]
+-    if mode in (THERMAL6_GHI, THERMAL6_DIFFUSE):
+-        current_weather = getattr(base, '_current_weather', None)
++    if mode in (THERMAL6_GHI, THERMAL6_DIFFUSE, THERMAL6_SOLAR_RELATIVE):
++        current_weather = getattr(base, '_current_weather', None)
+         if not callable(current_weather):
+             raise ValueError('Thermal6+GHI requires the current synchronized NSRDB weather row')
+         weather = current_weather()
+@@ -110,8 +133,21 @@
+             # observation. The inherited DNI/DHI normalization saturates at one;
+             # the composed feature itself uses the actual weather value.
+             if not np.isclose(x[1], min(dhi/IRRADIANCE_NORM, 1.0), rtol=2e-6, atol=1e-7):
+-                raise ValueError('Current DHI is not synchronized with physical observation')
+-    return check_policy_observation(np.asarray(values, dtype=np.float32), mode)
++                raise ValueError('Current DHI is not synchronized with physical observation')
++        if mode == THERMAL6_SOLAR_RELATIVE:
++            # Keep the first seven inputs identical to Thermal6+GHI. Check that
++            # weather and physical observation refer to the same decision row.
++            for k, field in enumerate(('dni', 'dhi')):
++                try:
++                    raw = float(weather[field])
++                except (KeyError, TypeError, ValueError) as exc:
++                    raise ValueError(f'Missing or invalid current {field.upper()}') from exc
++                if not np.isfinite(raw) or raw < 0. or not np.isclose(
++                        x[k], min(raw/IRRADIANCE_NORM, 1.), rtol=2e-6, atol=1e-7):
++                    raise ValueError(f'Current {field.upper()} is not synchronized with physical observation')
++            values.extend(solar_relative_components(
++                float(x[6])*180., float(azimuth(x[7:9])), panel_azimuth))
++    return check_policy_observation(np.asarray(values, dtype=np.float32), mode)
+ 
+ 
+ def observation_for_policy(policy, physical, observation):
+@@ -258,13 +294,13 @@
+         if self.block_schedule is not None and self.terminal:
+             self.completed_episodes += 1
+         policy_obs = project_policy_observation(self.physical, obs, self.observation_mode)
+-        if self.observation_mode in (THERMAL6, THERMAL6_GHI, THERMAL6_DIFFUSE):
++        if self.observation_mode in (THERMAL6, THERMAL6_GHI, THERMAL6_DIFFUSE, THERMAL6_SOLAR_RELATIVE):
+             temp = info.get("cell_temperature_c")
+             if (temp is None or not np.isfinite(temp) or not np.isclose(
+                     policy_obs[5], (float(temp)-THERMAL6_TEMP_OFFSET_C)/THERMAL6_TEMP_SCALE_C,
+                     rtol=2e-6, atol=1e-6)):
+                 raise RuntimeError("Thermal6 next observation disagrees with boundary temperature metadata")
+-        if self.observation_mode in (THERMAL6_GHI, THERMAL6_DIFFUSE):
++        if self.observation_mode in (THERMAL6_GHI, THERMAL6_DIFFUSE, THERMAL6_SOLAR_RELATIVE):
+             ghi = info.get("ghi_wm2")
+             if (ghi is None or not np.isfinite(ghi) or ghi < 0.0 or not np.isclose(
+                     policy_obs[6], float(ghi)/THERMAL6_GHI_NORM,
+@@ -277,7 +313,19 @@
+                 raise RuntimeError('Missing or invalid boundary diffuse composition metadata') from exc
+             if not np.isclose(policy_obs[1], expected, rtol=2e-6, atol=1e-7):
+                 raise RuntimeError('Diffuse composition disagrees with boundary weather metadata')
+-        return policy_obs, float(reward), self.terminal, False, info
++        if self.observation_mode == THERMAL6_SOLAR_RELATIVE:
++            try:
++                expected = solar_relative_components(info['solar_zenith_deg'],
++                    info['solar_azimuth_deg'], info['azimuth'])
++                from mbpo.geometry10 import AZIMUTH_CENTER_DEG, AZIMUTH_HALF_RANGE_DEG
++                expected_pose = [float(info['tilt'])/90.,
++                    (float(info['azimuth'])-AZIMUTH_CENTER_DEG)/AZIMUTH_HALF_RANGE_DEG]
++            except (KeyError, TypeError, ValueError) as exc:
++                raise RuntimeError('Missing or invalid solar-relative boundary metadata') from exc
++            if (not np.allclose(policy_obs[7:10], expected, rtol=0., atol=2e-6)
++                    or not np.allclose(policy_obs[3:5], expected_pose, rtol=0., atol=2e-6)):
++                raise RuntimeError('Solar-relative observation disagrees with boundary geometry')
++        return policy_obs, float(reward), self.terminal, False, info
+ 
+     def close(self):
+         # The existing experiment manager owns physical-environment lifetime.
+diff --git a/SB3_workspace/policy.py b/SB3_workspace/policy.py
+--- a/SB3_workspace/policy.py
++++ b/SB3_workspace/policy.py
+@@ -76,7 +76,8 @@
+         state_dim = self.state_dim if state_dim is None else state_dim
+         if observation_mode != "geometry10" and mbpo_kwargs is not None:
+             raise ValueError("Thermal6-family modes do not support synthetic replay; MBPO remains Geometry10-only")
+-        if env is not None and (env.observation_space.shape != (self.state_dim,) or
++        if env is not None and (getattr(env, 'observation_mode', 'geometry10') != observation_mode or
++                env.observation_space.shape != (self.state_dim,) or
+                 not np.array_equal(env.observation_space.low, low) or
+                 not np.array_equal(env.observation_space.high, high)):
+             raise ValueError("Native environment and policy observation contracts differ")
+diff --git a/SAC_workspace/src/config/config.py b/SAC_workspace/src/config/config.py
+--- a/SAC_workspace/src/config/config.py
++++ b/SAC_workspace/src/config/config.py
+@@ -248,13 +248,13 @@
+             'lr': 3e-4, 'alpha_init': 1.0, 'target_entropy': -2.0,
+             'min_alpha': None, 'training_backend': 'geometry10_sb3_native_multirate_v1',
+             'eval_interval': 50, 'checkpoint_interval': 50}
+-    if POLICY_OBSERVATION_MODE not in ('geometry10', 'thermal6', 'thermal6_ghi', 'thermal6_diffuse'):
++    if POLICY_OBSERVATION_MODE not in ('geometry10', 'thermal6', 'thermal6_ghi', 'thermal6_diffuse', 'thermal6_solar_relative'):
+         raise ValueError('Unknown policy observation mode')
+-    if POLICY_OBSERVATION_MODE in ('thermal6', 'thermal6_ghi', 'thermal6_diffuse'):
++    if POLICY_OBSERVATION_MODE in ('thermal6', 'thermal6_ghi', 'thermal6_diffuse', 'thermal6_solar_relative'):
+         if power_model != 'pvwatts_sapm':
+             raise ValueError('Thermal6-family modes require PVWatts/SAPM')
+         algo['policy_observation_mode'] = POLICY_OBSERVATION_MODE
+-    if POLICY_OBSERVATION_MODE in ('thermal6_ghi', 'thermal6_diffuse'):
++    if POLICY_OBSERVATION_MODE in ('thermal6_ghi', 'thermal6_diffuse', 'thermal6_solar_relative'):
+         for env_name, env in (('training', nsrdb), ('evaluation', eval_env)):
+             if env.get('weather_source') != 'nsrdb_multiyear':
+                 raise ValueError(
+diff --git a/PV_experiments/core.py b/PV_experiments/core.py
+--- a/PV_experiments/core.py
++++ b/PV_experiments/core.py
+@@ -143,7 +143,7 @@
+     if algorithms==['sac']:
+         from SB3_workspace.env import policy_features
+         mode=cfg.get('policy_observation_mode')
+-        if mode not in ('geometry10','thermal6','thermal6_ghi','thermal6_diffuse') or cfg.get('policy_observation_features')!=list(policy_features(mode)):
++        if cfg.get('policy_observation_features')!=list(policy_features(mode)):
+             raise ValueError('Invalid frozen SAC policy feature contract')
+     if sorted(cfg.get('seeds',[]))!=cfg.get('seeds') or not cfg['seeds']:
+         raise ValueError('Invalid experiment seed plan')
+diff --git a/geometry10_block_schedule_v2/evaluate_retention.py b/geometry10_block_schedule_v2/evaluate_retention.py
+--- a/geometry10_block_schedule_v2/evaluate_retention.py
++++ b/geometry10_block_schedule_v2/evaluate_retention.py
+@@ -15,7 +15,7 @@
+ def main():
+     p=argparse.ArgumentParser(description=__doc__)
+     group=p.add_mutually_exclusive_group(required=True)
+-    group.add_argument('--name',help='Completed paired managed experiment')
++    group.add_argument('--name',help='Completed managed paired or standalone SAC experiment')
+     group.add_argument('--run',type=Path,help='Completed sealed standalone SAC run')
+     p.add_argument('--seed',type=int,help='Defaults to 0 for paired runs; inferred for standalone SAC')
+     p.add_argument('--days',nargs='+',help='Explicit encountered focus days; default first three')
+@@ -29,19 +29,26 @@
+     sys.path.insert(0,str(Path.cwd()))
+     import torch
+     import numpy as np
+-    from PV_experiments.core import load_experiment, verify_pair, run_path, read_json, uncertainty_path
++    from PV_experiments.core import PROJECT_ROOT, load_experiment, verify_pair, run_path, read_json, uncertainty_path
+     from SAC_workspace.src.training.experiment_protocol import DayBlockSchedule,build_scenario_protocol
+     from MBPO_workspace.src.config import load_config
+     from SAC_workspace.src.environment.environment import SACEnvironment
+     from PV_experiments.single_day import evaluate,assert_pair,write_csv
+     from PV_experiments.representation.common import new_output
+-    from mbpo.audit_support import expected_steps,sha_file
++    from mbpo.audit_support import expected_steps,sha_file,runtime_identity
+     from mbpo.audit_release import check_snapshot
+     loader=importlib.import_module('MBPO_workspace.workflows.09_monte_carlo_evaluate').load_policy
+     if a.run is None:
+         a.seed=0 if a.seed is None else a.seed
+-        cfg=load_experiment(a.name);split=verify_pair(cfg,a.seed)
+-        run_dirs={alg:run_path(cfg,alg,a.seed) for alg in ('sac','mbpo')}
++        cfg=load_experiment(a.name)
++        if cfg.get('algorithms')==['sac']:
++            from PV_experiments.standalone_sac import verify_seed
++            if a.seed not in cfg['seeds']:raise ValueError('Seed is not in frozen experiment')
++            run,_,split=verify_seed(cfg,a.seed,PROJECT_ROOT)
++            run_dirs={'sac':run}
++        else:
++            split=verify_pair(cfg,a.seed)
++            run_dirs={alg:run_path(cfg,alg,a.seed) for alg in ('sac','mbpo')}
+         spec=read_json(uncertainty_path(cfg))
+     else:
+         from PV_experiments.scientific_checks import verify_completed_run
+@@ -49,8 +56,10 @@
+         run=a.run.resolve();meta=read_json(run/'run_metadata.json')
+         if meta.get('algorithm')!='sac' or meta.get('run_schema')!=3:
+             raise ValueError('Standalone retention requires a native schema-3 SAC run')
+-        verify_completed_run(run,meta)
+-        seed=int(meta['seed'])
++        verify_completed_run(run,meta)
++        if read_json(run/'training_identity.json')['runtime']!=runtime_identity(PROJECT_ROOT):
++            raise ValueError('Use the exact original training sources and dependencies')
++        seed=int(meta['seed'])
+         if a.seed is not None and a.seed!=seed:raise ValueError('Seed differs from standalone run')
+         a.seed=seed;cfg=dict(epochs=int(meta['final_epoch']))
+         if meta['final_env_steps']!=cfg['epochs']*int(meta['horizon']):raise ValueError('Invalid final interaction count')
+@@ -94,8 +103,12 @@
+                 if meta['training_output_sha256'][str(path.relative_to(run))]!=digest:raise ValueError('Snapshot seal mismatch')
+                 check_snapshot(path,alg,a.seed,epoch,epoch*int(meta['horizon']),int(history[epoch-1]['updates']),meta['config_sha256'],split['protocol_sha256'],meta['resolved_mdp_sha256'])
+                 snap=torch.load(path,map_location='cpu',weights_only=False)
+-                if sha_file(path)!=digest:raise ValueError('Snapshot changed during read')
+-                agent.actor.load_state_dict(snap['actor_state_dict'],strict=True);agent.actor.eval()
++                if sha_file(path)!=digest:raise ValueError('Snapshot changed during read')
++                mode=getattr(agent,'observation_mode','geometry10')
++                if (snap['metadata'].get('policy_observation_mode','geometry10')!=mode or
++                        snap['metadata'].get('policy_state_dim',snap['metadata']['state_dim'])!=agent.state_dim):
++                    raise ValueError('Snapshot policy mode or dimension differs from loaded controller')
++                agent.actor.load_state_dict(snap['actor_state_dict'],strict=True);agent.actor.eval()
+                 sources[alg][str(epoch)]=digest
+                 for sid in days:
+                     result=evaluate(env,agent,sid,draw,'sac')[0] # same deterministic actor interface for both algorithms
+diff --git a/PV_experiments/standalone_sac.py b/PV_experiments/standalone_sac.py
+--- a/PV_experiments/standalone_sac.py
++++ b/PV_experiments/standalone_sac.py
+@@ -209,7 +209,27 @@
+     paths.sort(key=lambda p:(p['scenario_id']!=day,p['seed'],p['scenario_id'],p['method']))
+     plot_results(paths,out,methods=tuple(mapping.values()),power_label='Interval-mean power (W)',sample_label='weather draw')
+     save_csv(out,'diffuse_motion_by_day_draw.csv',daily[['scenario_id','draw','method','net_kwh','movement_kwh','tilt_travel_deg','azimuth_travel_deg','diffuse_steps','diffuse_tilt_travel_deg','diffuse_azimuth_travel_deg','diffuse_tilt_reversals','diffuse_azimuth_reversals']])
+-    atomic_json(out/'trajectory_selection.json',dict(scenario_id=day,draw=0,selection='Maximum daylight sum(DHI)/sum(GHI), based on weather only; not selected by policy performance',diffuse_fraction=ratios[day],motion_definition='Decision GHI >= 20 W/m2 and DHI >= 0.8*GHI; consecutive diffuse decisions with opposite executed travel >= 1 degree in each interval; descriptive thresholds, not a control rule'))
++    atomic_json(out/'trajectory_selection.json',dict(scenario_id=day,draw=0,selection='Maximum daylight sum(DHI)/sum(GHI), based on weather only; not selected by policy performance',diffuse_fraction=ratios[day],motion_definition='Decision GHI >= 20 W/m2 and DHI >= 0.8*GHI; consecutive diffuse decisions with opposite executed travel >= 1 degree in each interval; descriptive thresholds, not a control rule'))
++    # Cloud-response diagnostics from the sealed draw-zero trajectories only.
++    # Classify using decision-boundary measurements, not future irradiance.
++    import numpy as np
++    t = trace.copy()
++    g = t.decision_ghi_wm2.to_numpy(float); d = t.decision_dhi_wm2.to_numpy(float)
++    t['regime'] = np.select([g < 20., d >= .8*g, d <= .2*g],
++        ['low_light', 'diffuse_dominant', 'low_diffuse_fraction'], default='mixed')
++    t['decision_tilt_deg'] = t.tilt_deg - t.delta_tilt_deg
++    t['tilt_travel_deg'] = t.delta_tilt_deg.abs()
++    t['azimuth_travel_deg'] = t.delta_azimuth_deg.abs()
++    grouped = t.groupby(['scenario_id','method','regime'],sort=True).agg(
++        n_steps=('step','size'),mean_decision_tilt_deg=('decision_tilt_deg','mean'),
++        mean_end_tilt_deg=('tilt_deg','mean'),tilt_travel_deg=('tilt_travel_deg','sum'),
++        azimuth_travel_deg=('azimuth_travel_deg','sum'),gross_kwh=('gross_kwh','sum'),
++        movement_kwh=('movement_kwh','sum'),net_kwh=('net_kwh','sum')).reset_index()
++    grouped.insert(1,'draw',0)
++    save_csv(out,'cloud_response_draw0.csv',grouped)
++    atomic_json(out/'cloud_response_definition.json',dict(draw=0,
++        regime='GHI < 20: low light; otherwise DHI/GHI >= 0.8: diffuse dominant; <= 0.2: low diffuse fraction; else mixed',
++        note='Descriptive decision-boundary regimes, not calibrated cloud labels or controller rules. End tilt and interval reward belong to the ensuing action. Other draws are represented in diffuse_motion_by_day_draw.csv.'))
+ 
+ 
+ def represent_managed(args,cfg,seeds,root):
+diff --git a/SB3_workspace/tests/test_thermal6_solar_relative_mode.py b/SB3_workspace/tests/test_thermal6_solar_relative_mode.py
+new file mode 100644
+--- /dev/null
++++ b/SB3_workspace/tests/test_thermal6_solar_relative_mode.py
+@@ -0,0 +1,130 @@
++"""Ten-input policy projection, synchronized replay and mode isolation."""
++from types import SimpleNamespace
++import numpy as np
++import pytest
++from mbpo.geometry10 import build, decode_panel_azimuth, solar_features, PANEL_AZ
++from SB3_workspace.env import (THERMAL6_SOLAR_RELATIVE as MODE, THERMAL6_GHI,
++    THERMAL6_DIFFUSE, PVEnv, policy_bounds, policy_features, check_policy_observation,
++    project_policy_observation, solar_relative_components)
++from SB3_workspace.policy import NativePolicy
++from SB3_workspace.tests.test_thermal6_ghi_mode import PhysicalGHI
++
++
++def test_geometry_unit_vector_alignment_and_wrap():
++    for z in (0., 30., 90., 120., 180.):
++        for sun in (0., 45., 179., 359.999):
++            for panel in (45., 180., 315.):
++                u = solar_relative_components(z, sun, panel)
++                np.testing.assert_allclose(np.linalg.norm(u), 1., atol=1e-6)
++                np.testing.assert_allclose(u, solar_relative_components(z, sun+360., panel), atol=1e-6)
++                for tilt in (0., 30., 90.):
++                    zr, br, dr = np.deg2rad([z, tilt, sun-panel])
++                    expected = np.cos(zr)*np.cos(br)+np.sin(zr)*np.sin(br)*np.cos(dr)
++                    assert u[0]*np.cos(br)+u[1]*np.sin(br) == pytest.approx(expected, abs=1e-6)
++    np.testing.assert_allclose(solar_relative_components(90, 90, 180), [0,0,-1], atol=1e-6)
++    np.testing.assert_allclose(solar_relative_components(90, 270, 180), [0,0,1], atol=1e-6)
++    assert solar_relative_components(120, 0, 180)[0] < 0
++
++
++def test_projection_retains_baseline_and_has_no_clock_or_dni_division():
++    base = SimpleNamespace(power_model='pvwatts_sapm',
++        _last_power_result=SimpleNamespace(power_w=100., cell_temperature_c=45.),
++        _current_weather=lambda: {'dni':0., 'dhi':250., 'ghi':250.})
++    physical = SimpleNamespace(unwrapped=base)
++    x = build(0,250,100,30,180,60,90,1.)
++    y = project_policy_observation(physical,x,MODE)
++    assert y.shape == (10,) and y.dtype == np.float32
++    assert policy_features(MODE) == policy_features(THERMAL6_GHI)+('solar_up','solar_forward','solar_cross')
++    np.testing.assert_array_equal(y[:7],project_policy_observation(physical,x,THERMAL6_GHI))
++    np.testing.assert_allclose(y[7:], [.5,0,-np.sqrt(3)/2], atol=1e-6)
++    assert len(policy_bounds(MODE)[0]) == 10
++    x[-1] = 0.
++    np.testing.assert_array_equal(y,project_policy_observation(physical,x,MODE))
++    invalid=y.copy();invalid[7:]=0.
++    with pytest.raises(ValueError,match='unit vector'):check_policy_observation(invalid,MODE)
++    base._current_weather=lambda: {'dni':0., 'dhi':260., 'ghi':250.}
++    with pytest.raises(ValueError,match='DHI.*synchronized'):project_policy_observation(physical,x,MODE)
++    base._current_weather=lambda: {'dni':0., 'dhi':250., 'ghi':-1.}
++    with pytest.raises(ValueError,match='GHI'):project_policy_observation(physical,x,MODE)
++
++
++class PhysicalSolar(PhysicalGHI):
++    """Existing native test fixture with changing current ephemeris metadata."""
++    def _current_weather(self):
++        return {'dni':100., 'dhi':40., 'ghi':float(self.ghi)}
++
++    def step(self, action):
++        state,reward,done,info=super().step(action)
++        z,sun=70.+self.i,100.+self.i
++        state[6:9]=solar_features(z,sun)
++        self.state=state.copy()
++        return state,reward,done,dict(info,solar_zenith_deg=z,solar_azimuth_deg=sun,
++            tilt=float(state[3])*90.,azimuth=float(decode_panel_azimuth(state[PANEL_AZ])))
++
++
++def test_native_actor_critic_terminal_replay_and_cross_mode_rejection():
++    env=PVEnv(PhysicalSolar(),observation_mode=MODE)
++    initial,_=env.reset()
++    assert initial.shape==(10,) and env.physical.observation_space.shape==(10,)
++    assert env.action_space.shape==(2,)
++    agent=NativePolicy(env=env,observation_mode=MODE,hidden_sizes=(8,8),
++        replay_size=32,start_steps=2,batch_size=2,updates_per_step=1)
++    assert agent.model.actor.latent_pi[0].in_features==10
++    for critic in agent.model.critic.q_networks:
++        assert critic[0].in_features==12
++    agent.model.learn(total_timesteps=3,reset_num_timesteps=False)
++    rb=agent.model.replay_buffer
++    assert rb.size()==3 and rb.observations.shape[-1]==10 and rb.actions.shape[-1]==2
++    assert rb.next_observations.shape==rb.observations.shape
++    terminal=rb.next_observations[2,0]
++    assert terminal[6]==pytest.approx(830/2000)
++    expected=solar_relative_components(73.,103.,180.+135.*float(terminal[4]))
++    np.testing.assert_allclose(terminal[7:],expected,atol=2e-6)
++    assert rb.dones[2,0] and agent.updates==1
++    archive=agent.state_dict();replay=agent.replay_state()
++    restored=NativePolicy(observation_mode=MODE,hidden_sizes=(8,8))
++    restored.load_state_dict(archive);restored.load_replay_state(replay)
++    np.testing.assert_array_equal(restored.model.replay_buffer.next_observations[2,0],terminal)
++    legacy=NativePolicy(observation_mode='geometry10',hidden_sizes=(8,8))
++    with pytest.raises(ValueError,match='Incompatible'):legacy.load_state_dict(archive)
++    with pytest.raises(ValueError,match='observation mode'):legacy.load_replay_state(replay)
++    with pytest.raises(ValueError,match='synthetic replay'):NativePolicy(env=env,observation_mode=MODE,mbpo_kwargs={})
++    # The existing raw/composed 7D modes have identical Box bounds; reject
++    # mismatched semantics even when the dimensions and bounds are identical.
++    raw=PVEnv(PhysicalGHI(),observation_mode=THERMAL6_GHI)
++    with pytest.raises(ValueError,match='contracts differ'):NativePolicy(env=raw,observation_mode=THERMAL6_DIFFUSE)
++
++
++def test_step_detects_stale_geometry():
++    class Bad(PhysicalSolar):
++        def step(self, action):
++            state,reward,done,info=super().step(action)
++            info['solar_azimuth_deg']+=10.
++            return state,reward,done,info
++    env=PVEnv(Bad(),observation_mode=MODE);env.reset()
++    with pytest.raises(RuntimeError,match='boundary geometry'):env.step(np.zeros(2,dtype=np.float32))
++
++
++def test_config_and_manager_preserve_physics_and_schedule(monkeypatch,tmp_path):
++    from SAC_workspace.src.config import config
++    from PV_experiments import core
++    monkeypatch.setattr(config,'POLICY_OBSERVATION_MODE',THERMAL6_GHI)
++    old=config.load_config(require_data=False)
++    monkeypatch.setattr(config,'POLICY_OBSERVATION_MODE',MODE)
++    new=config.load_config(require_data=False)
++    assert old.train_env==new.train_env and old.eval_env==new.eval_env and old.protocol==new.protocol
++    a,b=dict(old.algo),dict(new.algo)
++    assert a.pop('policy_observation_mode')==THERMAL6_GHI and b.pop('policy_observation_mode')==MODE
++    assert a==b
++    # Exercise the actual manifest schema, without requiring the NSRDB files.
++    monkeypatch.setattr(core,'require_repo',lambda root:None)
++    monkeypatch.setattr(core,'dependency_manifest_identity',lambda root:'test')
++    spec=tmp_path/'spec.json';spec.write_text('{"enabled": true}')
++    cfg=core.initialize_experiment('solar_test',seeds=[0],epochs=900,uncertainty_file=str(spec),
++        algorithms=['sac'],policy_observation_mode=MODE,root=tmp_path,dry_run=True)
++    assert cfg['policy_observation_features']==list(policy_features(MODE)) and cfg['state_dim']==10
++    path=core.config_path('solar_test',tmp_path);path.parent.mkdir(parents=True)
++    core.atomic_json(path,cfg);core.atomic_json(path.parent/'uncertainty_spec.json',{'enabled':True})
++    assert core.load_experiment('solar_test',tmp_path)==cfg
++    cfg['policy_observation_features'][-1]='wrong';core.atomic_json(path,cfg)
++    with pytest.raises(ValueError,match='feature contract'):core.load_experiment('solar_test',tmp_path)
+diff --git a/PV_experiments/representation/dataset.py b/PV_experiments/representation/dataset.py
+--- a/PV_experiments/representation/dataset.py
++++ b/PV_experiments/representation/dataset.py
+@@ -25,9 +25,15 @@
+         resample_weather_to_episode_times, scenario_episode_date)
+     from mbpo.env.stage_a_data_contract import nsrdb_dataset_fingerprint
+     from mbpo.env.simulation_clock import CLOCK
+-    from SAC_workspace.src.training.experiment_protocol import build_scenario_protocol
+-
+-    if build_scenario_protocol(cfg.sac.manifest, cfg.sac.protocol) != split:
++    from SAC_workspace.src.training.experiment_protocol import build_scenario_protocol
++    from mbpo.env.stage_a_pv_tracking import ALBEDO_COLUMNS
++    from mbpo.geometry10 import IRRADIANCE_NORM
++    from pvlib.location import Location
++
++    # Diagnostic only: use the same site, true zenith and UTC grid as PVTrackingEnv.
++    site = cfg.sac.eval_env
++    location = Location(site['latitude'], site['longitude'], tz=site['tz'], altitude=site['altitude'])
++    if build_scenario_protocol(cfg.sac.manifest, cfg.sac.protocol) != split:
+         raise ValueError("Catalogue differs from frozen split")
+     manifest = load_scenario_manifest(cfg.sac.manifest)
+     cache = NsrdbYearCache(manifest)
+@@ -93,14 +99,32 @@
+             clear_sky_kwh = integrate_boundary_samples(clear_sky, dt_h)
+             clear_sky_ratio = ghi_kwh / clear_sky_kwh if clear_sky_kwh > 0 else np.nan
+ 
+-        rows.append(dict(
+-            scenario_id=sid, source_year=year_id, month=date.month, day=date.day,
++        # Audit proposed observation channels on ORIGINAL NSRDB boundaries.
++        # Never use the closure residual to reconstruct/replace policy GHI.
++        zenith = finite(location.get_solarposition(boundary_grid)['zenith'])
++        closure = ghi_b - dhi_b - dni_b*np.maximum(np.cos(np.deg2rad(zenith)), 0.)
++        albedo_cols = [c for c in ALBEDO_COLUMNS if c in aligned_boundary.columns]
++        albedo = None
++        if albedo_cols:
++            a = finite(aligned_boundary[albedo_cols])
++            if np.any((a < 0.) | (a > 1.)) or not np.allclose(a, a[:, :1], rtol=0., atol=1e-8):
++                raise ValueError(f'Invalid or conflicting NSRDB albedo at {sid}')
++            albedo = a[:, 0]
++        rows.append(dict(
++            scenario_id=sid, source_year=year_id, month=date.month, day=date.day,
+             season=season(date.month), role=lookup[sid],
+             ghi_kwh_m2=ghi_kwh, dni_kwh_m2=dni_kwh, dhi_kwh_m2=dhi_kwh,
+             temperature_c=temperature_mean, wind_m_s=wind_mean,
+             diffuse_fraction=dhi_kwh / ghi_kwh if ghi_kwh > 0 else np.nan,
+-            clearsky_ghi_ratio=clear_sky_ratio,
+-        ))
++            clearsky_ghi_ratio=clear_sky_ratio,
++            albedo_min=float(albedo.min()) if albedo is not None else np.nan,
++            albedo_max=float(albedo.max()) if albedo is not None else np.nan,
++            ghi_closure_rmse_wm2=float(np.sqrt(np.mean(closure**2))),
++            ghi_closure_max_abs_wm2=float(np.max(np.abs(closure))),
++            dni_above_norm_count=int(np.count_nonzero(dni_b > IRRADIANCE_NORM)),
++            dhi_above_norm_count=int(np.count_nonzero(dhi_b > IRRADIANCE_NORM)),
++            ghi_above_norm_count=int(np.count_nonzero(ghi_b > IRRADIANCE_NORM)),
++        ))
+         # Preserve the existing 195 post-action profile for the heatmap.
+         profiles.append(ghi)
+ 
+@@ -110,7 +134,22 @@
+     return df, np.asarray(profiles), nsrdb_dataset_fingerprint(cfg.sac.manifest)
+ 
+ def render_dataset(df,profiles,out,fingerprint):
+-    figs=Figures(out);save_csv(out,'historical_day_weather.csv',df)
++    figs=Figures(out);save_csv(out,'historical_day_weather.csv',df)
++    # Model-design audit uses TRAIN only, never held-out outcomes.
++    train = df.loc[df.role=='train']
++    if train.empty:raise ValueError('Missing TRAIN data for observation audit')
++    available = train.albedo_min.notna() & train.albedo_max.notna()
++    write_json(out/'train_observation_input_audit.json',dict(
++        n_days=int(len(train)),n_boundaries=int(len(train)*CLOCK.periods),
++        days_with_albedo=int(available.sum()),
++        albedo_min=float(train.loc[available,'albedo_min'].min()) if available.any() else None,
++        albedo_max=float(train.loc[available,'albedo_max'].max()) if available.any() else None,
++        ghi_closure_rmse_wm2=float(np.sqrt(np.mean(train.ghi_closure_rmse_wm2**2))),
++        ghi_closure_max_abs_wm2=float(train.ghi_closure_max_abs_wm2.max()),
++        dni_above_norm_count=int(train.dni_above_norm_count.sum()),
++        dhi_above_norm_count=int(train.dhi_above_norm_count.sum()),
++        ghi_above_norm_count=int(train.ghi_above_norm_count.sum()),
++        note='Original unperturbed NSRDB boundaries, TRAIN only; counts are per episode boundary, not unique UTC samples. No threshold-based feature selection or physical model change. Missing albedo is not imputed.'))
+     cover=df.groupby(['source_year','month','role']).size().rename('n_days').reset_index();save_csv(out,'scenario_coverage.csv',cover)
+     fig,ax=plt.subplots(figsize=(9,4)); tab=cover.groupby(['month','role']).n_days.sum().unstack(fill_value=0);tab.plot.bar(stacked=True,ax=ax);ax.set(xlabel='Calendar month',ylabel='Historical scenarios');style(ax);figs.save(fig,'D01_split_coverage','Are seasonal conditions represented in each partition?','Actual catalogue counts, not probability estimates.','scenario_coverage.csv')
+     monthly=[];fig,axes=plt.subplots(3,1,figsize=(9,8),sharex=True)
+diff --git a/SAC_workspace/tests/test_standalone_sac_reporting.py b/SAC_workspace/tests/test_standalone_sac_reporting.py
+--- a/SAC_workspace/tests/test_standalone_sac_reporting.py
++++ b/SAC_workspace/tests/test_standalone_sac_reporting.py
+@@ -39,5 +39,10 @@
+ def test_standalone_representation_reuses_sac_plotter(tmp_path):
+     meta,split=fixture(tmp_path);daily,trace=validate_tables(tmp_path,meta,split,'validation',2)
+     out=tmp_path/'figures';out.mkdir();render_evaluation(daily,trace,out)
+-    for f in ('gross_energy_comparison.png','net_energy_comparison.png','paired_net_energy_differences.png','matched_trajectory.png','diffuse_motion_by_day_draw.csv','trajectory_selection.json'):
+-        assert (out/f).stat().st_size>0
++    for f in ('gross_energy_comparison.png','net_energy_comparison.png','paired_net_energy_differences.png','matched_trajectory.png','diffuse_motion_by_day_draw.csv','trajectory_selection.json','cloud_response_draw0.csv','cloud_response_definition.json'):
++        assert (out/f).stat().st_size>0
++    cloud=pd.read_csv(out/'cloud_response_draw0.csv')
++    assert set(cloud.regime)=={'diffuse_dominant'} and set(cloud.draw)=={0}
++    assert (cloud.n_steps==CLOCK.horizon).all()
++    assert np.allclose(cloud.mean_decision_tilt_deg,30.) and np.allclose(cloud.mean_end_tilt_deg,30.)
++    assert cloud.net_kwh.sum()==pytest.approx(daily.loc[daily.draw==0,'net_kwh'].sum())

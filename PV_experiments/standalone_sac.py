@@ -210,6 +210,26 @@ def render_evaluation(daily, trace, out):
     plot_results(paths,out,methods=tuple(mapping.values()),power_label='Interval-mean power (W)',sample_label='weather draw')
     save_csv(out,'diffuse_motion_by_day_draw.csv',daily[['scenario_id','draw','method','net_kwh','movement_kwh','tilt_travel_deg','azimuth_travel_deg','diffuse_steps','diffuse_tilt_travel_deg','diffuse_azimuth_travel_deg','diffuse_tilt_reversals','diffuse_azimuth_reversals']])
     atomic_json(out/'trajectory_selection.json',dict(scenario_id=day,draw=0,selection='Maximum daylight sum(DHI)/sum(GHI), based on weather only; not selected by policy performance',diffuse_fraction=ratios[day],motion_definition='Decision GHI >= 20 W/m2 and DHI >= 0.8*GHI; consecutive diffuse decisions with opposite executed travel >= 1 degree in each interval; descriptive thresholds, not a control rule'))
+    # Cloud-response diagnostics from the sealed draw-zero trajectories only.
+    # Classify using decision-boundary measurements, not future irradiance.
+    import numpy as np
+    t = trace.copy()
+    g = t.decision_ghi_wm2.to_numpy(float); d = t.decision_dhi_wm2.to_numpy(float)
+    t['regime'] = np.select([g < 20., d >= .8*g, d <= .2*g],
+        ['low_light', 'diffuse_dominant', 'low_diffuse_fraction'], default='mixed')
+    t['decision_tilt_deg'] = t.tilt_deg - t.delta_tilt_deg
+    t['tilt_travel_deg'] = t.delta_tilt_deg.abs()
+    t['azimuth_travel_deg'] = t.delta_azimuth_deg.abs()
+    grouped = t.groupby(['scenario_id','method','regime'],sort=True).agg(
+        n_steps=('step','size'),mean_decision_tilt_deg=('decision_tilt_deg','mean'),
+        mean_end_tilt_deg=('tilt_deg','mean'),tilt_travel_deg=('tilt_travel_deg','sum'),
+        azimuth_travel_deg=('azimuth_travel_deg','sum'),gross_kwh=('gross_kwh','sum'),
+        movement_kwh=('movement_kwh','sum'),net_kwh=('net_kwh','sum')).reset_index()
+    grouped.insert(1,'draw',0)
+    save_csv(out,'cloud_response_draw0.csv',grouped)
+    atomic_json(out/'cloud_response_definition.json',dict(draw=0,
+        regime='GHI < 20: low light; otherwise DHI/GHI >= 0.8: diffuse dominant; <= 0.2: low diffuse fraction; else mixed',
+        note='Descriptive decision-boundary regimes, not calibrated cloud labels or controller rules. End tilt and interval reward belong to the ensuing action. Other draws are represented in diffuse_motion_by_day_draw.csv.'))
 
 
 def represent_managed(args,cfg,seeds,root):

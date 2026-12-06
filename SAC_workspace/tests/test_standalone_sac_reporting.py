@@ -39,5 +39,10 @@ def test_standalone_table_grid_and_energy_checks(tmp_path):
 def test_standalone_representation_reuses_sac_plotter(tmp_path):
     meta,split=fixture(tmp_path);daily,trace=validate_tables(tmp_path,meta,split,'validation',2)
     out=tmp_path/'figures';out.mkdir();render_evaluation(daily,trace,out)
-    for f in ('gross_energy_comparison.png','net_energy_comparison.png','paired_net_energy_differences.png','matched_trajectory.png','diffuse_motion_by_day_draw.csv','trajectory_selection.json'):
+    for f in ('gross_energy_comparison.png','net_energy_comparison.png','paired_net_energy_differences.png','matched_trajectory.png','diffuse_motion_by_day_draw.csv','trajectory_selection.json','cloud_response_draw0.csv','cloud_response_definition.json'):
         assert (out/f).stat().st_size>0
+    cloud=pd.read_csv(out/'cloud_response_draw0.csv')
+    assert set(cloud.regime)=={'diffuse_dominant'} and set(cloud.draw)=={0}
+    assert (cloud.n_steps==CLOCK.horizon).all()
+    assert np.allclose(cloud.mean_decision_tilt_deg,30.) and np.allclose(cloud.mean_end_tilt_deg,30.)
+    assert cloud.net_kwh.sum()==pytest.approx(daily.loc[daily.draw==0,'net_kwh'].sum())

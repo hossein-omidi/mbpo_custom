@@ -248,13 +248,13 @@ def load_config(require_data: bool = True, *, power_model='pvwatts_sapm',
             'lr': 3e-4, 'alpha_init': 1.0, 'target_entropy': -2.0,
             'min_alpha': None, 'training_backend': 'geometry10_sb3_native_multirate_v1',
             'eval_interval': 50, 'checkpoint_interval': 50}
-    if POLICY_OBSERVATION_MODE not in ('geometry10', 'thermal6', 'thermal6_ghi', 'thermal6_diffuse'):
+    if POLICY_OBSERVATION_MODE not in ('geometry10', 'thermal6', 'thermal6_ghi', 'thermal6_diffuse', 'thermal6_solar_relative'):
         raise ValueError('Unknown policy observation mode')
-    if POLICY_OBSERVATION_MODE in ('thermal6', 'thermal6_ghi', 'thermal6_diffuse'):
+    if POLICY_OBSERVATION_MODE in ('thermal6', 'thermal6_ghi', 'thermal6_diffuse', 'thermal6_solar_relative'):
         if power_model != 'pvwatts_sapm':
             raise ValueError('Thermal6-family modes require PVWatts/SAPM')
         algo['policy_observation_mode'] = POLICY_OBSERVATION_MODE
-    if POLICY_OBSERVATION_MODE in ('thermal6_ghi', 'thermal6_diffuse'):
+    if POLICY_OBSERVATION_MODE in ('thermal6_ghi', 'thermal6_diffuse', 'thermal6_solar_relative'):
         for env_name, env in (('training', nsrdb), ('evaluation', eval_env)):
             if env.get('weather_source') != 'nsrdb_multiyear':
                 raise ValueError(

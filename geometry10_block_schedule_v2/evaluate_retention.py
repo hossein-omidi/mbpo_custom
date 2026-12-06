@@ -15,7 +15,7 @@ import sys
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     group=p.add_mutually_exclusive_group(required=True)
-    group.add_argument('--name',help='Completed paired managed experiment')
+    group.add_argument('--name',help='Completed managed paired or standalone SAC experiment')
     group.add_argument('--run',type=Path,help='Completed sealed standalone SAC run')
     p.add_argument('--seed',type=int,help='Defaults to 0 for paired runs; inferred for standalone SAC')
     p.add_argument('--days',nargs='+',help='Explicit encountered focus days; default first three')
@@ -29,19 +29,26 @@ def main():
     sys.path.insert(0,str(Path.cwd()))
     import torch
     import numpy as np
-    from PV_experiments.core import load_experiment, verify_pair, run_path, read_json, uncertainty_path
+    from PV_experiments.core import PROJECT_ROOT, load_experiment, verify_pair, run_path, read_json, uncertainty_path
     from SAC_workspace.src.training.experiment_protocol import DayBlockSchedule,build_scenario_protocol
     from MBPO_workspace.src.config import load_config
     from SAC_workspace.src.environment.environment import SACEnvironment
     from PV_experiments.single_day import evaluate,assert_pair,write_csv
     from PV_experiments.representation.common import new_output
-    from mbpo.audit_support import expected_steps,sha_file
+    from mbpo.audit_support import expected_steps,sha_file,runtime_identity
     from mbpo.audit_release import check_snapshot
     loader=importlib.import_module('MBPO_workspace.workflows.09_monte_carlo_evaluate').load_policy
     if a.run is None:
         a.seed=0 if a.seed is None else a.seed
-        cfg=load_experiment(a.name);split=verify_pair(cfg,a.seed)
-        run_dirs={alg:run_path(cfg,alg,a.seed) for alg in ('sac','mbpo')}
+        cfg=load_experiment(a.name)
+        if cfg.get('algorithms')==['sac']:
+            from PV_experiments.standalone_sac import verify_seed
+            if a.seed not in cfg['seeds']:raise ValueError('Seed is not in frozen experiment')
+            run,_,split=verify_seed(cfg,a.seed,PROJECT_ROOT)
+            run_dirs={'sac':run}
+        else:
+            split=verify_pair(cfg,a.seed)
+            run_dirs={alg:run_path(cfg,alg,a.seed) for alg in ('sac','mbpo')}
         spec=read_json(uncertainty_path(cfg))
     else:
         from PV_experiments.scientific_checks import verify_completed_run
@@ -50,6 +57,8 @@ def main():
         if meta.get('algorithm')!='sac' or meta.get('run_schema')!=3:
             raise ValueError('Standalone retention requires a native schema-3 SAC run')
         verify_completed_run(run,meta)
+        if read_json(run/'training_identity.json')['runtime']!=runtime_identity(PROJECT_ROOT):
+            raise ValueError('Use the exact original training sources and dependencies')
         seed=int(meta['seed'])
         if a.seed is not None and a.seed!=seed:raise ValueError('Seed differs from standalone run')
         a.seed=seed;cfg=dict(epochs=int(meta['final_epoch']))
@@ -95,6 +104,10 @@ def main():
                 check_snapshot(path,alg,a.seed,epoch,epoch*int(meta['horizon']),int(history[epoch-1]['updates']),meta['config_sha256'],split['protocol_sha256'],meta['resolved_mdp_sha256'])
                 snap=torch.load(path,map_location='cpu',weights_only=False)
                 if sha_file(path)!=digest:raise ValueError('Snapshot changed during read')
+                mode=getattr(agent,'observation_mode','geometry10')
+                if (snap['metadata'].get('policy_observation_mode','geometry10')!=mode or
+                        snap['metadata'].get('policy_state_dim',snap['metadata']['state_dim'])!=agent.state_dim):
+                    raise ValueError('Snapshot policy mode or dimension differs from loaded controller')
                 agent.actor.load_state_dict(snap['actor_state_dict'],strict=True);agent.actor.eval()
                 sources[alg][str(epoch)]=digest
                 for sid in days:

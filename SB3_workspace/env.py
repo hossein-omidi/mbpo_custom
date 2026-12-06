@@ -9,9 +9,12 @@ from mbpo.geometry10 import LOW, HIGH, STATE_DIM, ACTION_DIM, TAU, PANEL_AZ, che
 THERMAL6 = 'thermal6'
 THERMAL6_GHI = 'thermal6_ghi'
 THERMAL6_DIFFUSE = 'thermal6_diffuse'
+THERMAL6_SOLAR_RELATIVE = 'thermal6_solar_relative'
 THERMAL6_FEATURES = ('dni_norm', 'dhi_norm', 'power_norm', 'panel_tilt_norm',
                      'panel_azimuth_bounded_norm', 'cell_temperature_norm')
 THERMAL6_GHI_FEATURES = THERMAL6_FEATURES + ('ghi_norm',)
+THERMAL6_SOLAR_RELATIVE_FEATURES = THERMAL6_GHI_FEATURES + (
+    'solar_up', 'solar_forward', 'solar_cross')
 THERMAL6_DIFFUSE_FEATURES = (THERMAL6_GHI_FEATURES[0], 'diffuse_share_regularized', *THERMAL6_GHI_FEATURES[2:])
 DIFFUSE_REGULARIZER_WM2 = 20.0
 # Affine, invertible normalizations; neither temperature nor GHI is clipped.
@@ -22,6 +25,8 @@ THERMAL6_LOW = np.array([0., 0., 0., 0., -1., -np.inf], dtype=np.float32)
 THERMAL6_HIGH = np.array([1., 1., 1., 1., 1., np.inf], dtype=np.float32)
 THERMAL6_GHI_LOW = np.array([0., 0., 0., 0., -1., -np.inf, 0.], dtype=np.float32)
 THERMAL6_GHI_HIGH = np.array([1., 1., 1., 1., 1., np.inf, np.inf], dtype=np.float32)
+THERMAL6_SOLAR_RELATIVE_LOW = np.r_[THERMAL6_GHI_LOW, [-1., -1., -1.]].astype(np.float32)
+THERMAL6_SOLAR_RELATIVE_HIGH = np.r_[THERMAL6_GHI_HIGH, [1., 1., 1.]].astype(np.float32)
 
 
 def diffuse_share(dhi, ghi):
@@ -34,6 +39,16 @@ def diffuse_share(dhi, ghi):
     return (dhi/scale)/(dhi/scale + ghi/scale + DIFFUSE_REGULARIZER_WM2/scale)
 
 
+def solar_relative_components(zenith_deg, solar_azimuth_deg, panel_azimuth_deg):
+    """Current ephemeris in the panel-azimuth frame; no optimal action or forecast."""
+    z, sun, panel = map(float, (zenith_deg, solar_azimuth_deg, panel_azimuth_deg))
+    if not np.isfinite([z, sun, panel]).all() or not 0. <= z <= 180.:
+        raise ValueError('Invalid solar-relative geometry')
+    z, delta = np.deg2rad([z, sun-panel])
+    return np.array([np.cos(z), np.sin(z)*np.cos(delta),
+                     np.sin(z)*np.sin(delta)], dtype=np.float32)
+
+
 def policy_bounds(mode):
     if mode == 'geometry10':
         return LOW, HIGH
@@ -41,6 +56,8 @@ def policy_bounds(mode):
         return THERMAL6_LOW, THERMAL6_HIGH
     if mode in (THERMAL6_GHI, THERMAL6_DIFFUSE):
         return THERMAL6_GHI_LOW, THERMAL6_GHI_HIGH
+    if mode == THERMAL6_SOLAR_RELATIVE:
+        return THERMAL6_SOLAR_RELATIVE_LOW, THERMAL6_SOLAR_RELATIVE_HIGH
     raise ValueError(f'Unknown policy observation mode: {mode!r}')
 
 
@@ -53,6 +70,8 @@ def policy_features(mode):
         return THERMAL6_GHI_FEATURES
     if mode == THERMAL6_DIFFUSE:
         return THERMAL6_DIFFUSE_FEATURES
+    if mode == THERMAL6_SOLAR_RELATIVE:
+        return THERMAL6_SOLAR_RELATIVE_FEATURES
     raise ValueError(f'Unknown policy observation mode: {mode!r}')
 
 
@@ -65,6 +84,9 @@ def check_policy_observation(observation, mode):
         raise ValueError(f'Invalid {mode} observation shape or nonfinite value')
     if np.any(x < low - 1e-5) or np.any(x > high + 1e-5):
         raise ValueError(f'{mode} observation outside bounds')
+    if mode == THERMAL6_SOLAR_RELATIVE and not np.allclose(
+            np.linalg.norm(x[..., 7:10], axis=-1), 1., rtol=0., atol=2e-5):
+        raise ValueError('Invalid solar-relative unit vector')
     return x
 
 
@@ -72,9 +94,9 @@ def project_policy_observation(physical, observation, mode):
     x = check_batch(observation)
     if mode == 'geometry10':
         return x
-    if mode not in (THERMAL6, THERMAL6_GHI, THERMAL6_DIFFUSE) or x.shape != (STATE_DIM,):
+    if mode not in (THERMAL6, THERMAL6_GHI, THERMAL6_DIFFUSE, THERMAL6_SOLAR_RELATIVE) or x.shape != (STATE_DIM,):
         raise ValueError(f'{mode} projection requires one current physical observation')
-    from mbpo.geometry10 import AZIMUTH_CENTER_DEG, AZIMUTH_HALF_RANGE_DEG
+    from mbpo.geometry10 import AZIMUTH_CENTER_DEG, AZIMUTH_HALF_RANGE_DEG, azimuth
     base = physical.unwrapped
     if getattr(base, 'power_model', None) != 'pvwatts_sapm':
         raise ValueError('Thermal6-family modes require the physical PVWatts/SAPM backend')
@@ -84,9 +106,10 @@ def project_policy_observation(physical, observation, mode):
         raise ValueError('Thermal6-family modes require finite current-boundary cell temperature')
     if not np.isclose(float(result.power_w), float(x[2])*POWER_NORM, rtol=2e-6, atol=2e-4):
         raise ValueError('Cell temperature and boundary power are not synchronized')
-    az = (float(decode_panel_azimuth(x[PANEL_AZ])) - AZIMUTH_CENTER_DEG) / AZIMUTH_HALF_RANGE_DEG
+    panel_azimuth = float(decode_panel_azimuth(x[PANEL_AZ]))
+    az = (panel_azimuth - AZIMUTH_CENTER_DEG) / AZIMUTH_HALF_RANGE_DEG
     values = [*x[:4], az, (float(temp)-THERMAL6_TEMP_OFFSET_C)/THERMAL6_TEMP_SCALE_C]
-    if mode in (THERMAL6_GHI, THERMAL6_DIFFUSE):
+    if mode in (THERMAL6_GHI, THERMAL6_DIFFUSE, THERMAL6_SOLAR_RELATIVE):
         current_weather = getattr(base, '_current_weather', None)
         if not callable(current_weather):
             raise ValueError('Thermal6+GHI requires the current synchronized NSRDB weather row')
@@ -111,6 +134,19 @@ def project_policy_observation(physical, observation, mode):
             # the composed feature itself uses the actual weather value.
             if not np.isclose(x[1], min(dhi/IRRADIANCE_NORM, 1.0), rtol=2e-6, atol=1e-7):
                 raise ValueError('Current DHI is not synchronized with physical observation')
+        if mode == THERMAL6_SOLAR_RELATIVE:
+            # Keep the first seven inputs identical to Thermal6+GHI. Check that
+            # weather and physical observation refer to the same decision row.
+            for k, field in enumerate(('dni', 'dhi')):
+                try:
+                    raw = float(weather[field])
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise ValueError(f'Missing or invalid current {field.upper()}') from exc
+                if not np.isfinite(raw) or raw < 0. or not np.isclose(
+                        x[k], min(raw/IRRADIANCE_NORM, 1.), rtol=2e-6, atol=1e-7):
+                    raise ValueError(f'Current {field.upper()} is not synchronized with physical observation')
+            values.extend(solar_relative_components(
+                float(x[6])*180., float(azimuth(x[7:9])), panel_azimuth))
     return check_policy_observation(np.asarray(values, dtype=np.float32), mode)
 
 
@@ -258,13 +294,13 @@ class PVEnv(gym.Env):
         if self.block_schedule is not None and self.terminal:
             self.completed_episodes += 1
         policy_obs = project_policy_observation(self.physical, obs, self.observation_mode)
-        if self.observation_mode in (THERMAL6, THERMAL6_GHI, THERMAL6_DIFFUSE):
+        if self.observation_mode in (THERMAL6, THERMAL6_GHI, THERMAL6_DIFFUSE, THERMAL6_SOLAR_RELATIVE):
             temp = info.get("cell_temperature_c")
             if (temp is None or not np.isfinite(temp) or not np.isclose(
                     policy_obs[5], (float(temp)-THERMAL6_TEMP_OFFSET_C)/THERMAL6_TEMP_SCALE_C,
                     rtol=2e-6, atol=1e-6)):
                 raise RuntimeError("Thermal6 next observation disagrees with boundary temperature metadata")
-        if self.observation_mode in (THERMAL6_GHI, THERMAL6_DIFFUSE):
+        if self.observation_mode in (THERMAL6_GHI, THERMAL6_DIFFUSE, THERMAL6_SOLAR_RELATIVE):
             ghi = info.get("ghi_wm2")
             if (ghi is None or not np.isfinite(ghi) or ghi < 0.0 or not np.isclose(
                     policy_obs[6], float(ghi)/THERMAL6_GHI_NORM,
@@ -277,6 +313,18 @@ class PVEnv(gym.Env):
                 raise RuntimeError('Missing or invalid boundary diffuse composition metadata') from exc
             if not np.isclose(policy_obs[1], expected, rtol=2e-6, atol=1e-7):
                 raise RuntimeError('Diffuse composition disagrees with boundary weather metadata')
+        if self.observation_mode == THERMAL6_SOLAR_RELATIVE:
+            try:
+                expected = solar_relative_components(info['solar_zenith_deg'],
+                    info['solar_azimuth_deg'], info['azimuth'])
+                from mbpo.geometry10 import AZIMUTH_CENTER_DEG, AZIMUTH_HALF_RANGE_DEG
+                expected_pose = [float(info['tilt'])/90.,
+                    (float(info['azimuth'])-AZIMUTH_CENTER_DEG)/AZIMUTH_HALF_RANGE_DEG]
+            except (KeyError, TypeError, ValueError) as exc:
+                raise RuntimeError('Missing or invalid solar-relative boundary metadata') from exc
+            if (not np.allclose(policy_obs[7:10], expected, rtol=0., atol=2e-6)
+                    or not np.allclose(policy_obs[3:5], expected_pose, rtol=0., atol=2e-6)):
+                raise RuntimeError('Solar-relative observation disagrees with boundary geometry')
         return policy_obs, float(reward), self.terminal, False, info
 
     def close(self):

@@ -143,7 +143,7 @@ def load_experiment(name:str,root:Path=PROJECT_ROOT):
     if algorithms==['sac']:
         from SB3_workspace.env import policy_features
         mode=cfg.get('policy_observation_mode')
-        if mode not in ('geometry10','thermal6','thermal6_ghi','thermal6_diffuse') or cfg.get('policy_observation_features')!=list(policy_features(mode)):
+        if cfg.get('policy_observation_features')!=list(policy_features(mode)):
             raise ValueError('Invalid frozen SAC policy feature contract')
     if sorted(cfg.get('seeds',[]))!=cfg.get('seeds') or not cfg['seeds']:
         raise ValueError('Invalid experiment seed plan')
