@@ -44,8 +44,8 @@ def train_plan(args,root=PROJECT_ROOT,dry_run=False):
 
 def run(args,root=PROJECT_ROOT):
     require_cpu_runtime(args.device or 'cpu')
-    from SAC_workspace.src.config.config import POLICY_OBSERVATION_MODE
-    if getattr(args,'algorithm','paired')!='sac' and POLICY_OBSERVATION_MODE != 'geometry10':
+    from SAC_workspace.src.config.config import POLICY_OBSERVATION_MODE, POLICY_ENCODER
+    if getattr(args,'algorithm','paired')!='sac' and (POLICY_OBSERVATION_MODE != 'geometry10' or POLICY_ENCODER != 'mlp'):
         raise ValueError('Thermal6-family modes are SAC-only. Use the native standalone SAC trainer; paired MBPO requires Geometry10.')
     if args.dry_run: return _run_locked(args,root)
     with exclusive_lock(base_path(args.name,root).parent/('.'+args.name+'.training.lock')):

@@ -1,0 +1,839 @@
+diff --git a/SB3_workspace/env.py b/SB3_workspace/env.py
+--- a/SB3_workspace/env.py
++++ b/SB3_workspace/env.py
+@@ -153,4 +153,9 @@
+ def observation_for_policy(policy, physical, observation):
+     mode = getattr(policy, 'observation_mode', 'geometry10')
++    if getattr(policy, 'policy_encoder', None) is not None:
++        from .features import TemporalEvaluationEnv
++        if not isinstance(physical, TemporalEvaluationEnv):
++            raise RuntimeError('Temporal inference requires a reset, history-aware evaluation environment')
++        return physical.observation_for(policy, observation)
+     if mode == 'geometry10':
+         return observation  # preserve the original evaluator interface
+@@ -266,4 +271,5 @@
+             if draw is not None and base.weather_uncertainty['enabled'] and base._weather_realization_id != draw:
+                 raise RuntimeError('Physical reset did not honor the frozen weather draw')
++        self.last_physical_observation = obs.copy()
+         self.steps, self.terminal = 0, False
+         return project_policy_observation(self.physical, obs, self.observation_mode), {'scenario_id': self.scenario_id}
+@@ -326,4 +332,5 @@
+                     or not np.allclose(policy_obs[3:5], expected_pose, rtol=0., atol=2e-6)):
+                 raise RuntimeError('Solar-relative observation disagrees with boundary geometry')
++        self.last_physical_observation = obs.copy()
+         return policy_obs, float(reward), self.terminal, False, info
+ 
+diff --git a/SB3_workspace/policy.py b/SB3_workspace/policy.py
+--- a/SB3_workspace/policy.py
++++ b/SB3_workspace/policy.py
+@@ -14,4 +14,6 @@
+ from .replay import MixedReplay
+-from .env import policy_bounds, check_policy_observation
++from .env import policy_bounds
++from .features import (normalize_encoder, policy_input_bounds, check_policy_input,
++                       wrap_policy_environment, encoder_policy_kwargs, check_model_encoder)
+ 
+ 
+@@ -66,5 +68,5 @@
+                  target_entropy=-2., min_alpha=None, device='cpu', env=None,
+                  replay_size=50_000, start_steps=8_000, batch_size=256, updates_per_step=2,
+-                 mbpo_kwargs=None, observation_mode="geometry10"):
++                 mbpo_kwargs=None, observation_mode="geometry10", policy_encoder=None):
+         if sb3.__version__ != SB3_VERSION:
+             raise RuntimeError(f'Expected stable-baselines3=={SB3_VERSION}, found {sb3.__version__}')
+@@ -74,4 +76,6 @@
+         low, high = policy_bounds(observation_mode)
+         self.state_dim = len(low)
++        self.policy_encoder = normalize_encoder(observation_mode, policy_encoder)
++        self.observation_shape = policy_input_bounds(observation_mode, self.policy_encoder)[0].shape
+         state_dim = self.state_dim if state_dim is None else state_dim
+         if observation_mode != "geometry10" and mbpo_kwargs is not None:
+@@ -90,4 +94,7 @@
+         if observation_mode != "geometry10":
+             self.spec["policy_observation_mode"] = observation_mode
++        if self.policy_encoder is not None:
++            self.spec['policy_encoder'] = self.policy_encoder
++            self.spec['policy_observation_shape'] = list(self.observation_shape)
+         self.device = require_cpu_runtime(device)
+         self.model = None
+@@ -95,5 +102,9 @@
+         self.logger = EpisodeLogger()
+         if env is not None:
+-            self.train_env = gym.wrappers.TransformReward(Monitor(env), lambda r: float(reward_scale)*r)
++            wrapped = wrap_policy_environment(env, observation_mode, self.policy_encoder)
++            self.train_env = gym.wrappers.TransformReward(Monitor(wrapped), lambda r: float(reward_scale)*r)
++            policy_kwargs = {'net_arch':{'pi':list(hidden_sizes),'qf':list(hidden_sizes)},
++                             'activation_fn':torch.nn.ReLU, 'n_critics':2}
++            policy_kwargs.update(encoder_policy_kwargs(observation_mode, self.policy_encoder))
+             self.model = SAC('MlpPolicy', self.train_env, learning_rate=float(lr),
+                 buffer_size=int(replay_size), learning_starts=int(start_steps), batch_size=int(batch_size),
+@@ -102,6 +113,7 @@
+                 n_steps=1, use_sde=False, optimize_memory_usage=False,
+                 replay_buffer_class=MixedReplay if mbpo_kwargs is not None else ReplayBuffer,
+-                replay_buffer_kwargs=mbpo_kwargs, policy_kwargs={'net_arch':{'pi':list(hidden_sizes),'qf':list(hidden_sizes)}, 'activation_fn':torch.nn.ReLU, 'n_critics':2},
++                replay_buffer_kwargs=mbpo_kwargs, policy_kwargs=policy_kwargs,
+                 seed=None, device=device, verbose=0)
++            check_model_encoder(self.model, self.observation_mode, self.policy_encoder)
+             self.model.set_logger(self.logger)
+ 
+@@ -118,6 +130,9 @@
+         return int(self.model._n_updates)
+ 
++    def validate_observation(self, state):
++        return check_policy_input(state, self.observation_mode, self.policy_encoder)
++
+     def act(self, state, deterministic=False):
+-        action, _ = self.model.predict(check_policy_observation(state, self.observation_mode), deterministic=deterministic)
++        action, _ = self.model.predict(self.validate_observation(state), deterministic=deterministic)
+         return np.asarray(action, dtype=np.float32)
+ 
+@@ -133,9 +148,10 @@
+             raise ValueError('Incompatible native SAC checkpoint; start a fresh run')
+         self.model = SAC.load(BytesIO(state['native_zip']), env=self.train_env, device=self.device, force_reset=True)
+-        low, high = policy_bounds(self.observation_mode)
+-        if (self.model.observation_space.shape != (self.state_dim,) or
++        low, high = policy_input_bounds(self.observation_mode, self.policy_encoder)
++        if (self.model.observation_space.shape != self.observation_shape or
+                 not np.array_equal(self.model.observation_space.low, low) or
+                 not np.array_equal(self.model.observation_space.high, high)):
+             raise ValueError("Native archive observation contract mismatch")
++        check_model_encoder(self.model, self.observation_mode, self.policy_encoder)
+         self.model.set_logger(self.logger)
+         actual = self.actor.state_dict()
+@@ -146,18 +162,24 @@
+         archive = BytesIO()
+         self.model.save_replay_buffer(archive)
+-        return {'backend': BACKEND, 'native_pickle': archive.getvalue(), 'count': self.model.replay_buffer.size(), 'policy_observation_mode': self.observation_mode}
++        result = {'backend': BACKEND, 'native_pickle': archive.getvalue(), 'count': self.model.replay_buffer.size(), 'policy_observation_mode': self.observation_mode}
++        if self.policy_encoder is not None:
++            result.update(policy_encoder=self.policy_encoder, policy_observation_shape=list(self.observation_shape))
++        return result
+ 
+     def load_replay_state(self, state):
+         if state.get('backend') != BACKEND or state.get('policy_observation_mode', 'geometry10') != self.observation_mode:
+             raise ValueError('Incompatible native replay checkpoint or policy observation mode')
++        if (state.get('policy_encoder') != self.policy_encoder or
++                state.get('policy_observation_shape', list(self.observation_shape) if self.policy_encoder is None else None) != list(self.observation_shape)):
++            raise ValueError('Incompatible native replay encoder contract')
+         self.model.load_replay_buffer(BytesIO(state['native_pickle']), truncate_last_traj=False)
+         rb = self.model.replay_buffer
+-        if rb.observations.shape[-1] != self.state_dim:
++        if rb.observations.shape[2:] != self.observation_shape:
+             raise ValueError('Native replay observation dimension mismatch')
+         if self.observation_mode != 'geometry10':
+-            low, high = policy_bounds(self.observation_mode)
++            low, high = policy_input_bounds(self.observation_mode, self.policy_encoder)
+             if (type(rb) is not ReplayBuffer or rb.optimize_memory_usage or
+                     rb.next_observations is None or rb.next_observations.shape != rb.observations.shape or
+-                    rb.observation_space.shape != (self.state_dim,) or
++                    rb.observation_space.shape != self.observation_shape or
+                     not np.array_equal(rb.observation_space.low, low) or
+                     not np.array_equal(rb.observation_space.high, high)):
+diff --git a/SAC_workspace/src/config/config.py b/SAC_workspace/src/config/config.py
+--- a/SAC_workspace/src/config/config.py
++++ b/SAC_workspace/src/config/config.py
+@@ -151,4 +151,17 @@
+ POLICY_OBSERVATION_MODE = os.environ.get('PV_POLICY_OBSERVATION_MODE', 'thermal6_solar_relative')
+ 
++# Keep the existing instantaneous policy as the default. No physics changes.
++POLICY_ENCODER = os.environ.get('PV_POLICY_ENCODER', 'mlp')
++WEATHER_GRU = dict(type='weather_gru', window_size=4, hidden_size=8, padding_type='reset')
++
++
++def configured_policy_encoder(mode):
++    if POLICY_ENCODER == 'mlp':
++        return None
++    if POLICY_ENCODER != 'weather_gru':
++        raise ValueError(f'Unknown PV_POLICY_ENCODER: {POLICY_ENCODER!r}')
++    from SB3_workspace.features import normalize_encoder
++    return normalize_encoder(mode, WEATHER_GRU)
++
+ # Optional experimental collection schedule; None preserves original IID training.
+ # Recommended paired experiment: dict(focus_episodes=100, rehearsal_episodes=150,
+@@ -252,4 +265,7 @@
+             raise ValueError('Thermal6-family modes require PVWatts/SAPM')
+         algo['policy_observation_mode'] = POLICY_OBSERVATION_MODE
++    encoder = configured_policy_encoder(POLICY_OBSERVATION_MODE)
++    if encoder is not None:
++        algo['policy_encoder'] = encoder
+     if POLICY_OBSERVATION_MODE in ('thermal6_ghi', 'thermal6_diffuse', 'thermal6_solar_relative'):
+         for env_name, env in (('training', nsrdb), ('evaluation', eval_env)):
+diff --git a/SB3_workspace/workflow.py b/SB3_workspace/workflow.py
+--- a/SB3_workspace/workflow.py
++++ b/SB3_workspace/workflow.py
+@@ -74,5 +74,5 @@
+         m = owner.cfg.model
+         kwargs = dict(real_ratio=m.real_ratio, model_capacity=min(m.model_pool_capacity, m.model_retain_epochs*m.rollout_batch_size*m.rollout_length), reward_scale=a['reward_scale'], scenario_seed=owner.seed+1, model_seed=owner.seed+2, validation_fraction=m.model_holdout_fraction, max_model_reuse_per_episode=m.model_max_reuse_per_episode, updates_per_episode=int(owner.env.horizon)*int(a['updates_per_step']))
+-    owner.agent = NativePolicy(hidden_sizes=a['hidden_sizes'], lr=a['lr'], gamma=a['gamma'], tau=a['tau'], reward_scale=a['reward_scale'], alpha_init=a['alpha_init'], target_entropy=a['target_entropy'], min_alpha=a['min_alpha'], device=device, env=owner.native_env, replay_size=a['replay_size'], start_steps=a['start_steps'], batch_size=a['batch_size'], updates_per_step=a['updates_per_step'], mbpo_kwargs=kwargs, observation_mode=mode)
++    owner.agent = NativePolicy(hidden_sizes=a['hidden_sizes'], lr=a['lr'], gamma=a['gamma'], tau=a['tau'], reward_scale=a['reward_scale'], alpha_init=a['alpha_init'], target_entropy=a['target_entropy'], min_alpha=a['min_alpha'], device=device, env=owner.native_env, replay_size=a['replay_size'], start_steps=a['start_steps'], batch_size=a['batch_size'], updates_per_step=a['updates_per_step'], mbpo_kwargs=kwargs, observation_mode=mode, policy_encoder=a.get('policy_encoder'))
+     # Native SB3 warm-up uses action_space.sample(). Preserve the separate,
+     # paired exploration generator (the physical scenario stream is independent).
+@@ -121,6 +121,9 @@
+             remaining = next_obs[-1]
+         else:
+-            from .env import check_policy_observation
+-            check_policy_observation(next_obs, mode)
++            from .features import check_policy_input
++            encoder = getattr(self.owner.agent, 'policy_encoder', None)
++            check_policy_input(next_obs, mode, encoder)
++            if encoder is not None and next_obs.shape != self.owner.agent.observation_shape:
++                raise RuntimeError('Temporal collector returned an invalid observation shape')
+             remaining = info['pv_remaining_fraction']
+             expected = (self.owner.env.horizon - len(self.infos) - 1) / self.owner.env.horizon
+diff --git a/SAC_workspace/src/training/trainer.py b/SAC_workspace/src/training/trainer.py
+--- a/SAC_workspace/src/training/trainer.py
++++ b/SAC_workspace/src/training/trainer.py
+@@ -93,5 +93,6 @@
+                 resolved_mdp=self.env.resolved_mdp, protocol=self.scenario_protocol,
+                 horizon=self.env.horizon, resume=resume is not None,
+-                policy_observation_mode=cfg.algo.get("policy_observation_mode", "geometry10"))
++                policy_observation_mode=cfg.algo.get("policy_observation_mode", "geometry10"),
++                policy_encoder=cfg.algo.get('policy_encoder'))
+             self.epoch, self.env_steps = 0, 0
+             attach_native(self, device, mbpo=False)
+diff --git a/SAC_workspace/src/training/experiment_protocol.py b/SAC_workspace/src/training/experiment_protocol.py
+--- a/SAC_workspace/src/training/experiment_protocol.py
++++ b/SAC_workspace/src/training/experiment_protocol.py
+@@ -405,4 +405,5 @@
+     shared_sac_config_sha256: str, resolved_mdp: dict, protocol: dict,
+     horizon: int, resume: bool, policy_observation_mode: str = "geometry10",
++    policy_encoder=None,
+ ) -> dict:
+     run_dir = Path(run_dir)
+@@ -445,4 +446,10 @@
+         metadata["policy_state_dim"] = len(policy_bounds(policy_observation_mode)[0])
+         metadata["policy_observation_features"] = list(policy_features(policy_observation_mode))
++    if policy_encoder is not None:
++        from SB3_workspace.features import normalize_encoder, policy_input_bounds
++        if algorithm != 'sac':
++            raise ValueError('Temporal encoder is standalone SAC only')
++        metadata['policy_encoder'] = normalize_encoder(policy_observation_mode, policy_encoder)
++        metadata['policy_observation_shape'] = list(policy_input_bounds(policy_observation_mode, policy_encoder)[0].shape)
+     if resume:
+         if not path.is_file():
+@@ -548,14 +555,16 @@
+         # A fixed common uncertainty realization maintains identical
+         # reference and learned-policy weather at every checkpoint.
+-        obs = self.env.reset(scenario_id=scenario_id, realization_id=0)
++        from SB3_workspace.features import evaluation_environment
++        env = evaluation_environment(policy if controller == 'policy' else None, self.env)
++        obs = env.reset(scenario_id=scenario_id, realization_id=0)
+         gross = 0.0
+         movement = 0.0
+         net = 0.0
+         steps = 0
+-        underlying = self.env.unwrapped
+-        for _ in range(self.env.horizon):
++        underlying = env.unwrapped
++        for _ in range(env.horizon):
+             if controller == "policy":
+                 from SB3_workspace.env import observation_for_policy
+-                action = policy.act(observation_for_policy(policy, self.env, obs), deterministic=True)
++                action = policy.act(observation_for_policy(policy, env, obs), deterministic=True)
+             elif controller == "fixed":
+                 action = hold_action(float(underlying.tilt), float(underlying.azimuth))
+@@ -564,5 +573,5 @@
+             else:
+                 raise ValueError(f"Unknown evaluation controller: {controller}")
+-            obs, reward, done, info = self.env.step(action)
++            obs, reward, done, info = env.step(action)
+             if str(info.get("scenario_id")) != str(scenario_id):
+                 raise RuntimeError("Evaluation environment changed the explicitly selected NSRDB scenario")
+@@ -722,4 +731,7 @@
+             metadata["policy_observation_mode"] = policy.observation_mode
+             metadata["policy_state_dim"] = policy.state_dim
++        if getattr(policy, 'policy_encoder', None) is not None:
++            metadata['policy_encoder'] = policy.policy_encoder
++            metadata['policy_observation_shape'] = list(policy.observation_shape)
+         state = {k: v.detach().cpu().clone() for k, v in policy.actor.state_dict().items()}
+         tmp = path.with_suffix(".tmp")
+diff --git a/PV_experiments/single_day.py b/PV_experiments/single_day.py
+--- a/PV_experiments/single_day.py
++++ b/PV_experiments/single_day.py
+@@ -43,4 +43,6 @@
+     from mbpo.geometry10 import hold_action, action_for_target_orientation, IRRADIANCE_NORM
+     from mbpo.env.baseline_contract import astronomical_action
++    from SB3_workspace.features import evaluation_environment
++    env = evaluation_environment(agent if method == 'sac' else None, env)
+     obs=env.reset(scenario_id=sid,realization_id=draw);u=env.unwrapped
+     sig=u._weather_profile_sha256; pose=(float(u.tilt),float(u.azimuth)); rows=[]; states=[]
+@@ -209,4 +211,4 @@
+         mode=opts.get("policy_observation_mode","geometry10")
+         native=PVEnv(physical,observation_mode=mode)
+-        agent=NativePolicy(env=native,device='cpu',observation_mode=mode,**{k:opts[k] for k in ('hidden_sizes','lr','gamma','tau','reward_scale','alpha_init','target_entropy','min_alpha','replay_size','start_steps','batch_size','updates_per_step')})
++        agent=NativePolicy(env=native,device='cpu',observation_mode=mode,policy_encoder=opts.get('policy_encoder'),**{k:opts[k] for k in ('hidden_sizes','lr','gamma','tau','reward_scale','alpha_init','target_entropy','min_alpha','replay_size','start_steps','batch_size','updates_per_step')})
+         agent.model.action_space.seed(a.seed+cfg.protocol['split_seed']+29)
+diff --git a/SAC_workspace/src/evaluation/evaluation.py b/SAC_workspace/src/evaluation/evaluation.py
+--- a/SAC_workspace/src/evaluation/evaluation.py
++++ b/SAC_workspace/src/evaluation/evaluation.py
+@@ -65,4 +65,6 @@
+     if owns_env:
+         env = SACEnvironment(cfg.eval_env)
++    from SB3_workspace.features import evaluation_environment
++    env = evaluation_environment(agent if method == 'sac' else None, env)
+     env.seed(int(seed))
+     path = {'method': method, 'scenario_id': scenario_id, 'seed': int(seed),
+@@ -122,5 +124,6 @@
+                      gamma=cfg.algo['gamma'], tau=cfg.algo['tau'], reward_scale=cfg.algo['reward_scale'],
+                      alpha_init=cfg.algo['alpha_init'], target_entropy=cfg.algo['target_entropy'], min_alpha=cfg.algo['min_alpha'], device=device,
+-                     observation_mode=cfg.algo.get('policy_observation_mode','geometry10'))
++                     observation_mode=cfg.algo.get('policy_observation_mode','geometry10'),
++                     policy_encoder=cfg.algo.get('policy_encoder'))
+     agent.load_state_dict(state)
+     agent.actor.eval()
+diff --git a/MBPO_workspace/workflows/09_monte_carlo_evaluate.py b/MBPO_workspace/workflows/09_monte_carlo_evaluate.py
+--- a/MBPO_workspace/workflows/09_monte_carlo_evaluate.py
++++ b/MBPO_workspace/workflows/09_monte_carlo_evaluate.py
+@@ -43,3 +43,5 @@
+ def run_one(env,method,sid,draw,policy=None):
++    from SB3_workspace.features import evaluation_environment
++    env = evaluation_environment(policy if method in ('sac', 'mbpo') else None, env)
+     obs=env.reset(scenario_id=sid,realization_id=int(draw))
+     u=env.unwrapped
+@@ -205,5 +207,6 @@
+           tau=a['tau'],reward_scale=a['reward_scale'],alpha_init=a['alpha_init'],
+           target_entropy=a['target_entropy'],min_alpha=a['min_alpha'],device=device,
+-          observation_mode=a.get('policy_observation_mode','geometry10'))
++          observation_mode=a.get('policy_observation_mode','geometry10'),
++          policy_encoder=a.get('policy_encoder'))
+     agent.load_state_dict(data['agent']);agent.actor.eval()
+     agent.loaded_checkpoint_sha256=loaded_sha
+diff --git a/geometry10_block_schedule_v2/evaluate_retention.py b/geometry10_block_schedule_v2/evaluate_retention.py
+--- a/geometry10_block_schedule_v2/evaluate_retention.py
++++ b/geometry10_block_schedule_v2/evaluate_retention.py
+@@ -109,4 +109,7 @@
+                         snap['metadata'].get('policy_state_dim',snap['metadata']['state_dim'])!=agent.state_dim):
+                     raise ValueError('Snapshot policy mode or dimension differs from loaded controller')
++                if (snap['metadata'].get('policy_encoder') != agent.policy_encoder or
++                        snap['metadata'].get('policy_observation_shape', list(agent.observation_shape) if agent.policy_encoder is None else None) != list(agent.observation_shape)):
++                    raise ValueError('Snapshot encoder contract differs from loaded controller')
+                 agent.actor.load_state_dict(snap['actor_state_dict'],strict=True);agent.actor.eval()
+                 sources[alg][str(epoch)]=digest
+diff --git a/mbpo/audit_support.py b/mbpo/audit_support.py
+--- a/mbpo/audit_support.py
++++ b/mbpo/audit_support.py
+@@ -67,3 +67,3 @@
+-    policy = physics + ['SB3_workspace/'+name+'.py' for name in ('__init__','env','replay','policy','workflow')] + ['SAC_workspace/src/agents/sac_agent.py', 'SAC_workspace/src/evaluation/evaluation.py', 'MBPO_workspace/src/evaluation.py', 'MBPO_workspace/src/ensemble_tools.py']
++    policy = physics + ['SB3_workspace/'+name+'.py' for name in ('__init__','env','features','replay','policy','workflow')] + ['SAC_workspace/src/agents/sac_agent.py', 'SAC_workspace/src/evaluation/evaluation.py', 'MBPO_workspace/src/evaluation.py', 'MBPO_workspace/src/ensemble_tools.py']
+     config = ['SAC_workspace/src/config/config.py','MBPO_workspace/src/config.py']
+     config += ['examples/config/pv_tracking/'+name for name in ('0.py','_nsrdb_base.py','conf_geometry10.py')]
+diff --git a/PV_experiments/train.py b/PV_experiments/train.py
+--- a/PV_experiments/train.py
++++ b/PV_experiments/train.py
+@@ -45,6 +45,6 @@
+ def run(args,root=PROJECT_ROOT):
+     require_cpu_runtime(args.device or 'cpu')
+-    from SAC_workspace.src.config.config import POLICY_OBSERVATION_MODE
+-    if getattr(args,'algorithm','paired')!='sac' and POLICY_OBSERVATION_MODE != 'geometry10':
++    from SAC_workspace.src.config.config import POLICY_OBSERVATION_MODE, POLICY_ENCODER
++    if getattr(args,'algorithm','paired')!='sac' and (POLICY_OBSERVATION_MODE != 'geometry10' or POLICY_ENCODER != 'mlp'):
+         raise ValueError('Thermal6-family modes are SAC-only. Use the native standalone SAC trainer; paired MBPO requires Geometry10.')
+     if args.dry_run: return _run_locked(args,root)
+diff --git a/PV_experiments/core.py b/PV_experiments/core.py
+--- a/PV_experiments/core.py
++++ b/PV_experiments/core.py
+@@ -146,4 +146,12 @@
+         if cfg.get('policy_observation_features')!=list(policy_features(mode)):
+             raise ValueError('Invalid frozen SAC policy feature contract')
++        from SB3_workspace.features import normalize_encoder, policy_input_bounds
++        encoder = normalize_encoder(mode, cfg.get('policy_encoder'))
++        if encoder is not None and cfg.get('policy_observation_shape') != list(policy_input_bounds(mode, encoder)[0].shape):
++            raise ValueError('Invalid frozen SAC temporal observation shape')
++        if encoder is None and 'policy_observation_shape' in cfg:
++            raise ValueError('Unexpected temporal observation shape for instantaneous policy')
++    elif cfg.get('policy_encoder') is not None or 'policy_observation_shape' in cfg:
++        raise ValueError('Paired experiments cannot use a temporal policy encoder')
+     if sorted(cfg.get('seeds',[]))!=cfg.get('seeds') or not cfg['seeds']:
+         raise ValueError('Invalid experiment seed plan')
+@@ -179,4 +187,8 @@
+     if algorithms==['sac','mbpo'] and policy_observation_mode!='geometry10':raise ValueError('Paired MBPO requires Geometry10')
+     if algorithms==['sac'] and (model_epochs is not None or model_max_train_samples is not None):raise ValueError('MBPO model overrides are not applicable to standalone SAC')
++    encoder = None
++    if algorithms == ['sac']:
++        from SAC_workspace.src.config.config import configured_policy_encoder
++        encoder = configured_policy_encoder(policy_observation_mode)
+     path=config_path(name,root)
+     requested=sorted(seeds) if seeds is not None else None
+@@ -185,4 +197,6 @@
+         if cfg.get('algorithms',['sac','mbpo'])!=algorithms or cfg.get('policy_observation_mode','geometry10')!=policy_observation_mode:
+             raise ValueError('Frozen algorithm or policy observation mode differs; use the original mode or a new experiment name')
++        if cfg.get('policy_encoder') != encoder:
++            raise ValueError('Frozen policy encoder differs; use the original encoder or a new experiment name')
+         if cfg.get('training_runtime') is None or cfg.get('dataset_identity') is None:
+             raise ValueError('Existing experiment predates source/data provenance; use a new experiment name')
+@@ -240,4 +254,7 @@
+         data.update(algorithms=algorithms,policy_observation_mode=policy_observation_mode,
+                     policy_observation_features=list(policy_features(policy_observation_mode)))
++        if encoder is not None:
++            from SB3_workspace.features import policy_input_bounds
++            data.update(policy_encoder=encoder, policy_observation_shape=list(policy_input_bounds(policy_observation_mode, encoder)[0].shape))
+         data['repository_workflows']={'training':'MBPO_workspace.workflows.08_monte_carlo_train',
+             'evaluation':'thermal6_mode_v2.evaluate_sac','representation':'PV_experiments.represent'}
+@@ -294,4 +311,8 @@
+         if saved['algo'].get('policy_observation_mode','geometry10')!=mode:
+             raise ValueError('Saved SAC configuration differs from frozen policy mode')
++        if (meta.get('policy_encoder') != cfg.get('policy_encoder') or
++                saved['algo'].get('policy_encoder') != cfg.get('policy_encoder') or
++                meta.get('policy_observation_shape') != cfg.get('policy_observation_shape')):
++            raise ValueError('Run encoder contract differs from frozen experiment')
+     identity_path=d/'training_identity.json'
+     if cfg.get('training_runtime') is not None:
+diff --git a/PV_experiments/standalone_sac.py b/PV_experiments/standalone_sac.py
+--- a/PV_experiments/standalone_sac.py
++++ b/PV_experiments/standalone_sac.py
+@@ -51,3 +51,5 @@
+                 draws_per_day=draws, final_epoch=meta['final_epoch'],
+                 policy_observation_mode=cfg['policy_observation_mode'],
++                policy_encoder=cfg.get('policy_encoder'),
++                policy_observation_shape=cfg.get('policy_observation_shape'),
+                 checkpoint_sha256=meta['final_checkpoint_sha256'],
+@@ -79,5 +81,7 @@
+             summary['checkpoint_sha256'] != meta['final_checkpoint_sha256'] or
+             summary['protocol_sha256'] != meta['scenario_protocol_sha256'] or
+-            summary['policy_observation_mode'] != meta.get('policy_observation_mode','geometry10')):
++            summary['policy_observation_mode'] != meta.get('policy_observation_mode','geometry10') or
++            summary.get('policy_encoder') != meta.get('policy_encoder') or
++            summary.get('policy_observation_shape') != meta.get('policy_observation_shape')):
+         raise ValueError('Evaluation identity mismatch')
+     idx = pd.MultiIndex.from_product([days, range(draws), METHODS], names=['scenario_id','draw','method'])
+@@ -154,9 +158,11 @@
+ def evaluate_managed(args, cfg, seeds, root):
+     from mbpo.audit_support import sha_file
+-    from SAC_workspace.src.config.config import POLICY_OBSERVATION_MODE
++    from SAC_workspace.src.config.config import POLICY_OBSERVATION_MODE, configured_policy_encoder
+     if args.mode not in ('smoke','validation','test'):
+         raise ValueError('Standalone SAC supports smoke, validation and test; MBPO model evaluation is not applicable')
+     if POLICY_OBSERVATION_MODE != cfg['policy_observation_mode']:
+         raise ValueError('Set PV_POLICY_OBSERVATION_MODE to the frozen experiment mode')
++    if configured_policy_encoder(POLICY_OBSERVATION_MODE) != cfg.get('policy_encoder'):
++        raise ValueError('Set PV_POLICY_ENCODER to the frozen experiment encoder')
+     if args.mode == 'test' and not args.confirm_test:
+         raise ValueError('Use --confirm-test only after freezing the design')
+@@ -271,3 +277,3 @@
+         code=['PV_experiments/standalone_sac.py','PV_experiments/representation/training.py','PV_experiments/representation/dataset.py','SAC_workspace/src/evaluation/plots.py']
+-        write_json(out/'representation_manifest.json',dict(schema=1,experiment=cfg['name'],stage=args.stage,seeds=seeds,kinds=list(kinds),sources=sources,policy_observation_mode=cfg['policy_observation_mode'],representation_code_sha256={f:sha(root/f) for f in code},output_sha256=report_inventory(out),note='No MBPO data, no synthetic rollouts; learning curves always use frozen validation draw zero. Final evaluation plots are per training seed and average paired historical-day/weather draws.'))
++        write_json(out/'representation_manifest.json',dict(schema=1,experiment=cfg['name'],stage=args.stage,seeds=seeds,kinds=list(kinds),sources=sources,policy_observation_mode=cfg['policy_observation_mode'],policy_encoder=cfg.get('policy_encoder'),policy_observation_shape=cfg.get('policy_observation_shape'),representation_code_sha256={f:sha(root/f) for f in code},output_sha256=report_inventory(out),note='No MBPO data, no synthetic rollouts; learning curves always use frozen validation draw zero. Final evaluation plots are per training seed and average paired historical-day/weather draws.'))
+     print('Published:',target)
+diff --git a/thermal6_mode_v2/evaluate_sac.py b/thermal6_mode_v2/evaluate_sac.py
+--- a/thermal6_mode_v2/evaluate_sac.py
++++ b/thermal6_mode_v2/evaluate_sac.py
+@@ -42,3 +42,5 @@
+     mode=cfg.sac.algo.get('policy_observation_mode','geometry10')
+     if mode!=frozen['algo'].get('policy_observation_mode','geometry10'):raise ValueError('Policy observation mode mismatch')
++    if cfg.sac.algo.get('policy_encoder') != frozen['algo'].get('policy_encoder'):
++        raise ValueError('Policy encoder mismatch; use the original PV_POLICY_ENCODER')
+     days=list(split['validation_ids' if a.stage=='smoke' else a.stage+'_ids'])
+@@ -60,4 +62,6 @@
+         lookup={(r['scenario_id'],r['draw'],r['method']):r['net_kwh'] for r in records}
+         summary=dict(policy_observation_mode=mode,stage=a.stage,seed=meta['seed'],checkpoint_sha256=meta['final_checkpoint_sha256'],protocol_sha256=digest,methods={m:mc.nested_summary(records,m) for m in methods},paired_net_energy_differences={f'sac_minus_{m}':mc.nested_summary(records,lookup,paired=('sac',m)) for m in methods[1:]},scope='Fixed historical days, paired weather draws; one training seed; no population or training-seed confidence interval')
++        if agent.policy_encoder is not None:
++            summary.update(policy_encoder=agent.policy_encoder, policy_observation_shape=list(agent.observation_shape))
+         with new_output(a.out) as out:
+             write_csv(out/'daily_by_draw.csv',records);write_csv(out/'trajectories_draw0.csv',trajectories)
+diff --git a/SB3_workspace/features.py b/SB3_workspace/features.py
+new file mode 100644
+--- /dev/null
++++ b/SB3_workspace/features.py
+@@ -0,0 +1,172 @@
++"""Finite-history feature extraction for native SAC; no persistent RNN state.
++
++The simulator and the per-frame observation contract are unchanged. Standard
++Gymnasium FrameStackObservation supplies causal history to both collection and
++physical evaluation. Native SB3 owns replay, losses and all parameter updates.
++"""
++from copy import deepcopy
++import numpy as np
++import torch
++from torch import nn
++import gymnasium as gym
++from stable_baselines3.common.torch_layers import BaseFeaturesExtractor
++from .env import (THERMAL6_SOLAR_RELATIVE, PVEnv, policy_bounds, policy_features,
++                  check_policy_observation)
++from mbpo.env.simulation_clock import CLOCK
++
++
++WEATHER_NAMES = ('dni_norm', 'dhi_norm', 'ghi_norm')
++
++
++def normalize_encoder(mode, encoder=None):
++    """None is the legacy instantaneous MLP, with unchanged serialized spec."""
++    if encoder is None:
++        return None
++    if (not isinstance(encoder, dict) or set(encoder) !=
++            {'type', 'window_size', 'hidden_size', 'padding_type'} or
++            encoder['type'] != 'weather_gru' or encoder['padding_type'] != 'reset' or
++            type(encoder['window_size']) is not int or not 2 <= encoder['window_size'] <= CLOCK.periods or
++            type(encoder['hidden_size']) is not int or encoder['hidden_size'] <= 0):
++        raise ValueError('Invalid policy encoder contract')
++    if mode != THERMAL6_SOLAR_RELATIVE:
++        raise ValueError('Weather GRU requires thermal6_solar_relative standalone SAC')
++    return deepcopy(encoder)
++
++
++def policy_input_bounds(mode, encoder=None):
++    encoder = normalize_encoder(mode, encoder)
++    low, high = policy_bounds(mode)
++    if encoder is not None:
++        n = encoder['window_size']
++        low, high = np.repeat(low[None, :], n, axis=0), np.repeat(high[None, :], n, axis=0)
++    return low, high
++
++
++def check_policy_input(observation, mode, encoder=None):
++    """Validate complete single or batched policy inputs, including all frames."""
++    encoder = normalize_encoder(mode, encoder)
++    x = check_policy_observation(observation, mode)
++    shape = policy_input_bounds(mode, encoder)[0].shape
++    if x.ndim not in (len(shape), len(shape)+1) or x.shape[-len(shape):] != shape:
++        raise ValueError(f'Policy input must have shape {shape} (optionally batched)')
++    return x
++
++
++def wrap_policy_environment(env, mode, encoder=None):
++    encoder = normalize_encoder(mode, encoder)
++    if encoder is None:
++        return env
++    if not isinstance(env, PVEnv) or env.observation_mode != mode:
++        raise ValueError('Temporal encoder requires the original PVEnv adapter')
++    wrapped = gym.wrappers.FrameStackObservation(
++        env, stack_size=encoder['window_size'], padding_type=encoder['padding_type'])
++    low, high = policy_input_bounds(mode, encoder)
++    if (wrapped.observation_space.shape != low.shape or
++            not np.array_equal(wrapped.observation_space.low, low) or
++            not np.array_equal(wrapped.observation_space.high, high)):
++        raise ValueError('Frame stack observation contract mismatch')
++    return wrapped
++
++
++class TemporalEvaluationEnv:
++    """Retain the legacy physical rollout interface and use the exact same
++    PVEnv/FrameStackObservation as training. Never step the simulator twice.
++    A new instance is constructed per rollout; reset always clears the stack.
++    """
++    def __init__(self, physical, mode, encoder):
++        self.physical = physical
++        self.observation_mode = mode
++        self.policy_encoder = normalize_encoder(mode, encoder)
++        if self.policy_encoder is None:
++            raise ValueError('Temporal evaluation requires a temporal encoder')
++        self.adapter = PVEnv(physical, observation_mode=mode)
++        self.wrapped = wrap_policy_environment(self.adapter, mode, self.policy_encoder)
++        self._policy_observation = None
++
++    def __getattr__(self, name):
++        return getattr(self.physical, name)
++
++    def _capture(self, observation):
++        self._policy_observation = check_policy_input(
++            observation, self.observation_mode, self.policy_encoder).copy()
++        return self.adapter.last_physical_observation.copy()
++
++    def reset(self, scenario_id=None, realization_id=None):
++        self._policy_observation = None
++        obs, _ = self.wrapped.reset(options=dict(scenario_id=scenario_id, realization_id=realization_id))
++        return self._capture(obs)
++
++    def step(self, action):
++        obs, reward, terminated, truncated, info = self.wrapped.step(action)
++        if truncated:
++            raise RuntimeError('Unexpected truncated temporal evaluation')
++        return self._capture(obs), reward, terminated, info
++
++    def observation_for(self, policy, physical_observation):
++        if (self._policy_observation is None or policy.observation_mode != self.observation_mode or
++                policy.policy_encoder != self.policy_encoder or
++                getattr(self.physical, 'steps', self.adapter.steps) != self.adapter.steps or
++                not np.array_equal(physical_observation, self.adapter.last_physical_observation)):
++            raise RuntimeError('Temporal policy and current evaluation boundary disagree')
++        return self._policy_observation.copy()
++
++
++def evaluation_environment(policy, physical):
++    encoder = getattr(policy, 'policy_encoder', None)
++    if encoder is None:
++        return physical
++    return TemporalEvaluationEnv(physical, policy.observation_mode, encoder)
++
++
++class WeatherGRUExtractor(BaseFeaturesExtractor):
++    """Map [batch, history, 10] to [batch, 10 + hidden_size].
++
++    The current 10 features bypass the GRU. Only DNI/DHI/GHI history is encoded.
++    No hidden state survives forward(), so arbitrary replay samples are valid.
++    """
++    def __init__(self, observation_space: gym.spaces.Box, feature_names, hidden_size=8):
++        if not isinstance(observation_space, gym.spaces.Box):
++            raise ValueError('Weather GRU requires a Box observation space')
++        shape = observation_space.shape
++        names = tuple(feature_names)
++        if (len(shape) != 2 or
++                shape[0] < 2 or shape[1] != len(names) or
++                names != tuple(policy_features(THERMAL6_SOLAR_RELATIVE)) or
++                type(hidden_size) is not int or hidden_size <= 0):
++            raise ValueError('Invalid WeatherGRUExtractor observation contract')
++        super().__init__(observation_space, features_dim=shape[1]+hidden_size)
++        self.register_buffer('weather_indices', torch.tensor(
++            [names.index(name) for name in WEATHER_NAMES], dtype=torch.long))
++        self.gru = nn.GRU(len(WEATHER_NAMES), hidden_size, num_layers=1,
++                          batch_first=True, dropout=0., bidirectional=False)
++
++    def forward(self, observations: torch.Tensor) -> torch.Tensor:
++        current = observations[:, -1, :]
++        _, hidden = self.gru(observations.index_select(-1, self.weather_indices))
++        return torch.cat((current, hidden[-1]), dim=-1)
++
++
++def encoder_policy_kwargs(mode, encoder):
++    encoder = normalize_encoder(mode, encoder)
++    if encoder is None:
++        return {}
++    return dict(features_extractor_class=WeatherGRUExtractor,
++                features_extractor_kwargs=dict(feature_names=list(policy_features(mode)),
++                                               hidden_size=encoder['hidden_size']),
++                share_features_extractor=False)
++
++
++def check_model_encoder(model, mode, encoder):
++    """Reject archives with different encoders even when input shape matches."""
++    encoder = normalize_encoder(mode, encoder)
++    if encoder is None:
++        return
++    extractors = [m.features_extractor for m in (model.actor, model.critic, model.critic_target)]
++    expected_indices = [policy_features(mode).index(name) for name in WEATHER_NAMES]
++    if (len({id(x) for x in extractors}) != 3 or
++            any(type(x) is not WeatherGRUExtractor or
++                x.features_dim != len(policy_features(mode))+encoder['hidden_size'] or
++                x.gru.hidden_size != encoder['hidden_size'] or
++                x.weather_indices.detach().cpu().tolist() != expected_indices
++                for x in extractors)):
++        raise ValueError('Native archive GRU extractor contract mismatch')
+diff --git a/SB3_workspace/tests/test_weather_gru.py b/SB3_workspace/tests/test_weather_gru.py
+new file mode 100644
+--- /dev/null
++++ b/SB3_workspace/tests/test_weather_gru.py
+@@ -0,0 +1,225 @@
++"""Mandatory real SB3 checks for the finite-history Weather-GRU encoder.
++
++Uses the existing numerical PV fixture; no NSRDB data and no dependency skips.
++"""
++from copy import deepcopy
++from types import SimpleNamespace
++import numpy as np
++import pytest
++import torch
++from stable_baselines3.common.buffers import ReplayBuffer
++from SB3_workspace.env import (PVEnv, THERMAL6_SOLAR_RELATIVE as MODE,
++                               policy_features, observation_for_policy)
++from SB3_workspace.features import (WeatherGRUExtractor, evaluation_environment,
++                                    policy_input_bounds, wrap_policy_environment)
++from SB3_workspace.policy import NativePolicy
++from SB3_workspace.tests.test_thermal6_solar_relative_mode import PhysicalSolar
++from SB3_workspace.tests.test_day_block_schedule_v2 import base, settings
++
++ENCODER = dict(type='weather_gru', window_size=4, hidden_size=8, padding_type='reset')
++
++
++def make_agent(env=None, **kwargs):
++    return NativePolicy(env=env, observation_mode=MODE, policy_encoder=ENCODER,
++                        hidden_sizes=(8, 8), replay_size=32, start_steps=2,
++                        batch_size=2, updates_per_step=1, **kwargs)
++
++
++def test_extractor_current_features_and_batch_independence():
++    import gymnasium as gym
++    lo, hi = policy_input_bounds(MODE, ENCODER)
++    net = WeatherGRUExtractor(gym.spaces.Box(lo, hi, dtype=np.float32),
++                              policy_features(MODE), hidden_size=8)
++    assert net.features_dim == 18
++    assert sum(p.numel() for p in net.gru.parameters()) == 312
++    x = torch.rand(3, 4, 10)
++    a = net(x)
++    torch.testing.assert_close(a[:, :10], x[:, -1])
++    torch.testing.assert_close(net(x[1:2]), a[1:2])
++    torch.testing.assert_close(net(x.flip(0)), a.flip(0))
++    changed = x.clone()
++    changed[:, :-1, 2:6] += 10.  # old non-weather channels must not enter the GRU
++    torch.testing.assert_close(net(changed), a)
++    changed[:, 0, 0] += .5
++    assert not torch.equal(net(changed)[:, 10:], a[:, 10:])
++    a.square().mean().backward()
++    assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in net.gru.parameters())
++    assert any(torch.count_nonzero(p.grad).item() for p in net.gru.parameters())
++
++
++def test_training_and_evaluation_history_parity_and_reset():
++    p, q = PhysicalSolar(), PhysicalSolar()
++    p.seed(9); q.seed(9)
++    adapter = PVEnv(p, observation_mode=MODE)
++    train = wrap_policy_environment(adapter, MODE, ENCODER)
++    policy = SimpleNamespace(observation_mode=MODE, policy_encoder=ENCODER)
++    ev = evaluation_environment(policy, q)
++    a, _ = train.reset(options={'scenario_id': 'a', 'realization_id': 0})
++    raw = ev.reset(scenario_id='a', realization_id=0)
++    b = observation_for_policy(policy, ev, raw)
++    np.testing.assert_array_equal(a, b)
++    np.testing.assert_array_equal(a, np.repeat(a[-1:], 4, axis=0))
++    with pytest.raises(RuntimeError, match='history-aware'):
++        observation_for_policy(policy, q, raw)
++    command = np.array([-.2, .3], dtype=np.float32)
++    for i in range(p.horizon):
++        previous = a.copy()
++        a, r, done, truncated, info = train.step(command)
++        raw, rr, dd, ii = ev.step(command)
++        b = observation_for_policy(policy, ev, raw)
++        np.testing.assert_array_equal(a, b)
++        np.testing.assert_array_equal(a[:-1], previous[1:])
++        assert r == pytest.approx(rr) and done == dd and not truncated
++        assert info['scenario_id'] == ii['scenario_id'] == 'a'
++        assert a[-1, 6] == pytest.approx((810+10*i)/2000)
++    assert done
++    a, _ = train.reset(options={'scenario_id': 'b', 'realization_id': 0})
++    raw = ev.reset(scenario_id='b', realization_id=0)
++    np.testing.assert_array_equal(a, observation_for_policy(policy, ev, raw))
++    np.testing.assert_array_equal(a, np.repeat(a[-1:], 4, axis=0))
++    assert a[-1, 6] == pytest.approx(.4)
++    bad = raw.copy(); bad[2] += .01
++    with pytest.raises(RuntimeError, match='boundary disagree'):
++        observation_for_policy(policy, ev, bad)
++
++
++def test_native_optimization_terminal_replay_and_serialization():
++    torch.manual_seed(19); np.random.seed(19)
++    agent = make_agent(PVEnv(PhysicalSolar(), observation_mode=MODE))
++    model = agent.model
++    assert agent.state_dim == 10 and agent.observation_shape == (4, 10)
++    assert model.actor.latent_pi[0].in_features == 18
++    assert all(q[0].in_features == 20 for q in model.critic.q_networks)
++    mods = (model.actor, model.critic, model.critic_target)
++    before = [{k: v.detach().clone() for k, v in m.features_extractor.gru.named_parameters()} for m in mods]
++    for m in mods[:2]:
++        ids = {id(p) for g in m.optimizer.param_groups for p in g['params']}
++        assert {id(p) for p in m.features_extractor.gru.parameters()} <= ids
++    assert len({id(m.features_extractor) for m in mods}) == 3
++    from SB3_workspace.workflow import EpisodeCallback
++    owner = SimpleNamespace(agent=agent, env=PhysicalSolar())
++    for _ in range(2):
++        callback = EpisodeCallback(owner, mbpo=False)
++        model.learn(total_timesteps=3, reset_num_timesteps=False, callback=callback)
++        rb = model.replay_buffer
++        assert callback.done and len(callback.infos) == 3
++        np.testing.assert_array_equal(rb.next_observations[(rb.pos-1) % rb.buffer_size, 0],
++                                      callback.terminal_policy_observation)
++    assert agent.updates == 4
++    for m, old in zip(mods, before):
++        assert any(not torch.equal(p, old[k]) for k, p in m.features_extractor.gru.named_parameters())
++        assert all(torch.isfinite(p).all() for p in m.features_extractor.gru.parameters())
++    assert all(p.grad is None for p in model.critic_target.parameters())
++    rb = model.replay_buffer
++    assert type(rb) is ReplayBuffer and rb.size() == 6
++    assert rb.observations.shape == rb.next_observations.shape == (32, 1, 4, 10)
++    for i in range(6):
++        np.testing.assert_array_equal(rb.observations[i, 0, 1:], rb.next_observations[i, 0, :-1])
++    for i in (0, 3):
++        np.testing.assert_array_equal(rb.observations[i, 0], np.repeat(rb.observations[i, 0, -1:], 4, axis=0))
++    terminal = rb.next_observations[2, 0].copy()
++    np.testing.assert_allclose(terminal[:, 6], np.array([800,810,820,830])/2000)
++    assert rb.dones[2, 0] and not rb.timeouts[2, 0]
++    archive, replay = agent.state_dict(), agent.replay_state()
++    restored = make_agent()
++    restored.load_state_dict(archive); restored.load_replay_state(replay)
++    np.testing.assert_array_equal(restored.model.replay_buffer.next_observations[2, 0], terminal)
++    np.testing.assert_allclose(restored.act(terminal, True), agent.act(terminal, True), rtol=0., atol=1e-7)
++    with pytest.raises(ValueError, match='shape'):
++        restored.act(terminal[-1], True)
++    mlp = NativePolicy(observation_mode=MODE, hidden_sizes=(8,8))
++    with pytest.raises(ValueError, match='Incompatible'):
++        mlp.load_state_dict(archive)
++    with pytest.raises(ValueError, match='encoder'):
++        mlp.load_replay_state(replay)
++    with pytest.raises(ValueError, match='standalone SAC'):
++        NativePolicy(observation_mode='geometry10', policy_encoder=ENCODER)
++    with pytest.raises(ValueError, match='synthetic replay'):
++        make_agent(mbpo_kwargs={})
++    bad = deepcopy(replay); bad['policy_encoder']['window_size'] = 5
++    with pytest.raises(ValueError, match='encoder'):
++        restored.load_replay_state(bad)
++
++
++def test_resume_preserves_schedule_weather_and_temporal_replay():
++    from SAC_workspace.src.training.experiment_protocol import configure_training_blocks, DayBlockSchedule
++    from SB3_workspace.workflow import restore_replay
++    class Fixture(PhysicalSolar):
++        randomize_initial_orientation = True
++    protocol = configure_training_blocks(base(5), settings(focus=1, rehearsal=0, draw=None, pose=False))
++    def make():
++        e = PVEnv(Fixture(), protocol, np.random.default_rng(17), schedule_seed=7, observation_mode=MODE)
++        a = make_agent(e)
++        a.model.action_space.seed(36)
++        return e, a
++    torch.manual_seed(71); np.random.seed(71)
++    e, a = make()
++    a.model.learn(3, reset_num_timesteps=False)
++    archive, replay = a.state_dict(), a.replay_state()
++    sr, pr = e.checkpoint_rng()
++    explore = deepcopy(a.model.action_space.np_random.bit_generator.state)
++    tr, nr = torch.get_rng_state(), np.random.get_state()
++    for _ in range(2):
++        a.model.learn(3, reset_num_timesteps=False)
++    expected = {k: v.clone() for k, v in a.model.policy.state_dict().items()}
++    e2, b = make(); b.load_state_dict(archive)
++    restore_replay(SimpleNamespace(agent=b, native_env=e2, env=e2.physical), replay, False)
++    e2.scenario_rng.bit_generator.state = sr; e2.physical.np_random.set_state(pr)
++    b.model.action_space.np_random.bit_generator.state = explore
++    torch.set_rng_state(tr); np.random.set_state(nr)
++    for _ in range(2):
++        b.model.learn(3, reset_num_timesteps=False)
++    assert a.updates == b.updates == 7
++    assert e2.completed_episodes == e.completed_episodes == 3
++    assert e2.scenario_id == e.scenario_id == DayBlockSchedule(protocol, 7).at(3)[0]
++    for k in ('observations','next_observations','actions','rewards','dones','timeouts'):
++        np.testing.assert_array_equal(getattr(a.model.replay_buffer,k)[:9], getattr(b.model.replay_buffer,k)[:9])
++    for k,v in b.model.policy.state_dict().items():
++        torch.testing.assert_close(v, expected[k], atol=1e-7, rtol=1e-6)
++
++
++def test_config_and_manifest_contract(monkeypatch, tmp_path):
++    from SAC_workspace.src.config import config
++    from PV_experiments import core
++    monkeypatch.setattr(config, 'POLICY_OBSERVATION_MODE', MODE)
++    monkeypatch.setattr(config, 'POLICY_ENCODER', 'mlp')
++    old = config.load_config(require_data=False)
++    monkeypatch.setattr(config, 'POLICY_ENCODER', 'weather_gru')
++    new = config.load_config(require_data=False)
++    assert new.train_env == old.train_env and new.eval_env == old.eval_env and new.protocol == old.protocol
++    a = dict(new.algo); assert a.pop('policy_encoder') == ENCODER and a == old.algo
++    monkeypatch.setattr(core, 'require_repo', lambda root: None)
++    monkeypatch.setattr(core, 'dependency_manifest_identity', lambda root: 'test')
++    spec = tmp_path/'spec.json'; spec.write_text('{"enabled": true}')
++    cfg = core.initialize_experiment('gru_test', seeds=[0], epochs=50, uncertainty_file=str(spec),
++                                    algorithms=['sac'], root=tmp_path, dry_run=True)
++    assert cfg['policy_encoder'] == ENCODER and cfg['policy_observation_shape'] == [4,10]
++    assert cfg['state_dim'] == 10 and cfg['policy_observation_features'] == list(policy_features(MODE))
++    path = core.config_path('gru_test', tmp_path); path.parent.mkdir(parents=True, exist_ok=True)
++    core.atomic_json(path,cfg); core.atomic_json(path.parent/'uncertainty_spec.json',{'enabled':True})
++    assert core.load_experiment('gru_test',tmp_path) == cfg
++    monkeypatch.setattr(config,'POLICY_ENCODER','mlp')
++    with pytest.raises(ValueError, match='Frozen policy encoder'):
++        core.initialize_experiment('gru_test', algorithms=['sac'], root=tmp_path, dry_run=True)
++    cfg['policy_observation_shape']=[5,10]; core.atomic_json(path,cfg)
++    with pytest.raises(ValueError, match='temporal observation shape'):
++        core.load_experiment('gru_test',tmp_path)
++
++
++def test_periodic_validation_uses_same_temporal_input():
++    from SAC_workspace.src.training.experiment_protocol import PeriodicEvaluator
++    agent = make_agent(PVEnv(PhysicalSolar(), observation_mode=MODE))
++    p, q = PhysicalSolar(), PhysicalSolar()
++    p.seed(12); q.seed(12)
++    evaluator = PeriodicEvaluator.__new__(PeriodicEvaluator)
++    evaluator.env = p
++    summary = evaluator._run_episode('a', policy=agent, controller='policy')
++    ev = evaluation_environment(agent, q)
++    raw = ev.reset(scenario_id='a', realization_id=0)
++    net = 0.
++    for _ in range(q.horizon):
++        action = agent.act(observation_for_policy(agent, ev, raw), deterministic=True)
++        raw, reward, done, info = ev.step(action)
++        net += reward
++    assert done and summary['episode_steps'] == q.horizon
++    assert summary['net_energy_kwh'] == pytest.approx(net, abs=1e-10)

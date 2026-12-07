@@ -145,6 +145,14 @@ def load_experiment(name:str,root:Path=PROJECT_ROOT):
         mode=cfg.get('policy_observation_mode')
         if cfg.get('policy_observation_features')!=list(policy_features(mode)):
             raise ValueError('Invalid frozen SAC policy feature contract')
+        from SB3_workspace.features import normalize_encoder, policy_input_bounds
+        encoder = normalize_encoder(mode, cfg.get('policy_encoder'))
+        if encoder is not None and cfg.get('policy_observation_shape') != list(policy_input_bounds(mode, encoder)[0].shape):
+            raise ValueError('Invalid frozen SAC temporal observation shape')
+        if encoder is None and 'policy_observation_shape' in cfg:
+            raise ValueError('Unexpected temporal observation shape for instantaneous policy')
+    elif cfg.get('policy_encoder') is not None or 'policy_observation_shape' in cfg:
+        raise ValueError('Paired experiments cannot use a temporal policy encoder')
     if sorted(cfg.get('seeds',[]))!=cfg.get('seeds') or not cfg['seeds']:
         raise ValueError('Invalid experiment seed plan')
     frozen=base_path(name,root)/'uncertainty_spec.json'
@@ -178,12 +186,18 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
             policy_observation_mode = 'geometry10'
     if algorithms==['sac','mbpo'] and policy_observation_mode!='geometry10':raise ValueError('Paired MBPO requires Geometry10')
     if algorithms==['sac'] and (model_epochs is not None or model_max_train_samples is not None):raise ValueError('MBPO model overrides are not applicable to standalone SAC')
+    encoder = None
+    if algorithms == ['sac']:
+        from SAC_workspace.src.config.config import configured_policy_encoder
+        encoder = configured_policy_encoder(policy_observation_mode)
     path=config_path(name,root)
     requested=sorted(seeds) if seeds is not None else None
     if path.exists():
         cfg=load_experiment(name,root)
         if cfg.get('algorithms',['sac','mbpo'])!=algorithms or cfg.get('policy_observation_mode','geometry10')!=policy_observation_mode:
             raise ValueError('Frozen algorithm or policy observation mode differs; use the original mode or a new experiment name')
+        if cfg.get('policy_encoder') != encoder:
+            raise ValueError('Frozen policy encoder differs; use the original encoder or a new experiment name')
         if cfg.get('training_runtime') is None or cfg.get('dataset_identity') is None:
             raise ValueError('Existing experiment predates source/data provenance; use a new experiment name')
         if cfg.get('training_runtime')!=runtime_identity(root) or cfg.get('dataset_identity')!=dataset_identity(root):
@@ -239,6 +253,9 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
         from SB3_workspace.env import policy_features
         data.update(algorithms=algorithms,policy_observation_mode=policy_observation_mode,
                     policy_observation_features=list(policy_features(policy_observation_mode)))
+        if encoder is not None:
+            from SB3_workspace.features import policy_input_bounds
+            data.update(policy_encoder=encoder, policy_observation_shape=list(policy_input_bounds(policy_observation_mode, encoder)[0].shape))
         data['repository_workflows']={'training':'MBPO_workspace.workflows.08_monte_carlo_train',
             'evaluation':'thermal6_mode_v2.evaluate_sac','representation':'PV_experiments.represent'}
     dest=base_path(name,root)
@@ -293,6 +310,10 @@ def inspect_training_run(cfg,algorithm,seed,root=PROJECT_ROOT):
         saved=read_json(d/'config.json')
         if saved['algo'].get('policy_observation_mode','geometry10')!=mode:
             raise ValueError('Saved SAC configuration differs from frozen policy mode')
+        if (meta.get('policy_encoder') != cfg.get('policy_encoder') or
+                saved['algo'].get('policy_encoder') != cfg.get('policy_encoder') or
+                meta.get('policy_observation_shape') != cfg.get('policy_observation_shape')):
+            raise ValueError('Run encoder contract differs from frozen experiment')
     identity_path=d/'training_identity.json'
     if cfg.get('training_runtime') is not None:
         identity=read_json(identity_path) if identity_path.is_file() else None

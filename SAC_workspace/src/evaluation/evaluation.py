@@ -64,6 +64,8 @@ def run_episode(cfg: SACConfig, method: str, scenario_id: str, seed: int, agent=
     owns_env = env is None
     if owns_env:
         env = SACEnvironment(cfg.eval_env)
+    from SB3_workspace.features import evaluation_environment
+    env = evaluation_environment(agent if method == 'sac' else None, env)
     env.seed(int(seed))
     path = {'method': method, 'scenario_id': scenario_id, 'seed': int(seed),
             'reward': [], 'power': [], 'energy': [], 'cost': [], 'tilt': [],
@@ -121,7 +123,8 @@ def load_agent(cfg: SACConfig, checkpoint: str | Path, device='cpu') -> SACAgent
     agent = SACAgent(hidden_sizes=cfg.algo['hidden_sizes'], lr=cfg.algo['lr'],
                      gamma=cfg.algo['gamma'], tau=cfg.algo['tau'], reward_scale=cfg.algo['reward_scale'],
                      alpha_init=cfg.algo['alpha_init'], target_entropy=cfg.algo['target_entropy'], min_alpha=cfg.algo['min_alpha'], device=device,
-                     observation_mode=cfg.algo.get('policy_observation_mode','geometry10'))
+                     observation_mode=cfg.algo.get('policy_observation_mode','geometry10'),
+                     policy_encoder=cfg.algo.get('policy_encoder'))
     agent.load_state_dict(state)
     agent.actor.eval()
     agent.checkpoint_resolved_mdp = data.get('resolved_mdp')

@@ -42,6 +42,8 @@ def write_csv(path, rows):
 def evaluate(env, agent, sid, draw, method, *, trace=False):
     from mbpo.geometry10 import hold_action, action_for_target_orientation, IRRADIANCE_NORM
     from mbpo.env.baseline_contract import astronomical_action
+    from SB3_workspace.features import evaluation_environment
+    env = evaluation_environment(agent if method == 'sac' else None, env)
     obs=env.reset(scenario_id=sid,realization_id=draw);u=env.unwrapped
     sig=u._weather_profile_sha256; pose=(float(u.tilt),float(u.azimuth)); rows=[]; states=[]
     gross=cost=net=tilt_travel=az_travel=0.
@@ -208,7 +210,7 @@ def main(argv=None):
         torch.set_num_threads(a.threads);random.seed(a.seed);np.random.seed(a.seed);torch.manual_seed(a.seed)
         mode=opts.get("policy_observation_mode","geometry10")
         native=PVEnv(physical,observation_mode=mode)
-        agent=NativePolicy(env=native,device='cpu',observation_mode=mode,**{k:opts[k] for k in ('hidden_sizes','lr','gamma','tau','reward_scale','alpha_init','target_entropy','min_alpha','replay_size','start_steps','batch_size','updates_per_step')})
+        agent=NativePolicy(env=native,device='cpu',observation_mode=mode,policy_encoder=opts.get('policy_encoder'),**{k:opts[k] for k in ('hidden_sizes','lr','gamma','tau','reward_scale','alpha_init','target_entropy','min_alpha','replay_size','start_steps','batch_size','updates_per_step')})
         agent.model.action_space.seed(a.seed+cfg.protocol['split_seed']+29)
         atomic_json(out/'diagnostic_metadata.json',dict(status='running',scope='TRAIN same-day overfitting only',scenario_id=sid,training_draw=0,weather_sha256=expected,seed=a.seed,epochs=a.epochs,algo=opts,action_semantics=ACTION_SEMANTICS,protocol_sha256=split['protocol_sha256'],runtime=runtime_identity(ROOT,'training'),diagnostic_sha256=sha_file(Path(__file__)),resolved_mdp=physical.resolved_mdp,preflight_sha256=sha_file(audit)))
         methods=('fixed','astronomical','horizontal');refs=[evaluate(ev,agent,sid,0,m)[0] for m in methods];assert_pair(refs)

@@ -50,6 +50,8 @@ def identity(cfg, seed, stage, draws, root, meta):
     return dict(schema=1, mode=stage, algorithms=['sac'], experiment=cfg['name'], seed=seed,
                 draws_per_day=draws, final_epoch=meta['final_epoch'],
                 policy_observation_mode=cfg['policy_observation_mode'],
+                policy_encoder=cfg.get('policy_encoder'),
+                policy_observation_shape=cfg.get('policy_observation_shape'),
                 checkpoint_sha256=meta['final_checkpoint_sha256'],
                 training_identity_sha256=meta['training_identity_sha256'],
                 protocol_sha256=meta['scenario_protocol_sha256'],
@@ -78,7 +80,9 @@ def validate_tables(out, meta, split, stage, draws):
     if (summary['stage'] != stage or summary['seed'] != meta['seed'] or
             summary['checkpoint_sha256'] != meta['final_checkpoint_sha256'] or
             summary['protocol_sha256'] != meta['scenario_protocol_sha256'] or
-            summary['policy_observation_mode'] != meta.get('policy_observation_mode','geometry10')):
+            summary['policy_observation_mode'] != meta.get('policy_observation_mode','geometry10') or
+            summary.get('policy_encoder') != meta.get('policy_encoder') or
+            summary.get('policy_observation_shape') != meta.get('policy_observation_shape')):
         raise ValueError('Evaluation identity mismatch')
     idx = pd.MultiIndex.from_product([days, range(draws), METHODS], names=['scenario_id','draw','method'])
     indexed = daily.set_index(list(idx.names), verify_integrity=True)
@@ -153,11 +157,13 @@ def sealed_data(cfg, seed, stage, root, verified, *, draws=None):
 
 def evaluate_managed(args, cfg, seeds, root):
     from mbpo.audit_support import sha_file
-    from SAC_workspace.src.config.config import POLICY_OBSERVATION_MODE
+    from SAC_workspace.src.config.config import POLICY_OBSERVATION_MODE, configured_policy_encoder
     if args.mode not in ('smoke','validation','test'):
         raise ValueError('Standalone SAC supports smoke, validation and test; MBPO model evaluation is not applicable')
     if POLICY_OBSERVATION_MODE != cfg['policy_observation_mode']:
         raise ValueError('Set PV_POLICY_OBSERVATION_MODE to the frozen experiment mode')
+    if configured_policy_encoder(POLICY_OBSERVATION_MODE) != cfg.get('policy_encoder'):
+        raise ValueError('Set PV_POLICY_ENCODER to the frozen experiment encoder')
     if args.mode == 'test' and not args.confirm_test:
         raise ValueError('Use --confirm-test only after freezing the design')
     draws = int(args.draws if args.draws is not None else (3 if args.mode=='smoke' else 100))
@@ -269,5 +275,5 @@ def represent_managed(args,cfg,seeds,root):
                 render_evaluation(daily,trace,d)
                 p=evaluation_dir(cfg,args.stage,seed,root);sources[f'seed{seed}_evaluation']={f:sha(p/f) for f in (*FILES,'manager_provenance.json')}
         code=['PV_experiments/standalone_sac.py','PV_experiments/representation/training.py','PV_experiments/representation/dataset.py','SAC_workspace/src/evaluation/plots.py']
-        write_json(out/'representation_manifest.json',dict(schema=1,experiment=cfg['name'],stage=args.stage,seeds=seeds,kinds=list(kinds),sources=sources,policy_observation_mode=cfg['policy_observation_mode'],representation_code_sha256={f:sha(root/f) for f in code},output_sha256=report_inventory(out),note='No MBPO data, no synthetic rollouts; learning curves always use frozen validation draw zero. Final evaluation plots are per training seed and average paired historical-day/weather draws.'))
+        write_json(out/'representation_manifest.json',dict(schema=1,experiment=cfg['name'],stage=args.stage,seeds=seeds,kinds=list(kinds),sources=sources,policy_observation_mode=cfg['policy_observation_mode'],policy_encoder=cfg.get('policy_encoder'),policy_observation_shape=cfg.get('policy_observation_shape'),representation_code_sha256={f:sha(root/f) for f in code},output_sha256=report_inventory(out),note='No MBPO data, no synthetic rollouts; learning curves always use frozen validation draw zero. Final evaluation plots are per training seed and average paired historical-day/weather draws.'))
     print('Published:',target)

@@ -73,7 +73,7 @@ def attach_native(owner, device, mbpo):
     if mbpo:
         m = owner.cfg.model
         kwargs = dict(real_ratio=m.real_ratio, model_capacity=min(m.model_pool_capacity, m.model_retain_epochs*m.rollout_batch_size*m.rollout_length), reward_scale=a['reward_scale'], scenario_seed=owner.seed+1, model_seed=owner.seed+2, validation_fraction=m.model_holdout_fraction, max_model_reuse_per_episode=m.model_max_reuse_per_episode, updates_per_episode=int(owner.env.horizon)*int(a['updates_per_step']))
-    owner.agent = NativePolicy(hidden_sizes=a['hidden_sizes'], lr=a['lr'], gamma=a['gamma'], tau=a['tau'], reward_scale=a['reward_scale'], alpha_init=a['alpha_init'], target_entropy=a['target_entropy'], min_alpha=a['min_alpha'], device=device, env=owner.native_env, replay_size=a['replay_size'], start_steps=a['start_steps'], batch_size=a['batch_size'], updates_per_step=a['updates_per_step'], mbpo_kwargs=kwargs, observation_mode=mode)
+    owner.agent = NativePolicy(hidden_sizes=a['hidden_sizes'], lr=a['lr'], gamma=a['gamma'], tau=a['tau'], reward_scale=a['reward_scale'], alpha_init=a['alpha_init'], target_entropy=a['target_entropy'], min_alpha=a['min_alpha'], device=device, env=owner.native_env, replay_size=a['replay_size'], start_steps=a['start_steps'], batch_size=a['batch_size'], updates_per_step=a['updates_per_step'], mbpo_kwargs=kwargs, observation_mode=mode, policy_encoder=a.get('policy_encoder'))
     # Native SB3 warm-up uses action_space.sample(). Preserve the separate,
     # paired exploration generator (the physical scenario stream is independent).
     owner.agent.model.action_space.seed(int(owner.seed)+int((owner.cfg.sac if mbpo else owner.cfg).protocol['split_seed'])+29)
@@ -120,8 +120,11 @@ class EpisodeCallback(BaseCallback):
         if mode == 'geometry10':
             remaining = next_obs[-1]
         else:
-            from .env import check_policy_observation
-            check_policy_observation(next_obs, mode)
+            from .features import check_policy_input
+            encoder = getattr(self.owner.agent, 'policy_encoder', None)
+            check_policy_input(next_obs, mode, encoder)
+            if encoder is not None and next_obs.shape != self.owner.agent.observation_shape:
+                raise RuntimeError('Temporal collector returned an invalid observation shape')
             remaining = info['pv_remaining_fraction']
             expected = (self.owner.env.horizon - len(self.infos) - 1) / self.owner.env.horizon
             if not np.isclose(remaining, expected, atol=1e-6):

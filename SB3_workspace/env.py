@@ -152,6 +152,11 @@ def project_policy_observation(physical, observation, mode):
 
 def observation_for_policy(policy, physical, observation):
     mode = getattr(policy, 'observation_mode', 'geometry10')
+    if getattr(policy, 'policy_encoder', None) is not None:
+        from .features import TemporalEvaluationEnv
+        if not isinstance(physical, TemporalEvaluationEnv):
+            raise RuntimeError('Temporal inference requires a reset, history-aware evaluation environment')
+        return physical.observation_for(policy, observation)
     if mode == 'geometry10':
         return observation  # preserve the original evaluator interface
     return project_policy_observation(physical, observation, mode)
@@ -265,6 +270,7 @@ class PVEnv(gym.Env):
             base = self.physical.unwrapped
             if draw is not None and base.weather_uncertainty['enabled'] and base._weather_realization_id != draw:
                 raise RuntimeError('Physical reset did not honor the frozen weather draw')
+        self.last_physical_observation = obs.copy()
         self.steps, self.terminal = 0, False
         return project_policy_observation(self.physical, obs, self.observation_mode), {'scenario_id': self.scenario_id}
 
@@ -325,6 +331,7 @@ class PVEnv(gym.Env):
             if (not np.allclose(policy_obs[7:10], expected, rtol=0., atol=2e-6)
                     or not np.allclose(policy_obs[3:5], expected_pose, rtol=0., atol=2e-6)):
                 raise RuntimeError('Solar-relative observation disagrees with boundary geometry')
+        self.last_physical_observation = obs.copy()
         return policy_obs, float(reward), self.terminal, False, info
 
     def close(self):

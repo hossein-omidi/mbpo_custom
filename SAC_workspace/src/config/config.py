@@ -150,6 +150,19 @@ def _literal_mapping_fields(path: Path, name: str, keys: set[str]) -> dict:
 # Set PV_POLICY_OBSERVATION_MODE=thermal6_ghi to run the seven-feature baseline.
 POLICY_OBSERVATION_MODE = os.environ.get('PV_POLICY_OBSERVATION_MODE', 'thermal6_solar_relative')
 
+# Keep the existing instantaneous policy as the default. No physics changes.
+POLICY_ENCODER = os.environ.get('PV_POLICY_ENCODER', 'mlp')
+WEATHER_GRU = dict(type='weather_gru', window_size=4, hidden_size=8, padding_type='reset')
+
+
+def configured_policy_encoder(mode):
+    if POLICY_ENCODER == 'mlp':
+        return None
+    if POLICY_ENCODER != 'weather_gru':
+        raise ValueError(f'Unknown PV_POLICY_ENCODER: {POLICY_ENCODER!r}')
+    from SB3_workspace.features import normalize_encoder
+    return normalize_encoder(mode, WEATHER_GRU)
+
 # Optional experimental collection schedule; None preserves original IID training.
 # Recommended paired experiment: dict(focus_episodes=100, rehearsal_episodes=150,
 #                                     fixed_draw=0, fixed_initial_orientation=True)
@@ -251,6 +264,9 @@ def load_config(require_data: bool = True, *, power_model='pvwatts_sapm',
         if power_model != 'pvwatts_sapm':
             raise ValueError('Thermal6-family modes require PVWatts/SAPM')
         algo['policy_observation_mode'] = POLICY_OBSERVATION_MODE
+    encoder = configured_policy_encoder(POLICY_OBSERVATION_MODE)
+    if encoder is not None:
+        algo['policy_encoder'] = encoder
     if POLICY_OBSERVATION_MODE in ('thermal6_ghi', 'thermal6_diffuse', 'thermal6_solar_relative'):
         for env_name, env in (('training', nsrdb), ('evaluation', eval_env)):
             if env.get('weather_source') != 'nsrdb_multiyear':

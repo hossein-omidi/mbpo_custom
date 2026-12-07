@@ -404,6 +404,7 @@ def prepare_run_metadata(
     run_dir: str | Path, *, algorithm: str, seed: int, config_sha256: str,
     shared_sac_config_sha256: str, resolved_mdp: dict, protocol: dict,
     horizon: int, resume: bool, policy_observation_mode: str = "geometry10",
+    policy_encoder=None,
 ) -> dict:
     run_dir = Path(run_dir)
     path = run_dir / "run_metadata.json"
@@ -444,6 +445,12 @@ def prepare_run_metadata(
         metadata["policy_observation_mode"] = policy_observation_mode
         metadata["policy_state_dim"] = len(policy_bounds(policy_observation_mode)[0])
         metadata["policy_observation_features"] = list(policy_features(policy_observation_mode))
+    if policy_encoder is not None:
+        from SB3_workspace.features import normalize_encoder, policy_input_bounds
+        if algorithm != 'sac':
+            raise ValueError('Temporal encoder is standalone SAC only')
+        metadata['policy_encoder'] = normalize_encoder(policy_observation_mode, policy_encoder)
+        metadata['policy_observation_shape'] = list(policy_input_bounds(policy_observation_mode, policy_encoder)[0].shape)
     if resume:
         if not path.is_file():
             raise FileNotFoundError("Resume requires run_metadata.json from the original run")
@@ -547,23 +554,25 @@ class PeriodicEvaluator:
     def _run_episode(self, scenario_id: str, *, policy=None, controller: str = "fixed") -> dict:
         # A fixed common uncertainty realization maintains identical
         # reference and learned-policy weather at every checkpoint.
-        obs = self.env.reset(scenario_id=scenario_id, realization_id=0)
+        from SB3_workspace.features import evaluation_environment
+        env = evaluation_environment(policy if controller == 'policy' else None, self.env)
+        obs = env.reset(scenario_id=scenario_id, realization_id=0)
         gross = 0.0
         movement = 0.0
         net = 0.0
         steps = 0
-        underlying = self.env.unwrapped
-        for _ in range(self.env.horizon):
+        underlying = env.unwrapped
+        for _ in range(env.horizon):
             if controller == "policy":
                 from SB3_workspace.env import observation_for_policy
-                action = policy.act(observation_for_policy(policy, self.env, obs), deterministic=True)
+                action = policy.act(observation_for_policy(policy, env, obs), deterministic=True)
             elif controller == "fixed":
                 action = hold_action(float(underlying.tilt), float(underlying.azimuth))
             elif controller == "dual_axis_instantaneous":
                 action = astronomical_action(underlying)
             else:
                 raise ValueError(f"Unknown evaluation controller: {controller}")
-            obs, reward, done, info = self.env.step(action)
+            obs, reward, done, info = env.step(action)
             if str(info.get("scenario_id")) != str(scenario_id):
                 raise RuntimeError("Evaluation environment changed the explicitly selected NSRDB scenario")
             gross += float(info["energy_kwh"])
@@ -721,6 +730,9 @@ class PeriodicEvaluator:
         if getattr(policy, "observation_mode", "geometry10") != "geometry10":
             metadata["policy_observation_mode"] = policy.observation_mode
             metadata["policy_state_dim"] = policy.state_dim
+        if getattr(policy, 'policy_encoder', None) is not None:
+            metadata['policy_encoder'] = policy.policy_encoder
+            metadata['policy_observation_shape'] = list(policy.observation_shape)
         state = {k: v.detach().cpu().clone() for k, v in policy.actor.state_dict().items()}
         tmp = path.with_suffix(".tmp")
         torch.save({"metadata": metadata, "actor_state_dict": state}, tmp)

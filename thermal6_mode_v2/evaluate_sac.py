@@ -41,6 +41,8 @@ def main():
     if build_scenario_protocol(cfg.sac.manifest,cfg.sac.protocol)!=split:raise ValueError('Current scenario protocol differs from frozen run')
     mode=cfg.sac.algo.get('policy_observation_mode','geometry10')
     if mode!=frozen['algo'].get('policy_observation_mode','geometry10'):raise ValueError('Policy observation mode mismatch')
+    if cfg.sac.algo.get('policy_encoder') != frozen['algo'].get('policy_encoder'):
+        raise ValueError('Policy encoder mismatch; use the original PV_POLICY_ENCODER')
     days=list(split['validation_ids' if a.stage=='smoke' else a.stage+'_ids'])
     if a.stage=='smoke': days=days[:2]
     if not days or len(set(days))!=len(days) or set(days)&set(split['train_ids']):raise ValueError('Invalid independent evaluation partition')
@@ -59,6 +61,8 @@ def main():
             print('Evaluated',sid,flush=True)
         lookup={(r['scenario_id'],r['draw'],r['method']):r['net_kwh'] for r in records}
         summary=dict(policy_observation_mode=mode,stage=a.stage,seed=meta['seed'],checkpoint_sha256=meta['final_checkpoint_sha256'],protocol_sha256=digest,methods={m:mc.nested_summary(records,m) for m in methods},paired_net_energy_differences={f'sac_minus_{m}':mc.nested_summary(records,lookup,paired=('sac',m)) for m in methods[1:]},scope='Fixed historical days, paired weather draws; one training seed; no population or training-seed confidence interval')
+        if agent.policy_encoder is not None:
+            summary.update(policy_encoder=agent.policy_encoder, policy_observation_shape=list(agent.observation_shape))
         with new_output(a.out) as out:
             write_csv(out/'daily_by_draw.csv',records);write_csv(out/'trajectories_draw0.csv',trajectories)
             atomic_json(out/'summary.json',summary)

@@ -12,7 +12,9 @@ from stable_baselines3.common.monitor import Monitor
 from mbpo.geometry10 import ACTION_SEMANTICS, STATE_DIM, ACTION_DIM, check_batch
 from . import BACKEND, SB3_VERSION
 from .replay import MixedReplay
-from .env import policy_bounds, check_policy_observation
+from .env import policy_bounds
+from .features import (normalize_encoder, policy_input_bounds, check_policy_input,
+                       wrap_policy_environment, encoder_policy_kwargs, check_model_encoder)
 
 
 def require_cpu_runtime(device='cpu'):
@@ -65,7 +67,7 @@ class NativePolicy:
                  lr=3e-4, gamma=1., tau=.005, reward_scale=100., alpha_init=1.,
                  target_entropy=-2., min_alpha=None, device='cpu', env=None,
                  replay_size=50_000, start_steps=8_000, batch_size=256, updates_per_step=2,
-                 mbpo_kwargs=None, observation_mode="geometry10"):
+                 mbpo_kwargs=None, observation_mode="geometry10", policy_encoder=None):
         if sb3.__version__ != SB3_VERSION:
             raise RuntimeError(f'Expected stable-baselines3=={SB3_VERSION}, found {sb3.__version__}')
         if min_alpha is not None:
@@ -73,6 +75,8 @@ class NativePolicy:
         self.observation_mode = observation_mode
         low, high = policy_bounds(observation_mode)
         self.state_dim = len(low)
+        self.policy_encoder = normalize_encoder(observation_mode, policy_encoder)
+        self.observation_shape = policy_input_bounds(observation_mode, self.policy_encoder)[0].shape
         state_dim = self.state_dim if state_dim is None else state_dim
         if observation_mode != "geometry10" and mbpo_kwargs is not None:
             raise ValueError("Thermal6-family modes do not support synthetic replay; MBPO remains Geometry10-only")
@@ -89,20 +93,28 @@ class NativePolicy:
         self.spec = dict(hidden_sizes=list(hidden_sizes), lr=float(lr), gamma=float(gamma), tau=float(tau), reward_scale=float(reward_scale), alpha_init=float(alpha_init), target_entropy=float(target_entropy), min_alpha=None, log_std_init=None, use_sde=False)
         if observation_mode != "geometry10":
             self.spec["policy_observation_mode"] = observation_mode
+        if self.policy_encoder is not None:
+            self.spec['policy_encoder'] = self.policy_encoder
+            self.spec['policy_observation_shape'] = list(self.observation_shape)
         self.device = require_cpu_runtime(device)
         self.model = None
         self.train_env = None
         self.logger = EpisodeLogger()
         if env is not None:
-            self.train_env = gym.wrappers.TransformReward(Monitor(env), lambda r: float(reward_scale)*r)
+            wrapped = wrap_policy_environment(env, observation_mode, self.policy_encoder)
+            self.train_env = gym.wrappers.TransformReward(Monitor(wrapped), lambda r: float(reward_scale)*r)
+            policy_kwargs = {'net_arch':{'pi':list(hidden_sizes),'qf':list(hidden_sizes)},
+                             'activation_fn':torch.nn.ReLU, 'n_critics':2}
+            policy_kwargs.update(encoder_policy_kwargs(observation_mode, self.policy_encoder))
             self.model = SAC('MlpPolicy', self.train_env, learning_rate=float(lr),
                 buffer_size=int(replay_size), learning_starts=int(start_steps), batch_size=int(batch_size),
                 tau=float(tau), gamma=float(gamma), train_freq=(1,'step'), gradient_steps=int(updates_per_step),
                 target_update_interval=1, ent_coef=f'auto_{alpha_init}', target_entropy=float(target_entropy),
                 n_steps=1, use_sde=False, optimize_memory_usage=False,
                 replay_buffer_class=MixedReplay if mbpo_kwargs is not None else ReplayBuffer,
-                replay_buffer_kwargs=mbpo_kwargs, policy_kwargs={'net_arch':{'pi':list(hidden_sizes),'qf':list(hidden_sizes)}, 'activation_fn':torch.nn.ReLU, 'n_critics':2},
+                replay_buffer_kwargs=mbpo_kwargs, policy_kwargs=policy_kwargs,
                 seed=None, device=device, verbose=0)
+            check_model_encoder(self.model, self.observation_mode, self.policy_encoder)
             self.model.set_logger(self.logger)
 
     @property
@@ -117,8 +129,11 @@ class NativePolicy:
     def updates(self):
         return int(self.model._n_updates)
 
+    def validate_observation(self, state):
+        return check_policy_input(state, self.observation_mode, self.policy_encoder)
+
     def act(self, state, deterministic=False):
-        action, _ = self.model.predict(check_policy_observation(state, self.observation_mode), deterministic=deterministic)
+        action, _ = self.model.predict(self.validate_observation(state), deterministic=deterministic)
         return np.asarray(action, dtype=np.float32)
 
     def state_dict(self):
@@ -132,11 +147,12 @@ class NativePolicy:
         if state.get('backend') != BACKEND or state.get('sb3_version') != SB3_VERSION or state.get('spec') != self.spec or state.get('action_semantics') != ACTION_SEMANTICS or state.get('state_dim') != self.state_dim:
             raise ValueError('Incompatible native SAC checkpoint; start a fresh run')
         self.model = SAC.load(BytesIO(state['native_zip']), env=self.train_env, device=self.device, force_reset=True)
-        low, high = policy_bounds(self.observation_mode)
-        if (self.model.observation_space.shape != (self.state_dim,) or
+        low, high = policy_input_bounds(self.observation_mode, self.policy_encoder)
+        if (self.model.observation_space.shape != self.observation_shape or
                 not np.array_equal(self.model.observation_space.low, low) or
                 not np.array_equal(self.model.observation_space.high, high)):
             raise ValueError("Native archive observation contract mismatch")
+        check_model_encoder(self.model, self.observation_mode, self.policy_encoder)
         self.model.set_logger(self.logger)
         actual = self.actor.state_dict()
         if self.updates != state['updates'] or set(actual) != set(state['actor']) or any(not torch.equal(v.detach().cpu(), state['actor'][k].cpu()) for k,v in actual.items()):
@@ -145,20 +161,26 @@ class NativePolicy:
     def replay_state(self):
         archive = BytesIO()
         self.model.save_replay_buffer(archive)
-        return {'backend': BACKEND, 'native_pickle': archive.getvalue(), 'count': self.model.replay_buffer.size(), 'policy_observation_mode': self.observation_mode}
+        result = {'backend': BACKEND, 'native_pickle': archive.getvalue(), 'count': self.model.replay_buffer.size(), 'policy_observation_mode': self.observation_mode}
+        if self.policy_encoder is not None:
+            result.update(policy_encoder=self.policy_encoder, policy_observation_shape=list(self.observation_shape))
+        return result
 
     def load_replay_state(self, state):
         if state.get('backend') != BACKEND or state.get('policy_observation_mode', 'geometry10') != self.observation_mode:
             raise ValueError('Incompatible native replay checkpoint or policy observation mode')
+        if (state.get('policy_encoder') != self.policy_encoder or
+                state.get('policy_observation_shape', list(self.observation_shape) if self.policy_encoder is None else None) != list(self.observation_shape)):
+            raise ValueError('Incompatible native replay encoder contract')
         self.model.load_replay_buffer(BytesIO(state['native_pickle']), truncate_last_traj=False)
         rb = self.model.replay_buffer
-        if rb.observations.shape[-1] != self.state_dim:
+        if rb.observations.shape[2:] != self.observation_shape:
             raise ValueError('Native replay observation dimension mismatch')
         if self.observation_mode != 'geometry10':
-            low, high = policy_bounds(self.observation_mode)
+            low, high = policy_input_bounds(self.observation_mode, self.policy_encoder)
             if (type(rb) is not ReplayBuffer or rb.optimize_memory_usage or
                     rb.next_observations is None or rb.next_observations.shape != rb.observations.shape or
-                    rb.observation_space.shape != (self.state_dim,) or
+                    rb.observation_space.shape != self.observation_shape or
                     not np.array_equal(rb.observation_space.low, low) or
                     not np.array_equal(rb.observation_space.high, high)):
                 raise ValueError('Thermal6 requires native separate-observation replay with matching space')

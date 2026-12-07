@@ -41,6 +41,8 @@ def action_for(method,env,obs,agent):
 
 
 def run_one(env,method,sid,draw,policy=None):
+    from SB3_workspace.features import evaluation_environment
+    env = evaluation_environment(policy if method in ('sac', 'mbpo') else None, env)
     obs=env.reset(scenario_id=sid,realization_id=int(draw))
     u=env.unwrapped
     first_pose=(float(u.tilt),float(u.azimuth))
@@ -204,7 +206,8 @@ def load_policy(cfg,which,checkpoint,device,expected_protocol_sha256=None, *, ex
     agent=SACAgent(hidden_sizes=a['hidden_sizes'],lr=a['lr'],gamma=a['gamma'],
           tau=a['tau'],reward_scale=a['reward_scale'],alpha_init=a['alpha_init'],
           target_entropy=a['target_entropy'],min_alpha=a['min_alpha'],device=device,
-          observation_mode=a.get('policy_observation_mode','geometry10'))
+          observation_mode=a.get('policy_observation_mode','geometry10'),
+          policy_encoder=a.get('policy_encoder'))
     agent.load_state_dict(data['agent']);agent.actor.eval()
     agent.loaded_checkpoint_sha256=loaded_sha
     agent.loaded_checkpoint_seed=int(data['seed']); agent.loaded_checkpoint_epoch=int(data['epoch'])

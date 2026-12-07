@@ -92,7 +92,8 @@ class SACTrainer:
                 shared_sac_config_sha256=canonical_json_sha256(cfg.to_dict()),
                 resolved_mdp=self.env.resolved_mdp, protocol=self.scenario_protocol,
                 horizon=self.env.horizon, resume=resume is not None,
-                policy_observation_mode=cfg.algo.get("policy_observation_mode", "geometry10"))
+                policy_observation_mode=cfg.algo.get("policy_observation_mode", "geometry10"),
+                policy_encoder=cfg.algo.get('policy_encoder'))
             self.epoch, self.env_steps = 0, 0
             attach_native(self, device, mbpo=False)
             bind_run(self.outdir, resume is not None, self.env.resolved_mdp)

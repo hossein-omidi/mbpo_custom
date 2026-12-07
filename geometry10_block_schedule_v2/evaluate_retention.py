@@ -108,6 +108,9 @@ def main():
                 if (snap['metadata'].get('policy_observation_mode','geometry10')!=mode or
                         snap['metadata'].get('policy_state_dim',snap['metadata']['state_dim'])!=agent.state_dim):
                     raise ValueError('Snapshot policy mode or dimension differs from loaded controller')
+                if (snap['metadata'].get('policy_encoder') != agent.policy_encoder or
+                        snap['metadata'].get('policy_observation_shape', list(agent.observation_shape) if agent.policy_encoder is None else None) != list(agent.observation_shape)):
+                    raise ValueError('Snapshot encoder contract differs from loaded controller')
                 agent.actor.load_state_dict(snap['actor_state_dict'],strict=True);agent.actor.eval()
                 sources[alg][str(epoch)]=digest
                 for sid in days:
