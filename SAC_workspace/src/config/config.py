@@ -156,13 +156,9 @@ POLICY_OBSERVATION_MODE = os.environ.get('PV_POLICY_OBSERVATION_MODE', 'thermal6
 TRAINING_BLOCKS = dict(
     focus_episodes=1,
     rehearsal_episodes=0,
-    fixed_draw=0,
+    fixed_draw=None,
     fixed_initial_orientation=True,
-    focus_ids=[
-        '2023-04-02',
-        '2020-02-14',
-        '2020-09-03',
-    ],
+    focus_ids=None,
 )
 
 
