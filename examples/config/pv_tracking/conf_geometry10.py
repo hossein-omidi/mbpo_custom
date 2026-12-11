@@ -15,13 +15,13 @@ CONFIG_VERSION = 'pv_tracking_conf_geometry10_nsrdb_2026'
 TRAINING_STAGE = 'conf_geometry10'
 
 # Geometry10 state; hidden widths remain unchanged.
-_SAC_HIDDEN = (64, 64)
+_SAC_HIDDEN = (128, 128)
 
 params = build_nsrdb_params(
     CONFIG_VERSION,
     TRAINING_STAGE,
     algo_kwargs={
-        'n_epochs': 2000,
+        'n_epochs': 3000,
         'n_initial_exploration_steps': 8000,
         'real_ratio': 0.85,
         'discount': 1.0,
@@ -35,10 +35,10 @@ params = build_nsrdb_params(
         'hidden_dim': 64,
     },
     policy_params_kwargs={
-        'hidden_layer_sizes': (64, 64),
+        'hidden_layer_sizes': (128, 128),
     },
     q_params_kwargs={
-        'hidden_layer_sizes': (64, 64),
+        'hidden_layer_sizes': (128, 128),
     },
     train_env_kwargs={
         'observation_mode': 'geometry10',
@@ -57,7 +57,7 @@ params = build_nsrdb_params(
     },
     replay_pool_params_kwargs={
         'kwargs': {
-            'max_size': 200000,
+            'max_size': 500000,
         }
     },
 )

@@ -151,7 +151,7 @@ def _literal_mapping_fields(path: Path, name: str, keys: set[str]) -> dict:
 POLICY_OBSERVATION_MODE = os.environ.get('PV_POLICY_OBSERVATION_MODE', 'thermal6_solar_relative')
 
 # Keep the existing instantaneous policy as the default. No physics changes.
-POLICY_ENCODER = os.environ.get('PV_POLICY_ENCODER', 'mlp')
+POLICY_ENCODER = os.environ.get('PV_POLICY_ENCODER', 'weather_gru')
 WEATHER_GRU = dict(type='weather_gru', window_size=4, hidden_size=8, padding_type='reset')
 
 
