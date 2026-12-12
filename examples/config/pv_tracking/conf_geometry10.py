@@ -44,6 +44,8 @@ params = build_nsrdb_params(
         'observation_mode': 'geometry10',
         'movement_penalty': 1.0,
         'movement_cost_mode': 'geometry',
+        'max_delta_tilt': 5.0,
+        'max_delta_azimuth': 10.0,
     },
     eval_env_kwargs={
         'observation_mode': 'geometry10',
@@ -51,6 +53,8 @@ params = build_nsrdb_params(
         'randomize_scenario': True,
         'movement_penalty': 1.0,
         'movement_cost_mode': 'geometry',
+        'max_delta_tilt': 5.0,
+        'max_delta_azimuth': 10.0,
     },
     run_params_kwargs={
         'checkpoint_replay_pool': True,

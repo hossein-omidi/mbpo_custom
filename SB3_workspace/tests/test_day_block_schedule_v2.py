@@ -48,6 +48,18 @@ def test_strict_blocks_and_complete_anchor_pass():
     assert s.at(99)[0] != s.at(100)[0]
 
 
+def test_two_focus_days_alternate_after_every_episode():
+    ids = base(5)['train_ids'][:2]
+    protocol = configure_training_blocks(
+        base(5), settings(focus=1, rehearsal=0, draw=None, pose=False, focus_ids=ids))
+    schedule = DayBlockSchedule(protocol, 31)
+    selected = [schedule.at(i)[0] for i in range(200)]
+    assert set(selected) == set(ids)
+    assert all(left != right for left, right in zip(selected, selected[1:]))
+    assert selected.count(ids[0]) == selected.count(ids[1]) == 100
+    assert all(schedule.at(i)[1] == 'focus' for i in range(200))
+
+
 def test_hybrid_diversity_and_random_access_resume():
     p = configure_training_blocks(base(), settings())
     s = DayBlockSchedule(p, 3)

@@ -16,7 +16,7 @@ from SB3_workspace.policy import NativePolicy
 from SB3_workspace.tests.test_thermal6_solar_relative_mode import PhysicalSolar
 from SB3_workspace.tests.test_day_block_schedule_v2 import base, settings
 
-ENCODER = dict(type='weather_gru', window_size=4, hidden_size=8, padding_type='reset')
+ENCODER = dict(type='weather_gru', window_size=8, hidden_size=8, padding_type='reset')
 
 
 def make_agent(env=None, **kwargs):
@@ -32,7 +32,7 @@ def test_extractor_current_features_and_batch_independence():
                               policy_features(MODE), hidden_size=8)
     assert net.features_dim == 18
     assert sum(p.numel() for p in net.gru.parameters()) == 312
-    x = torch.rand(3, 4, 10)
+    x = torch.rand(3, 8, 10)
     a = net(x)
     torch.testing.assert_close(a[:, :10], x[:, -1])
     torch.testing.assert_close(net(x[1:2]), a[1:2])
@@ -58,7 +58,7 @@ def test_training_and_evaluation_history_parity_and_reset():
     raw = ev.reset(scenario_id='a', realization_id=0)
     b = observation_for_policy(policy, ev, raw)
     np.testing.assert_array_equal(a, b)
-    np.testing.assert_array_equal(a, np.repeat(a[-1:], 4, axis=0))
+    np.testing.assert_array_equal(a, np.repeat(a[-1:], ENCODER['window_size'], axis=0))
     with pytest.raises(RuntimeError, match='history-aware'):
         observation_for_policy(policy, q, raw)
     command = np.array([-.2, .3], dtype=np.float32)
@@ -76,7 +76,7 @@ def test_training_and_evaluation_history_parity_and_reset():
     a, _ = train.reset(options={'scenario_id': 'b', 'realization_id': 0})
     raw = ev.reset(scenario_id='b', realization_id=0)
     np.testing.assert_array_equal(a, observation_for_policy(policy, ev, raw))
-    np.testing.assert_array_equal(a, np.repeat(a[-1:], 4, axis=0))
+    np.testing.assert_array_equal(a, np.repeat(a[-1:], ENCODER['window_size'], axis=0))
     assert a[-1, 6] == pytest.approx(.4)
     bad = raw.copy(); bad[2] += .01
     with pytest.raises(RuntimeError, match='boundary disagree'):
@@ -87,7 +87,7 @@ def test_native_optimization_terminal_replay_and_serialization():
     torch.manual_seed(19); np.random.seed(19)
     agent = make_agent(PVEnv(PhysicalSolar(), observation_mode=MODE))
     model = agent.model
-    assert agent.state_dim == 10 and agent.observation_shape == (4, 10)
+    assert agent.state_dim == 10 and agent.observation_shape == (8, 10)
     assert model.actor.latent_pi[0].in_features == 18
     assert all(q[0].in_features == 20 for q in model.critic.q_networks)
     mods = (model.actor, model.critic, model.critic_target)
@@ -112,13 +112,14 @@ def test_native_optimization_terminal_replay_and_serialization():
     assert all(p.grad is None for p in model.critic_target.parameters())
     rb = model.replay_buffer
     assert type(rb) is ReplayBuffer and rb.size() == 6
-    assert rb.observations.shape == rb.next_observations.shape == (32, 1, 4, 10)
+    assert rb.observations.shape == rb.next_observations.shape == (32, 1, 8, 10)
     for i in range(6):
         np.testing.assert_array_equal(rb.observations[i, 0, 1:], rb.next_observations[i, 0, :-1])
     for i in (0, 3):
-        np.testing.assert_array_equal(rb.observations[i, 0], np.repeat(rb.observations[i, 0, -1:], 4, axis=0))
+        np.testing.assert_array_equal(rb.observations[i, 0], np.repeat(
+            rb.observations[i, 0, -1:], ENCODER['window_size'], axis=0))
     terminal = rb.next_observations[2, 0].copy()
-    np.testing.assert_allclose(terminal[:, 6], np.array([800,810,820,830])/2000)
+    np.testing.assert_allclose(terminal[:, 6], np.array([800,800,800,800,800,810,820,830])/2000)
     assert rb.dones[2, 0] and not rb.timeouts[2, 0]
     archive, replay = agent.state_dict(), agent.replay_state()
     restored = make_agent()
@@ -193,7 +194,7 @@ def test_config_and_manifest_contract(monkeypatch, tmp_path):
     spec = tmp_path/'spec.json'; spec.write_text('{"enabled": true}')
     cfg = core.initialize_experiment('gru_test', seeds=[0], epochs=50, uncertainty_file=str(spec),
                                     algorithms=['sac'], root=tmp_path, dry_run=True)
-    assert cfg['policy_encoder'] == ENCODER and cfg['policy_observation_shape'] == [4,10]
+    assert cfg['policy_encoder'] == ENCODER and cfg['policy_observation_shape'] == [8,10]
     assert cfg['state_dim'] == 10 and cfg['policy_observation_features'] == list(policy_features(MODE))
     path = core.config_path('gru_test', tmp_path); path.parent.mkdir(parents=True, exist_ok=True)
     core.atomic_json(path,cfg); core.atomic_json(path.parent/'uncertainty_spec.json',{'enabled':True})

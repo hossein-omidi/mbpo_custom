@@ -25,7 +25,18 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 POLICY_MODE = "thermal6_solar_relative"
-BRANCH_COMMIT = "ac5ae6392814aedc46309e92545ea2b92bbf8421"
+
+
+def current_branch_commit() -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True,
+            stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unresolved"
+
+
+BRANCH_COMMIT = current_branch_commit()
 
 
 def write_json(path: Path, payload: dict) -> None:
@@ -43,6 +54,22 @@ def parse_seed_list(value: str | None) -> list[int]:
     if not parsed:
         raise ValueError("At least one training seed is required")
     return [int(x) for x in parsed]
+
+
+def parse_day_ids(value: str | None) -> list[str] | None:
+    """Parse an optional ordered pair of ISO dates."""
+    if value is None:
+        return None
+    from datetime import date
+    days = [part.strip() for part in str(value).split(',')]
+    if len(days) != 2 or any(not day for day in days) or len(set(days)) != 2:
+        raise ValueError('--days must contain exactly two distinct comma-separated ISO dates')
+    try:
+        if any(date.fromisoformat(day).isoformat() != day for day in days):
+            raise ValueError
+    except ValueError as exc:
+        raise ValueError('--days must contain two valid YYYY-MM-DD dates') from exc
+    return days
 
 
 def resolve_budget(args, saved_plan=None):
@@ -154,8 +181,10 @@ def make_config_and_protocol(encoder: str, spec: dict, block_settings: dict | No
 
 
 def build_block_settings(selected_days: list[str], episodes_per_day: int) -> dict:
+    # With exactly two anchors, one-episode blocks alternate the focus day.
+    # episodes_per_day remains the requested allocation for each anchor.
     return {
-        "focus_episodes": int(episodes_per_day),
+        "focus_episodes": 1,
         "rehearsal_episodes": 0,
         "fixed_draw": None,
         "fixed_initial_orientation": True,
@@ -207,6 +236,8 @@ def main(argv=None):
     parser.add_argument("--seeds", default=None, help="e.g. 0 or 0:4; default: seed 0")
     parser.add_argument("--selection-seed", type=int, default=None,
                         help="Seed for uniform random selection of two TRAIN days; default 2026")
+    parser.add_argument("--days", default=None,
+                        help="Optional ordered pair of TRAIN dates: YYYY-MM-DD,YYYY-MM-DD")
     parser.add_argument("--encoder", choices=("weather_gru", "mlp"), default=None,
                         help="Policy encoder; default weather_gru")
     parser.add_argument("--threads", type=int, default=1)
@@ -273,6 +304,7 @@ def main(argv=None):
     torch.set_num_threads(args.threads)
 
     # Reconstruct the frozen split and select exactly two eligible TRAIN days.
+    requested_days = parse_day_ids(args.days)
     _, base_protocol, _ = make_config_and_protocol(encoder, spec)
     train_ids = list(base_protocol["train_ids"])
     if len(train_ids) < 2:
@@ -281,11 +313,20 @@ def main(argv=None):
     if args.resume:
         if not set(selected_days).issubset(set(train_ids)) or len(selected_days) != 2:
             raise ValueError("Saved focus days are no longer in the current TRAIN partition")
+        if requested_days is not None and requested_days != selected_days:
+            raise ValueError("--days differs from the frozen two-day experiment")
         block_settings = dict(plan["training_blocks"])
         block_settings["focus_ids"] = selected_days
     else:
-        rng = np.random.default_rng(selection_seed)
-        selected_days = [str(x) for x in rng.choice(np.asarray(train_ids, dtype=object), size=2, replace=False)]
+        if requested_days is None:
+            rng = np.random.default_rng(selection_seed)
+            selected_days = [str(x) for x in rng.choice(
+                np.asarray(train_ids, dtype=object), size=2, replace=False)]
+        else:
+            selected_days = requested_days
+        if not set(selected_days).issubset(set(train_ids)):
+            raise ValueError(
+                f"Requested focus days are not both in the TRAIN partition: {selected_days}")
         block_settings = build_block_settings(selected_days, episodes_per_day)
 
     from SAC_workspace.src.config import config as config_module
@@ -307,8 +348,8 @@ def main(argv=None):
 
     if protocol.get("training_blocks", {}).get("focus_ids") != selected_days:
         raise RuntimeError("The configured DayBlockSchedule does not contain the two selected days")
-    if protocol["training_blocks"]["focus_episodes"] != episodes_per_day:
-        raise RuntimeError("The configured focus block length differs from the requested episode budget")
+    if protocol["training_blocks"]["focus_episodes"] != 1:
+        raise RuntimeError("Two-day training must alternate focus days after every episode")
     if protocol["training_blocks"]["rehearsal_episodes"] != 0:
         raise RuntimeError("The two-day diagnostic must not include rehearsal days")
     if cfg.train_env.get("randomize_initial_orientation") is not False:

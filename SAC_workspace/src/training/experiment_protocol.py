@@ -542,8 +542,17 @@ class PeriodicEvaluator:
             "bootstrap_replicates": int(protocol["bootstrap_replicates"]),
             "policy_evaluation": "deterministic_actor_mean_tanh",
             "action_semantics": ACTION_SEMANTICS,
-            "astronomical_baseline": "instantaneous_dual_axis_target",
+            "astronomical_baseline": "absolute_solar_target_with_shared_per_step_slew_limits",
             "environment": "original StageAPVTrackingEnv; no learned model transitions",
+            "training_diagnostics_window_episodes": 50,
+            "direction_reversal_threshold_deg": 1.0,
+            "solar_misalignment_sampling": "post-step control-boundary pose; DNI-weighted over daylight",
+            "q_metric_units": "SB3 replay reward units; target_mean is entropy-adjusted Bellman target",
+            "actor_std_definition": "mean pre-tanh Gaussian standard deviation in normalized action coordinates",
+            "geometry10_command_slew_limits_deg_per_step": {
+                "tilt": float(getattr(self.env.unwrapped, "max_delta_tilt", 5.0)),
+                "azimuth": float(getattr(self.env.unwrapped, "max_delta_azimuth", 10.0)),
+            },
             "energy_objective": (
                 "gross_DC_kWh_no_actuator_consumption"
                 if float(self.env.unwrapped.movement_penalty) == 0.0
@@ -561,6 +570,7 @@ class PeriodicEvaluator:
         movement = 0.0
         net = 0.0
         steps = 0
+        infos = []
         underlying = env.unwrapped
         for _ in range(env.horizon):
             if controller == "policy":
@@ -575,6 +585,7 @@ class PeriodicEvaluator:
             obs, reward, done, info = env.step(action)
             if str(info.get("scenario_id")) != str(scenario_id):
                 raise RuntimeError("Evaluation environment changed the explicitly selected NSRDB scenario")
+            infos.append(info)
             gross += float(info["energy_kwh"])
             movement += float(info["movement_cost"])
             net += float(reward)
@@ -583,9 +594,77 @@ class PeriodicEvaluator:
                 break
         if steps != self.env.horizon:
             raise RuntimeError(f"Incomplete evaluation episode for {scenario_id}: {steps} steps")
+        from mbpo.env.tracking_diagnostics import motion_diagnostics
         return {"scenario_id": scenario_id, "net_energy_kwh": net,
                 "gross_energy_kwh": gross, "movement_cost_kwh": movement,
-                "episode_steps": steps}
+                **motion_diagnostics(infos), "episode_steps": steps}
+
+    def _training_window_metrics(self, epoch: int, window: int = 50) -> dict:
+        """Aggregate the latest training-window SAC diagnostics for this checkpoint."""
+        if int(epoch) <= 0:
+            return {}
+        history = self.run_dir / "episodes.csv"
+        if not history.is_file():
+            raise FileNotFoundError(f"Training history required for checkpoint diagnostics: {history}")
+        with history.open(newline="", encoding="utf-8") as stream:
+            rows = list(csv.DictReader(stream))
+        lower = max(0, int(epoch) - int(window))
+        selected = [row for row in rows if lower < int(row["epoch"]) <= int(epoch)]
+        expected = min(int(window), int(epoch))
+        if len(selected) != expected:
+            raise RuntimeError(
+                f"Checkpoint {epoch}: expected {expected} recent episode rows, found {len(selected)}")
+        keys = ("entropy", "actor_std", "q_mean", "target_mean",
+                "critic_grad_norm", "actor_grad_norm", "critic_loss",
+                "actor_loss", "alpha_loss", "alpha")
+        valid = []
+        for row in selected:
+            try:
+                values = {key: float(row[key]) for key in keys}
+            except (KeyError, TypeError, ValueError):
+                continue
+            if all(np.isfinite(value) for value in values.values()):
+                valid.append(values)
+        result = {"training_diagnostics_window_episodes": int(window),
+                  "training_diagnostics_valid_episodes": int(len(valid))}
+        for key in keys:
+            result[f"train_{key}_mean_last_{window}"] = (
+                float(np.mean([row[key] for row in valid])) if valid else None)
+
+        # Recent per-day training performance, in addition to the per-episode rows.
+        day_fields = {
+            "mean_net_energy_kwh": "return_kwh",
+            "mean_gross_energy_kwh": "gross_energy_kwh",
+            "mean_movement_cost_kwh": "movement_cost_kwh",
+            "mean_tilt_travel_deg": "tilt_travel_deg",
+            "mean_azimuth_travel_deg": "azimuth_travel_deg",
+            "mean_total_direction_reversals": "total_direction_reversals",
+            "mean_daylight_solar_misalignment_deg": "mean_daylight_solar_misalignment_deg",
+            "mean_dni_weighted_solar_misalignment_deg": "dni_weighted_solar_misalignment_deg",
+        }
+        grouped = {}
+        for row in selected:
+            scenario_id = str(row.get("scenario_id", ""))
+            if scenario_id:
+                grouped.setdefault(scenario_id, []).append(row)
+        focus_ids = (self.protocol.get("training_blocks") or {}).get("focus_ids") or []
+        for scenario_id in focus_ids:
+            scenario_id = str(scenario_id)
+            day_rows = grouped.get(scenario_id, [])
+            prefix = f"train_day_{scenario_id}"
+            result[f"{prefix}_episodes_last_{window}"] = int(len(day_rows))
+            for output_key, source_key in day_fields.items():
+                values = []
+                for row in day_rows:
+                    try:
+                        value = float(row[source_key])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if np.isfinite(value):
+                        values.append(value)
+                result[f"{prefix}_{output_key}_last_{window}"] = (
+                    float(np.mean(values)) if values else None)
+        return result
 
     def _ensure_references(self) -> None:
         if self.references_path.is_file():
@@ -616,6 +695,12 @@ class PeriodicEvaluator:
                 "dual_axis_movement_cost_kwh": dual["movement_cost_kwh"],
                 "episode_steps": fixed["episode_steps"],
             })
+            for prefix, result in (("fixed", fixed), ("dual_axis", dual)):
+                for key in ("tilt_travel_deg", "azimuth_travel_deg",
+                            "tilt_direction_reversals", "azimuth_direction_reversals",
+                            "total_direction_reversals", "mean_daylight_solar_misalignment_deg",
+                            "dni_weighted_solar_misalignment_deg", "daylight_misalignment_samples"):
+                    rows[-1][f"{prefix}_{key}"] = result[key]
         fields = list(rows[0])
         _write_csv_replace(self.references_path, fields, rows)
 
@@ -689,6 +774,10 @@ class PeriodicEvaluator:
         values = np.asarray([r["net_energy_kwh"] for r in day_rows], dtype=float)
         gross = np.asarray([r["gross_energy_kwh"] for r in day_rows], dtype=float)
         movement = np.asarray([r["movement_cost_kwh"] for r in day_rows], dtype=float)
+        def mean_metric(key):
+            values = [float(row[key]) for row in day_rows
+                      if np.isfinite(float(row[key]))]
+            return float(np.mean(values)) if values else float('nan')
         elapsed = time.perf_counter() - started
         aggregate = {
             "algorithm": self.algorithm, "seed": self.seed,
@@ -699,8 +788,16 @@ class PeriodicEvaluator:
             "median_net_energy_kwh": float(np.median(values)),
             "mean_gross_energy_kwh": float(gross.mean()),
             "mean_movement_cost_kwh": float(movement.mean()),
+            "mean_tilt_travel_deg": mean_metric("tilt_travel_deg"),
+            "mean_azimuth_travel_deg": mean_metric("azimuth_travel_deg"),
+            "mean_tilt_direction_reversals": mean_metric("tilt_direction_reversals"),
+            "mean_azimuth_direction_reversals": mean_metric("azimuth_direction_reversals"),
+            "mean_total_direction_reversals": mean_metric("total_direction_reversals"),
+            "mean_daylight_solar_misalignment_deg": mean_metric("mean_daylight_solar_misalignment_deg"),
+            "mean_dni_weighted_solar_misalignment_deg": mean_metric("dni_weighted_solar_misalignment_deg"),
             "evaluation_seconds": float(elapsed),
         }
+        aggregate.update(self._training_window_metrics(epoch, window=50))
         eval_dir = self.eval_dir
         day_fields = list(day_rows[0])
         _write_csv_replace(eval_dir / "evaluation_days.csv", day_fields, day_rows,

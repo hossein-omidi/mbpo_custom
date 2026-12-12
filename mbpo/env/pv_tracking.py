@@ -194,8 +194,8 @@ class PVTrackingEnv(gym.Env):
         self.freq = freq
         self.efficiency = efficiency
         self.area = area
-        # Retained for legacy incremental modes and legacy-cost normalization;
-        # Geometry10 target actions are not slew-limited by these values.
+        # Legacy modes use these as incremental action scales. Geometry10 keeps
+        # absolute targets but applies them as per-step command-slew limits.
         self.max_delta_tilt = max_delta_tilt
         self.max_delta_azimuth = max_delta_azimuth
         self.randomize_day = randomize_day
@@ -937,14 +937,19 @@ class PVTrackingEnv(gym.Env):
             from mbpo.geometry10 import ACTION_SEMANTICS, target_orientation_from_action
             if np.shape(action) != (2,):
                 raise ValueError("Expected one two-dimensional PV action")
+            # Keep requested target displacement separate from executed travel.
+            _, _, delta_tilt, delta_azimuth = target_orientation_from_action(
+                self.tilt, self.azimuth, action)
             target_tilt, target_azimuth, executed_delta_tilt, executed_delta_azimuth = (
-                target_orientation_from_action(self.tilt, self.azimuth, action))
+                target_orientation_from_action(
+                    self.tilt, self.azimuth, action,
+                    max_delta_tilt_deg=self.max_delta_tilt,
+                    max_delta_azimuth_deg=self.max_delta_azimuth))
             if getattr(self, 'multirate_enabled', False):
                 from mbpo.env.interval_physics import integrate_control_interval
                 interval_result = integrate_control_interval(self, self.tilt, self.azimuth,
                     executed_delta_tilt, executed_delta_azimuth)
             self.tilt, self.azimuth = target_tilt, target_azimuth
-            delta_tilt, delta_azimuth = executed_delta_tilt, executed_delta_azimuth
             action_semantics = ACTION_SEMANTICS
         else:
             previous_tilt = float(self.tilt)

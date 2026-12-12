@@ -150,9 +150,9 @@ def _literal_mapping_fields(path: Path, name: str, keys: set[str]) -> dict:
 # Set PV_POLICY_OBSERVATION_MODE=thermal6_ghi to run the seven-feature baseline.
 POLICY_OBSERVATION_MODE = os.environ.get('PV_POLICY_OBSERVATION_MODE', 'thermal6_solar_relative')
 
-# Keep the existing instantaneous policy as the default. No physics changes.
+# Keep the compact weather encoder; use an eight-step history window.
 POLICY_ENCODER = os.environ.get('PV_POLICY_ENCODER', 'weather_gru')
-WEATHER_GRU = dict(type='weather_gru', window_size=4, hidden_size=8, padding_type='reset')
+WEATHER_GRU = dict(type='weather_gru', window_size=8, hidden_size=8, padding_type='reset')
 
 
 def configured_policy_encoder(mode):

@@ -22,6 +22,8 @@ def main(argv=None):
                         help="Total across both days; e.g. 800 means 400 per day")
     parser.add_argument("--seeds", default="0", help="e.g. 0 or 0:4; default one seed")
     parser.add_argument("--selection-seed", type=int, default=2026)
+    parser.add_argument("--days", default=None,
+                        help="Optional ordered pair of TRAIN dates: YYYY-MM-DD,YYYY-MM-DD")
     parser.add_argument("--encoder", choices=("weather_gru", "mlp"), default="weather_gru")
     parser.add_argument("--draws", type=int, default=4)
     parser.add_argument("--tag", default="final_v1")
@@ -45,6 +47,8 @@ def main(argv=None):
         "--encoder", args.encoder,
         "--threads", str(args.threads),
     ]
+    if args.days is not None:
+        train_cmd += ["--days", args.days]
     if args.episodes_total is not None:
         train_cmd += ["--episodes-total", str(args.episodes_total)]
     elif args.episodes_per_day is not None:

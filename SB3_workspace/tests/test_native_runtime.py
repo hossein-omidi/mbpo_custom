@@ -11,7 +11,7 @@ from stable_baselines3.common.env_checker import check_env
 from mbpo.geometry10 import LOW,HIGH,build,pose_transition,TAU
 from mbpo.env.pvlib_physics import actuator_movement_cost_kwh, actuator_movement_cost_coefficients_kwh_per_degree
 from SB3_workspace.env import PVEnv
-from SB3_workspace.policy import NativePolicy
+from SB3_workspace.policy import NativePolicy, instrument_sac_training
 from SB3_workspace.replay import MixedReplay
 
 torch.set_num_threads(1)
@@ -100,6 +100,24 @@ def test_native_target_update_and_gradient_isolation():
         torch.testing.assert_close(p,b*(1-m.tau)+q.detach()*m.tau,atol=1e-7,rtol=1e-6)
     assert type(m.actor.optimizer) is torch.optim.Adam and type(m.critic.optimizer) is torch.optim.Adam and type(m.ent_coef_optimizer) is torch.optim.Adam
 
+
+def test_training_diagnostics_are_read_only_and_finite():
+    torch.manual_seed(17); np.random.seed(17)
+    _env, agent = make(start=2)
+    model = agent.model
+    replay = model.replay_buffer
+    capacity = replay.buffer_size
+    agent.logger.reset_episode()
+    with instrument_sac_training(model):
+        model.learn(total_timesteps=3, reset_num_timesteps=False)
+    assert model.replay_buffer is replay
+    assert type(model.replay_buffer) is ReplayBuffer
+    assert model.replay_buffer.buffer_size == capacity and model.replay_buffer.size() == 3
+    metrics = agent.logger.means()
+    for key in ('entropy', 'actor_std', 'q_mean', 'target_mean',
+                'critic_grad_norm', 'actor_grad_norm'):
+        assert np.isfinite(metrics[key]), (key, metrics[key])
+    assert all(len(values) == 1 for values in agent.logger.episode.values())
 
 
 def test_linear_angle_movement_cost_is_sample_time_invariant():

@@ -112,6 +112,11 @@ class SACEnvironment:
             'mechanical_tilt_bounds_deg': list(source.tilt_limits),
             'mechanical_azimuth_bounds_deg': list(source.azimuth_limits),
             'mechanical_azimuth_path': 'direct_bounded_no_wrap',
+            'geometry10_command_slew_limits_active': source.observation_mode == 'geometry10',
+            'geometry10_command_slew_limits_deg_per_step': {
+                'tilt': float(value('max_delta_tilt')),
+                'azimuth': float(value('max_delta_azimuth')),
+            } if source.observation_mode == 'geometry10' else None,
             'legacy_increment_limits_active': False,
         }
         if source.weather_source == 'nsrdb_multiyear':

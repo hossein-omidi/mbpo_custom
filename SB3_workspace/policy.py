@@ -1,5 +1,6 @@
 # THERMAL6_MODE_V2
 """Native SAC construction, logging and serialization; no SAC equations here."""
+from contextlib import contextmanager
 from io import BytesIO
 import numpy as np
 import torch
@@ -35,8 +36,18 @@ def require_cpu_runtime(device='cpu'):
     return resolved
 
 class EpisodeLogger(Logger):
-    """Consume native train metrics without hooks into actor/critic internals."""
-    names = {'train/critic_loss': 'critic_loss', 'train/actor_loss': 'actor_loss', 'train/ent_coef_loss': 'alpha_loss'}
+    """Collect native SB3 losses and read-only SAC optimization diagnostics."""
+    names = {
+        'train/critic_loss': 'critic_loss',
+        'train/actor_loss': 'actor_loss',
+        'train/ent_coef_loss': 'alpha_loss',
+        'train/entropy': 'entropy',
+        'train/actor_std': 'actor_std',
+        'train/q_mean': 'q_mean',
+        'train/target_mean': 'target_mean',
+        'train/critic_grad_norm': 'critic_grad_norm',
+        'train/actor_grad_norm': 'actor_grad_norm',
+    }
 
     def __init__(self):
         super().__init__(folder=None, output_formats=[])
@@ -55,6 +66,159 @@ class EpisodeLogger(Logger):
 
     def means(self):
         return {k: float(np.mean(v)) if v else float('nan') for k,v in self.episode.items()}
+
+
+@contextmanager
+def instrument_sac_training(model):
+    """Observe SB3 2.7.1 SAC updates without changing replay contents or sampling."""
+    if model is None:
+        yield
+        return
+
+    def install(instance, name, replacement, restorers):
+        had_value = name in instance.__dict__
+        old_value = instance.__dict__.get(name)
+        setattr(instance, name, replacement)
+
+        def restore():
+            if had_value:
+                setattr(instance, name, old_value)
+            else:
+                try:
+                    delattr(instance, name)
+                except AttributeError:
+                    pass
+        restorers.append(restore)
+
+    original_train = model.train
+    had_train = 'train' in model.__dict__
+    old_train = model.__dict__.get('train')
+
+    def instrumented_train(*args, **kwargs):
+        replay = model.replay_buffer
+        actor, critic, critic_target = model.actor, model.critic, model.critic_target
+        traces, active, restorers, hooks = [], [None], [], []
+        original_sample = replay.sample
+
+        def sample(*sample_args, **sample_kwargs):
+            batch = original_sample(*sample_args, **sample_kwargs)
+            log_ent_coef = getattr(model, 'log_ent_coef', None)
+            alpha = (float(log_ent_coef.detach().exp().item())
+                     if log_ent_coef is not None else float(model.ent_coef_tensor.item()))
+            trace = {'batch': batch, 'alpha': alpha, 'log_probs': [], 'q': None,
+                     'q_next': None, 'actor_std': None,
+                     'critic_grad_norms': [], 'actor_grad_norms': []}
+            traces.append(trace)
+            active[0] = trace
+            return batch
+
+        install(replay, 'sample', sample, restorers)
+
+        def minimum_twin_q(output):
+            if not isinstance(output, (tuple, list)) or not output:
+                raise RuntimeError('Unexpected SB3 twin-critic output contract')
+            return torch.cat(tuple(value.detach() for value in output), dim=1).min(
+                dim=1, keepdim=True).values
+
+        def observe_critic(_module, _inputs, output):
+            trace = active[0]
+            if trace is not None and trace['q'] is None:
+                trace['q'] = minimum_twin_q(output)
+
+        def observe_target(_module, _inputs, output):
+            trace = active[0]
+            if trace is not None and trace['q_next'] is None:
+                trace['q_next'] = minimum_twin_q(output)
+
+        original_action_log_prob = actor.action_log_prob
+
+        def action_log_prob(observations):
+            actions, log_prob = original_action_log_prob(observations)
+            trace = active[0]
+            if trace is None:
+                raise RuntimeError('SB3 SAC requested an action log-probability without a replay batch')
+            trace['log_probs'].append(log_prob.detach())
+            if len(trace['log_probs']) == 2:
+                with torch.no_grad():
+                    _, log_std, _ = actor.get_action_dist_params(observations)
+                trace['actor_std'] = float(log_std.exp().mean().item())
+            return actions, log_prob
+
+        install(actor, 'action_log_prob', action_log_prob, restorers)
+        hooks.append(critic.register_forward_hook(observe_critic))
+        hooks.append(critic_target.register_forward_hook(observe_target))
+
+        def instrument_optimizer(optimizer, trace_key):
+            original_step = optimizer.step
+
+            def step(*step_args, **step_kwargs):
+                trace = active[0]
+                if trace is not None:
+                    squared = [parameter.grad.detach().float().pow(2).sum()
+                               for group in optimizer.param_groups
+                               for parameter in group['params']
+                               if parameter.grad is not None]
+                    norm = (float(torch.sqrt(torch.stack(squared).sum()).item())
+                            if squared else 0.0)
+                    trace[trace_key].append(norm)
+                return original_step(*step_args, **step_kwargs)
+
+            install(optimizer, 'step', step, restorers)
+
+        instrument_optimizer(critic.optimizer, 'critic_grad_norms')
+        instrument_optimizer(actor.optimizer, 'actor_grad_norms')
+        try:
+            result = original_train(*args, **kwargs)
+        finally:
+            for hook in hooks:
+                hook.remove()
+            for restore in reversed(restorers):
+                restore()
+
+        collected = {key: [] for key in (
+            'entropy', 'actor_std', 'q_mean', 'target_mean',
+            'critic_grad_norm', 'actor_grad_norm')}
+        for trace in traces:
+            # SB3 2.7.1 calls next-state action_log_prob first, then current-state
+            # action_log_prob for the actor loss. Keep these roles in the right order.
+            if (len(trace['log_probs']) != 2 or trace['q'] is None
+                    or trace['q_next'] is None or trace['actor_std'] is None
+                    or not trace['critic_grad_norms'] or not trace['actor_grad_norms']):
+                raise RuntimeError('SB3 2.7.1 SAC.train diagnostic call-order contract changed')
+            next_log_prob, current_log_prob = trace['log_probs'][:2]
+            batch = trace['batch']
+            discounts = getattr(batch, 'discounts', None)
+            if discounts is None:
+                discounts = float(model.gamma)
+            with torch.no_grad():
+                bellman_target = batch.rewards + (1.0 - batch.dones) * discounts * (
+                    trace['q_next'] - trace['alpha'] * next_log_prob.reshape(-1, 1))
+            collected['entropy'].append(float(-current_log_prob.mean().item()))
+            collected['actor_std'].append(float(trace['actor_std']))
+            collected['q_mean'].append(float(trace['q'].mean().item()))
+            collected['target_mean'].append(float(bellman_target.mean().item()))
+            collected['critic_grad_norm'].append(float(np.mean(trace['critic_grad_norms'])))
+            collected['actor_grad_norm'].append(float(np.mean(trace['actor_grad_norms'])))
+
+        for key, values in collected.items():
+            if values:
+                value = float(np.mean(values))
+                if not np.isfinite(value):
+                    raise FloatingPointError(f'Nonfinite SAC diagnostic {key}: {value}')
+                model.logger.record(f'train/{key}', value)
+        return result
+
+    model.train = instrumented_train
+    try:
+        yield
+    finally:
+        if had_train:
+            model.train = old_train
+        else:
+            try:
+                delattr(model, 'train')
+            except AttributeError:
+                pass
 
 
 class NativePolicy:

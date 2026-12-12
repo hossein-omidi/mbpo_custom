@@ -13,7 +13,7 @@ from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.buffers import ReplayBuffer
 from mbpo.audit_support import envelope_counts
 from .env import PVEnv, validate_reference_grid
-from .policy import NativePolicy
+from .policy import NativePolicy, instrument_sac_training
 from .replay import MixedReplay
 
 def restore_exploration_rng(owner, state):
@@ -194,7 +194,13 @@ def run_native_episode(owner, mbpo):
     # Native collect_rollouts, replay.sample, train, action sampling, and reset.
     # Episode-sized chunks preserve the existing post-update transaction and
     # final-checkpoint protocol. Constant LR: no per-chunk schedule distortion.
-    model.learn(total_timesteps=horizon, reset_num_timesteps=False, callback=callback, progress_bar=False)
+    if mbpo:
+        model.learn(total_timesteps=horizon, reset_num_timesteps=False,
+                    callback=callback, progress_bar=False)
+    else:
+        with instrument_sac_training(model):
+            model.learn(total_timesteps=horizon, reset_num_timesteps=False,
+                        callback=callback, progress_bar=False)
     owner.env_steps = int(model.num_timesteps)
     update_delta = owner.agent.updates-before_updates
     if owner.env_steps != before_steps+horizon or len(callback.infos) != horizon or not callback.done or update_delta != expected_updates:
@@ -262,10 +268,8 @@ def run_native_episode(owner, mbpo):
             mean_real_batch=float(np.mean(nr)) if nr else float('nan'),mean_model_batch=float(np.mean(nm)) if nm else float('nan'))
     row['episode_seconds'] = float(time.perf_counter()-started)
     row.update(metrics)
-    # Legacy report columns remain explicit unavailable values; never fabricate
-    # statistics or patch SAC internals to collect them.
-    for k in ('entropy','q_mean','target_mean','critic_grad_norm','actor_grad_norm'):
-        row[k] = float('nan')
+    from mbpo.env.tracking_diagnostics import motion_diagnostics
+    row.update(motion_diagnostics(callback.infos))
     if mbpo:
         for k, value in _model_history_fields(owner.latest_model_metrics).items():
             # Keep direct episode-level reuse counters rather than replacing

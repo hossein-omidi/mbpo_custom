@@ -468,6 +468,11 @@ class StructuredFakeEnv:
         self.actuator_power_w = float(e.actuator_power_w)
         self.slew_rate_tilt_deg_s = float(e.slew_rate_tilt_deg_s)
         self.slew_rate_azimuth_deg_s = float(e.slew_rate_azimuth_deg_s)
+        # Test doubles and legacy reference environments may not expose
+        # command-step limits. In that case preserve the original unbounded
+        # Geometry10 transition; the real PV environment supplies both values.
+        self.max_delta_tilt_deg = getattr(e, 'max_delta_tilt', None)
+        self.max_delta_azimuth_deg = getattr(e, 'max_delta_azimuth', None)
         self.interval_hours = float(e.interval_hours)
         self.power_norm = float(POWER_NORM)
         self.horizon = int(reference_env.horizon)
@@ -503,7 +508,9 @@ class StructuredFakeEnv:
         # Preserve the policy command exactly; only geometry/time are reconstructed.
         next_solar = self.solar_context.next(states, scenario_ids)
         new_tilt, new_az, tau, executed_tilt, executed_az, done = pose_transition(
-            states, actions, self.horizon)
+            states, actions, self.horizon,
+            max_delta_tilt_deg=self.max_delta_tilt_deg,
+            max_delta_azimuth_deg=self.max_delta_azimuth_deg)
         delta, uncertainty = self.ensemble.predict_outcome(
             states, actions, stochastic=stochastic, clip_to_bounds=bool(project_to_bounds))
         delta = np.asarray(delta, dtype=np.float32)

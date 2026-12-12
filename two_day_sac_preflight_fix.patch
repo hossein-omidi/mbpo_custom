@@ -1,0 +1,151 @@
+diff --git a/PostProcessing_MC_patch/tools/verify_mc_environment.py b/PostProcessing_MC_patch/tools/verify_mc_environment.py
+index d9cb837..0000000 100644
+--- a/PostProcessing_MC_patch/tools/verify_mc_environment.py
++++ b/PostProcessing_MC_patch/tools/verify_mc_environment.py
+@@ -317,5 +317,5 @@ def one_episode(env, sid, rid):
+             np.float32,
+         )
+-        tilt, panel_azimuth, tau, state_delta_tilt, state_delta_azimuth, terminal = pose_transition(
++        _, _, _, state_delta_tilt, state_delta_azimuth, _ = pose_transition(
+             before[None, :], action[None, :], CLOCK.horizon
+         )
+@@ -359,10 +359,40 @@ def one_episode(env, sid, rid):
+                 or (ghi + 1e-8 < dhi).any()):
+             raise AssertionError('Midpoint weather nodes violate physical support')
+ 
+-        if (not np.allclose(obs[3:6], np.r_[tilt, panel_azimuth[0]], rtol=0, atol=4e-5)
+-                or not np.isclose(obs[-1], tau[0], atol=1e-7)
+-                or bool(done) != bool(terminal[0])):
+-            raise AssertionError('Scripted movement pose/horizon parity failed')
++        # Audit the returned observation against the simulator's authoritative
++        # post-step float64 physical pose. Do not use pose_transition()'s
++        # reconstructed next pose from the float32 policy observation as the
++        # physical reference. The state-delta contract is checked above; the
++        # actuator target is checked independently below.
++        post_azimuth_rad = np.deg2rad(float(u.azimuth))
++        expected_pose = np.array([
++            float(u.tilt) / 90.0,
++            np.sin(post_azimuth_rad),
++            np.cos(post_azimuth_rad),
++        ], dtype=np.float64)
++        observed_pose = np.asarray(obs[3:6], dtype=np.float64)
++        if not np.allclose(observed_pose, expected_pose, rtol=0.0, atol=4e-5):
++            raise AssertionError(
++                'Post-action Geometry10 pose encoding mismatch at step '
++                f'{t + 1}/{CLOCK.horizon}: observed={observed_pose.tolist()}, '
++                f'expected={expected_pose.tolist()}, '
++                f'abs_error={np.abs(observed_pose - expected_pose).tolist()}'
++            )
++
++        expected_tau = (CLOCK.horizon - (t + 1)) / float(CLOCK.horizon)
++        if not np.isclose(float(obs[-1]), expected_tau, rtol=0.0, atol=1e-7):
++            raise AssertionError(
++                'Post-action Geometry10 horizon mismatch at step '
++                f'{t + 1}/{CLOCK.horizon}: observed_tau={float(obs[-1])}, '
++                f'expected_tau={expected_tau}'
++            )
++        expected_done = (t + 1) == CLOCK.horizon
++        if bool(done) != expected_done:
++            raise AssertionError(
++                'Post-action terminal mismatch at step '
++                f'{t + 1}/{CLOCK.horizon}: done={bool(done)}, '
++                f'expected_done={expected_done}'
++            )
+ 
+         expected_cost = physical_motion['movement_cost_kwh']
+         expected_movement_seconds = physical_motion['movement_seconds']
+diff --git a/two_day_sac_test/two_day_sac_train.py b/two_day_sac_test/two_day_sac_train.py
+index 63f9177..0000000 100644
+--- a/two_day_sac_test/two_day_sac_train.py
++++ b/two_day_sac_test/two_day_sac_train.py
+@@ -98,22 +98,36 @@ def ensure_physical_preflight(outdir: Path, spec_path: Path, raw_spec: dict) -> Path:
+     expected = physical_preflight_identity(
+         REPO_ROOT, sha256(canonical(raw_spec)), convergence
+     )
++    report = None
+     if audit.is_file():
+-        report = json.loads(audit.read_text(encoding="utf-8"))
+-    else:
++        try:
++            report = json.loads(audit.read_text(encoding="utf-8"))
++        except (OSError, json.JSONDecodeError):
++            report = None
++
++    def valid_report(value: dict | None) -> bool:
++        return (
++            isinstance(value, dict)
++            and value.get("status") == "passed"
++            and value.get("fixed_draw_replay") is True
++            and value.get("audit_identity") == expected
++        )
++
++    # A stale/partial preflight report is not reusable. Regenerate it against
++    # the current physical source, dataset, convergence certificate and spec.
++    if not valid_report(report):
++        if audit.exists():
++            print("Discarding stale physical preflight report:", audit, flush=True)
++            audit.unlink()
+         cmd = [
+             sys.executable, "-m", "PostProcessing_MC_patch.tools.verify_mc_environment",
+             "--uncertainty-spec", str(spec_path),
+             "--out", str(audit),
+         ]
+         print("PHYSICAL PREFLIGHT:", " ".join(cmd), flush=True)
+         subprocess.run(cmd, cwd=REPO_ROOT, check=True)
+         report = json.loads(audit.read_text(encoding="utf-8"))
+-    if (
+-        report.get("status") != "passed"
+-        or report.get("fixed_draw_replay") is not True
+-        or report.get("audit_identity") != expected
+-    ):
++    if not valid_report(report):
+         raise RuntimeError(
+             "Physical preflight is absent, failed, or does not match the current "
+             "source/data/convergence/spec identity. Do not skip this check."
+@@ -257,8 +257,26 @@ def main(argv=None):
+         if encoder != plan["policy_encoder_name"]:
+             raise ValueError("Resume must use the original policy encoder")
+     else:
+         if outdir.exists():
+-            raise FileExistsError(f"Experiment directory already exists: {outdir}. Use a new --name or --resume.")
++            if (outdir / "experiment.json").exists():
++                raise FileExistsError(
++                    f"Experiment already has a frozen plan: {outdir}. "
++                    "Use a new --name or --resume."
++                )
++            allowed_preflight_files = {"uncertainty_spec.json", "physical_audit.json"}
++            unexpected = sorted(
++                p.name for p in outdir.iterdir()
++                if p.name not in allowed_preflight_files
++            )
++            if unexpected:
++                raise FileExistsError(
++                    f"Refusing to overwrite non-preflight artifacts in {outdir}: "
++                    f"{unexpected}"
++                )
++            print(
++                "Recovering preflight-only experiment directory:",
++                outdir, flush=True
++            )
+         encoder = args.encoder or "weather_gru"
+         episodes_per_day, total_episodes = resolve_budget(args)
+         seeds = parse_seed_list(args.seeds)
+@@ -270,8 +288,16 @@ def main(argv=None):
+             raise ValueError("--uncertainty-spec is required for a new experiment")
+         supplied_spec_path = args.uncertainty_spec.resolve()
+         raw_spec, spec = load_and_validate_spec(supplied_spec_path)
+-        outdir.mkdir(parents=True, exist_ok=False)
++        outdir.mkdir(parents=True, exist_ok=True)
+         spec_file = outdir / "uncertainty_spec.json"
+-        write_json(spec_file, raw_spec)
++        if spec_file.is_file():
++            saved_raw = json.loads(spec_file.read_text(encoding="utf-8"))
++            if saved_raw != raw_spec:
++                raise ValueError(
++                    "Existing preflight-only directory contains a different "
++                    "uncertainty specification; use a new --name."
++                )
++        else:
++            write_json(spec_file, raw_spec)
+         plan = None
+         selected_days = []

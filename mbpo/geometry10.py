@@ -9,7 +9,7 @@ import numpy as np
 MODE = 'geometry10'
 STATE_DIM = 10
 ACTION_DIM = 2
-ACTION_SEMANTICS = 'geometry10_bounded_absolute_tilt_0_90_azimuth_45_315_v1'
+ACTION_SEMANTICS = 'geometry10_bounded_absolute_target_per_step_slew_limited_v2'
 TILT_MIN_DEG, TILT_MAX_DEG = 0., 90.
 AZIMUTH_MIN_DEG, AZIMUTH_MAX_DEG = 45., 315.
 AZIMUTH_CENTER_DEG = (AZIMUTH_MIN_DEG + AZIMUTH_MAX_DEG) / 2.
@@ -89,20 +89,61 @@ def validate_daylight_azimuth(zenith_deg, solar_azimuth_deg):
         raise ValueError('Daylight sun outside mechanical domain; site/bounds must be reviewed')
 
 
-def target_orientation_from_action(current_tilt_deg, current_azimuth_deg, actions):
-    """Affine absolute targets. Direct signed motor travel, no modulo or shortest arc."""
+def _validate_target_step_limit(value, name, maximum):
+    """Validate an optional per-control-step target movement limit in degrees."""
+    if value is None:
+        return None
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(f'{name} must be a positive finite scalar or None')
+    try:
+        limit = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f'{name} must be a positive finite scalar or None') from exc
+    if not np.isfinite(limit) or not 0.0 < limit <= float(maximum):
+        raise ValueError(f'{name} must be in (0, {maximum}] degrees')
+    return limit
+
+
+def target_orientation_from_action(current_tilt_deg, current_azimuth_deg, actions,
+                                   *, max_delta_tilt_deg=None,
+                                   max_delta_azimuth_deg=None):
+    """Decode absolute targets, optionally limiting travel per control step.
+
+    The policy/replay action remains the original absolute target in [-1, 1]^2.
+    Slew limiting is a deterministic function of the current observed pose and
+    command; it adds no hidden actuator state and uses no azimuth wrap-around.
+    Returned deltas are the executed deltas.
+    """
     a = np.asarray(actions, dtype=np.float64)
     if (a.ndim < 1 or a.shape[-1] != ACTION_DIM
             or not np.isfinite(a).all() or np.any(np.abs(a) > 1.0)):
         raise ValueError('Actions must be finite and inside [-1, 1]')
+    tilt_limit = _validate_target_step_limit(
+        max_delta_tilt_deg, 'max_delta_tilt_deg', TILT_MAX_DEG - TILT_MIN_DEG)
+    azimuth_limit = _validate_target_step_limit(
+        max_delta_azimuth_deg, 'max_delta_azimuth_deg', AZIMUTH_MAX_DEG - AZIMUTH_MIN_DEG)
     old_tilt, old_azimuth = _validate_pose(current_tilt_deg, current_azimuth_deg)
     try:
         old_tilt, old_azimuth, a_tilt, a_azimuth = np.broadcast_arrays(
             old_tilt, old_azimuth, a[..., 0], a[..., 1])
     except ValueError as exc:
         raise ValueError('Current pose and action batch shapes are incompatible') from exc
-    target_tilt = 45.0 * (a_tilt + 1.0)
-    target_azimuth = AZIMUTH_CENTER_DEG + AZIMUTH_HALF_RANGE_DEG * a_azimuth
+    requested_tilt = 45.0 * (a_tilt + 1.0)
+    requested_azimuth = AZIMUTH_CENTER_DEG + AZIMUTH_HALF_RANGE_DEG * a_azimuth
+    if tilt_limit is None:
+        target_tilt = requested_tilt
+    else:
+        target_tilt = np.clip(
+            old_tilt + np.clip(requested_tilt - old_tilt, -tilt_limit, tilt_limit),
+            TILT_MIN_DEG, TILT_MAX_DEG)
+    if azimuth_limit is None:
+        target_azimuth = requested_azimuth
+    else:
+        # The mechanical azimuth path is direct and bounded; never wrap it.
+        target_azimuth = np.clip(
+            old_azimuth + np.clip(requested_azimuth - old_azimuth,
+                                  -azimuth_limit, azimuth_limit),
+            AZIMUTH_MIN_DEG, AZIMUTH_MAX_DEG)
     target_tilt = np.where(np.abs(target_tilt-old_tilt) <= 1e-12, old_tilt, target_tilt)
     target_azimuth = np.where(np.abs(target_azimuth-old_azimuth) <= 1e-12, old_azimuth, target_azimuth)
     delta_tilt = target_tilt - old_tilt
@@ -171,7 +212,8 @@ def angular_rmse_deg(a,b):
     return float(np.sqrt(np.mean(d*d)))
 
 
-def pose_transition(states, actions, horizon):
+def pose_transition(states, actions, horizon, *, max_delta_tilt_deg=None,
+                    max_delta_azimuth_deg=None):
     # Exact boundary target pose after finite-rate travel within the control interval.
     x = check_batch(states)
     a = np.asarray(actions, dtype=np.float32)
@@ -183,7 +225,9 @@ def pose_transition(states, actions, horizon):
     old_tilt = x[:, 3].astype(float) * 90.0
     old_azimuth = decode_panel_azimuth(x[:, PANEL_AZ])
     new_tilt, new_azimuth, delta_tilt, delta_azimuth = target_orientation_from_action(
-        old_tilt, old_azimuth, a)
+        old_tilt, old_azimuth, a,
+        max_delta_tilt_deg=max_delta_tilt_deg,
+        max_delta_azimuth_deg=max_delta_azimuth_deg)
     remaining = np.rint(x[:, TAU].astype(float) * horizon).astype(int)
     if (np.any(remaining < 1) or np.any(remaining > horizon)
             or not np.allclose(x[:, TAU], remaining / horizon, atol=2e-6, rtol=0)):
