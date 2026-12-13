@@ -251,7 +251,11 @@ def expected_actuator_motion(env, action):
     start_tilt = float(env.tilt)
     start_azimuth = float(env.azimuth)
     target_tilt, target_azimuth, delta_tilt, delta_azimuth = (
-        target_orientation_from_action(start_tilt, start_azimuth, action)
+        target_orientation_from_action(
+            start_tilt, start_azimuth, action,
+            max_delta_tilt_deg=env.max_delta_tilt,
+            max_delta_azimuth_deg=env.max_delta_azimuth,
+        )
     )
     movement_seconds = (
         abs(float(delta_tilt)) / float(env.slew_rate_tilt_deg_s)
@@ -324,7 +328,9 @@ def one_episode(env, sid, rid):
             dtype=np.float32,
         )
         tilt, panel_azimuth, tau, state_delta_tilt, state_delta_azimuth, terminal = pose_transition(
-            before[None, :], action[None, :], CLOCK.horizon
+            before[None, :], action[None, :], CLOCK.horizon,
+            max_delta_tilt_deg=u.max_delta_tilt,
+            max_delta_azimuth_deg=u.max_delta_azimuth,
         )
 
         # The policy observation is float32. Preserve the simulator's exact
@@ -360,10 +366,45 @@ def one_episode(env, sid, rid):
                 or (ghi + 1e-8 < dhi).any()):
             raise AssertionError('Midpoint weather nodes violate physical support')
 
-        if (not np.allclose(obs[3:6], np.r_[tilt, panel_azimuth[0]], rtol=0, atol=4e-5)
-                or not np.isclose(obs[-1], tau[0], atol=1e-7)
-                or bool(done) != bool(terminal[0])):
-            raise AssertionError('Scripted movement pose/horizon parity failed')
+        expected_azimuth_rad = np.deg2rad(physical_motion['target_azimuth_deg'])
+        expected_pose = np.array([
+            physical_motion['target_tilt_deg'] / 90.0,
+            np.sin(expected_azimuth_rad),
+            np.cos(expected_azimuth_rad),
+        ], dtype=np.float64)
+        transition_pose = np.r_[tilt, panel_azimuth[0]]
+        if not np.allclose(transition_pose, expected_pose, rtol=0.0, atol=4e-5):
+            raise AssertionError(
+                'Geometry10 transition target differs from the slew-limited physical target: '
+                f'transition={transition_pose.tolist()}, expected={expected_pose.tolist()}'
+            )
+        if not np.allclose(obs[3:6], expected_pose, rtol=0.0, atol=4e-5):
+            raise AssertionError(
+                'Post-action Geometry10 pose differs from the slew-limited physical target: '
+                f'observed={obs[3:6].tolist()}, expected={expected_pose.tolist()}'
+            )
+
+        expected_tau = (CLOCK.horizon - (t + 1)) / float(CLOCK.horizon)
+        if not np.isclose(float(tau[0]), expected_tau, rtol=0.0, atol=1e-7):
+            raise AssertionError(
+                f'Geometry10 transition horizon mismatch: '
+                f'observed={float(tau[0])}, expected={expected_tau}'
+            )
+        if not np.isclose(float(obs[-1]), expected_tau, rtol=0.0, atol=1e-7):
+            raise AssertionError(
+                f'Post-action Geometry10 horizon mismatch: '
+                f'observed={float(obs[-1])}, expected={expected_tau}'
+            )
+        expected_done = (t + 1) == CLOCK.horizon
+        if bool(terminal[0]) != expected_done:
+            raise AssertionError(
+                f'Geometry10 transition terminal mismatch: '
+                f'terminal={bool(terminal[0])}, expected={expected_done}'
+            )
+        if bool(done) != expected_done:
+            raise AssertionError(
+                f'Post-action terminal mismatch: done={bool(done)}, expected={expected_done}'
+            )
 
         expected_cost = physical_motion['movement_cost_kwh']
         expected_movement_seconds = physical_motion['movement_seconds']

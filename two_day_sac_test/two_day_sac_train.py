@@ -123,9 +123,27 @@ def ensure_physical_preflight(outdir: Path, spec_path: Path, raw_spec: dict) -> 
     expected = physical_preflight_identity(
         REPO_ROOT, sha256(canonical(raw_spec)), convergence
     )
+
+    report = None
     if audit.is_file():
-        report = json.loads(audit.read_text(encoding="utf-8"))
-    else:
+        try:
+            report = json.loads(audit.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            report = None
+
+    def valid_report(value: dict | None) -> bool:
+        return (
+            isinstance(value, dict)
+            and value.get("status") == "passed"
+            and value.get("fixed_draw_replay") is True
+            and value.get("audit_identity") == expected
+        )
+
+    # Reuse only a complete audit bound to the current source/data/spec identity.
+    if not valid_report(report):
+        if audit.exists():
+            print("Discarding stale or incomplete physical audit:", audit, flush=True)
+            audit.unlink()
         cmd = [
             sys.executable, "-m", "PostProcessing_MC_patch.tools.verify_mc_environment",
             "--uncertainty-spec", str(spec_path),
@@ -135,11 +153,7 @@ def ensure_physical_preflight(outdir: Path, spec_path: Path, raw_spec: dict) -> 
         subprocess.run(cmd, cwd=REPO_ROOT, check=True)
         report = json.loads(audit.read_text(encoding="utf-8"))
 
-    if (
-        report.get("status") != "passed"
-        or report.get("fixed_draw_replay") is not True
-        or report.get("audit_identity") != expected
-    ):
+    if not valid_report(report):
         raise RuntimeError(
             "Physical preflight is absent, failed, or does not match the current "
             "source/data/convergence/spec identity. Do not skip this check."
@@ -278,7 +292,23 @@ def main(argv=None):
             raise ValueError("Resume must use the original policy encoder")
     else:
         if outdir.exists():
-            raise FileExistsError(f"Experiment directory already exists: {outdir}. Use a new --name or --resume.")
+            if (outdir / "experiment.json").exists():
+                raise FileExistsError(
+                    f"Experiment already has a frozen plan: {outdir}. "
+                    "Use a new --name or --resume."
+                )
+            allowed_preflight_files = {"uncertainty_spec.json", "physical_audit.json"}
+            unexpected = sorted(
+                p.name for p in outdir.iterdir()
+                if p.name not in allowed_preflight_files or not p.is_file()
+            )
+            if unexpected:
+                raise FileExistsError(
+                    f"Refusing to overwrite non-preflight artifacts in {outdir}: "
+                    f"{unexpected}"
+                )
+            print("Recovering preflight-only experiment directory:", outdir, flush=True)
+
         encoder = args.encoder or "weather_gru"
         episodes_per_day, total_episodes = resolve_budget(args)
         seeds = parse_seed_list(args.seeds)
@@ -289,9 +319,17 @@ def main(argv=None):
             raise ValueError("--uncertainty-spec is required for a new experiment")
         supplied_spec_path = args.uncertainty_spec.resolve()
         raw_spec, spec = load_and_validate_spec(supplied_spec_path)
-        outdir.mkdir(parents=True, exist_ok=False)
+        outdir.mkdir(parents=True, exist_ok=True)
         spec_file = outdir / "uncertainty_spec.json"
-        write_json(spec_file, raw_spec)
+        if spec_file.is_file():
+            saved_raw = json.loads(spec_file.read_text(encoding="utf-8"))
+            if saved_raw != raw_spec:
+                raise ValueError(
+                    "Existing preflight-only directory contains a different "
+                    "uncertainty specification; use a new --name."
+                )
+        else:
+            write_json(spec_file, raw_spec)
         plan = None
         selected_days = []
 

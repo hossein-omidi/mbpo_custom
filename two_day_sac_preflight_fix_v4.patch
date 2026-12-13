@@ -1,0 +1,164 @@
+diff --git a/PostProcessing_MC_patch/tools/verify_mc_environment.py b/PostProcessing_MC_patch/tools/verify_mc_environment.py
+--- a/PostProcessing_MC_patch/tools/verify_mc_environment.py
++++ b/PostProcessing_MC_patch/tools/verify_mc_environment.py
+@@ -252,4 +252,8 @@
+     start_azimuth = float(env.azimuth)
+     target_tilt, target_azimuth, delta_tilt, delta_azimuth = (
+-        target_orientation_from_action(start_tilt, start_azimuth, action)
++        target_orientation_from_action(
++            start_tilt, start_azimuth, action,
++            max_delta_tilt_deg=env.max_delta_tilt,
++            max_delta_azimuth_deg=env.max_delta_azimuth,
++        )
+     )
+@@ -326,3 +330,5 @@
+         tilt, panel_azimuth, tau, state_delta_tilt, state_delta_azimuth, terminal = pose_transition(
+-            before[None, :], action[None, :], CLOCK.horizon
++            before[None, :], action[None, :], CLOCK.horizon,
++            max_delta_tilt_deg=u.max_delta_tilt,
++            max_delta_azimuth_deg=u.max_delta_azimuth,
+         )
+@@ -361,9 +367,44 @@
+             raise AssertionError('Midpoint weather nodes violate physical support')
+ 
+-        if (not np.allclose(obs[3:6], np.r_[tilt, panel_azimuth[0]], rtol=0, atol=4e-5)
+-                or not np.isclose(obs[-1], tau[0], atol=1e-7)
+-                or bool(done) != bool(terminal[0])):
+-            raise AssertionError('Scripted movement pose/horizon parity failed')
++        expected_azimuth_rad = np.deg2rad(physical_motion['target_azimuth_deg'])
++        expected_pose = np.array([
++            physical_motion['target_tilt_deg'] / 90.0,
++            np.sin(expected_azimuth_rad),
++            np.cos(expected_azimuth_rad),
++        ], dtype=np.float64)
++        transition_pose = np.r_[tilt, panel_azimuth[0]]
++        if not np.allclose(transition_pose, expected_pose, rtol=0.0, atol=4e-5):
++            raise AssertionError(
++                'Geometry10 transition target differs from the slew-limited physical target: '
++                f'transition={transition_pose.tolist()}, expected={expected_pose.tolist()}'
++            )
++        if not np.allclose(obs[3:6], expected_pose, rtol=0.0, atol=4e-5):
++            raise AssertionError(
++                'Post-action Geometry10 pose differs from the slew-limited physical target: '
++                f'observed={obs[3:6].tolist()}, expected={expected_pose.tolist()}'
++            )
++
++        expected_tau = (CLOCK.horizon - (t + 1)) / float(CLOCK.horizon)
++        if not np.isclose(float(tau[0]), expected_tau, rtol=0.0, atol=1e-7):
++            raise AssertionError(
++                f'Geometry10 transition horizon mismatch: '
++                f'observed={float(tau[0])}, expected={expected_tau}'
++            )
++        if not np.isclose(float(obs[-1]), expected_tau, rtol=0.0, atol=1e-7):
++            raise AssertionError(
++                f'Post-action Geometry10 horizon mismatch: '
++                f'observed={float(obs[-1])}, expected={expected_tau}'
++            )
++        expected_done = (t + 1) == CLOCK.horizon
++        if bool(terminal[0]) != expected_done:
++            raise AssertionError(
++                f'Geometry10 transition terminal mismatch: '
++                f'terminal={bool(terminal[0])}, expected={expected_done}'
++            )
++        if bool(done) != expected_done:
++            raise AssertionError(
++                f'Post-action terminal mismatch: done={bool(done)}, expected={expected_done}'
++            )
+ 
+         expected_cost = physical_motion['movement_cost_kwh']
+         expected_movement_seconds = physical_motion['movement_seconds']
+diff --git a/two_day_sac_test/two_day_sac_train.py b/two_day_sac_test/two_day_sac_train.py
+--- a/two_day_sac_test/two_day_sac_train.py
++++ b/two_day_sac_test/two_day_sac_train.py
+@@ -122,11 +122,29 @@
+     convergence = REPO_ROOT / "multirate_convergence.json"
+     expected = physical_preflight_identity(
+         REPO_ROOT, sha256(canonical(raw_spec)), convergence
+     )
++
++    report = None
+     if audit.is_file():
+-        report = json.loads(audit.read_text(encoding="utf-8"))
+-    else:
++        try:
++            report = json.loads(audit.read_text(encoding="utf-8"))
++        except (OSError, json.JSONDecodeError):
++            report = None
++
++    def valid_report(value: dict | None) -> bool:
++        return (
++            isinstance(value, dict)
++            and value.get("status") == "passed"
++            and value.get("fixed_draw_replay") is True
++            and value.get("audit_identity") == expected
++        )
++
++    # Reuse only a complete audit bound to the current source/data/spec identity.
++    if not valid_report(report):
++        if audit.exists():
++            print("Discarding stale or incomplete physical audit:", audit, flush=True)
++            audit.unlink()
+         cmd = [
+             sys.executable, "-m", "PostProcessing_MC_patch.tools.verify_mc_environment",
+             "--uncertainty-spec", str(spec_path),
+             "--out", str(audit),
+@@ -134,13 +152,9 @@
+         print("PHYSICAL PREFLIGHT:", " ".join(cmd), flush=True)
+         subprocess.run(cmd, cwd=REPO_ROOT, check=True)
+         report = json.loads(audit.read_text(encoding="utf-8"))
+ 
+-    if (
+-        report.get("status") != "passed"
+-        or report.get("fixed_draw_replay") is not True
+-        or report.get("audit_identity") != expected
+-    ):
++    if not valid_report(report):
+         raise RuntimeError(
+             "Physical preflight is absent, failed, or does not match the current "
+             "source/data/convergence/spec identity. Do not skip this check."
+         )
+@@ -279,7 +279,23 @@
+     else:
+         if outdir.exists():
+-            raise FileExistsError(f"Experiment directory already exists: {outdir}. Use a new --name or --resume.")
++            if (outdir / "experiment.json").exists():
++                raise FileExistsError(
++                    f"Experiment already has a frozen plan: {outdir}. "
++                    "Use a new --name or --resume."
++                )
++            allowed_preflight_files = {"uncertainty_spec.json", "physical_audit.json"}
++            unexpected = sorted(
++                p.name for p in outdir.iterdir()
++                if p.name not in allowed_preflight_files or not p.is_file()
++            )
++            if unexpected:
++                raise FileExistsError(
++                    f"Refusing to overwrite non-preflight artifacts in {outdir}: "
++                    f"{unexpected}"
++                )
++            print("Recovering preflight-only experiment directory:", outdir, flush=True)
++
+         encoder = args.encoder or "weather_gru"
+         episodes_per_day, total_episodes = resolve_budget(args)
+         seeds = parse_seed_list(args.seeds)
+         selection_seed = 2026 if args.selection_seed is None else int(args.selection_seed)
+@@ -288,9 +304,17 @@
+         if args.uncertainty_spec is None:
+             raise ValueError("--uncertainty-spec is required for a new experiment")
+         supplied_spec_path = args.uncertainty_spec.resolve()
+         raw_spec, spec = load_and_validate_spec(supplied_spec_path)
+-        outdir.mkdir(parents=True, exist_ok=False)
++        outdir.mkdir(parents=True, exist_ok=True)
+         spec_file = outdir / "uncertainty_spec.json"
+-        write_json(spec_file, raw_spec)
++        if spec_file.is_file():
++            saved_raw = json.loads(spec_file.read_text(encoding="utf-8"))
++            if saved_raw != raw_spec:
++                raise ValueError(
++                    "Existing preflight-only directory contains a different "
++                    "uncertainty specification; use a new --name."
++                )
++        else:
++            write_json(spec_file, raw_spec)
+         plan = None
+         selected_days = []
