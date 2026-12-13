@@ -1,0 +1,711 @@
+diff --git a/PV_experiments/representation/trajectories.py b/PV_experiments/representation/trajectories.py
+--- a/PV_experiments/representation/trajectories.py
++++ b/PV_experiments/representation/trajectories.py
+@@ -55,7 +55,9 @@
+                 target_tilt,target_azimuth=dual_axis_tracking_targets(
+                     float(sp.zenith),float(sp.azimuth))
+                 expected=action_for_target_orientation(
+-                    previous[0],previous[1],float(target_tilt),float(target_azimuth))
++                    previous[0], previous[1], float(target_tilt), float(target_azimuth),
++                    max_delta_tilt_deg=u.max_delta_tilt,
++                    max_delta_azimuth_deg=u.max_delta_azimuth)
+             check_close(a,expected,'Astronomical instantaneous target command',atol=1e-6)
+ 
+         obs,reward,done,info=self.env.step(action)
+@@ -69,13 +71,15 @@
+             raise ValueError('Panel orientation outside valid domain')
+ 
+         target_tilt,target_azimuth,expected_dt,expected_da=target_orientation_from_action(
+-            previous[0],previous[1],a)
++            previous[0], previous[1], a,
++            max_delta_tilt_deg=u.max_delta_tilt,
++            max_delta_azimuth_deg=u.max_delta_azimuth)
+         check_close([dt,da],[expected_dt,expected_da],'Executed target displacement')
+         check_close([tilt,az],[target_tilt,target_azimuth],
+                     'Action-to-target pose mapping',atol=1e-5)
+ 
+-        # Boundary targets are reached by finite-rate motion. Maximum travel
+-        # 90/tilt_rate + 270/azimuth_rate fits the five-minute interval.
++        # Relative actions are bounded by the configured per-step movement
++        # scales; their sequential actuator time must fit the control interval.
+         seconds=abs(dt)/u.slew_rate_tilt_deg_s+abs(da)/u.slew_rate_azimuth_deg_s
+         if seconds>CLOCK.control_dt_s+1e-7:
+             raise ValueError('Sequential actuator time exceeds interval')
+diff --git a/PV_experiments/single_day.py b/PV_experiments/single_day.py
+--- a/PV_experiments/single_day.py
++++ b/PV_experiments/single_day.py
+@@ -61,15 +61,19 @@
+             a=agent.act(policy_obs,deterministic=True)
+         elif method=='fixed': a=hold_action(u.tilt,u.azimuth)
+         elif method=='astronomical': a=astronomical_action(u)
+-        elif method=='horizontal': a=action_for_target_orientation(u.tilt,u.azimuth,0.,pose[1])
++        elif method=='horizontal':
++            a=action_for_target_orientation(
++                u.tilt, u.azimuth, 0., pose[1],
++                max_delta_tilt_deg=u.max_delta_tilt,
++                max_delta_azimuth_deg=u.max_delta_azimuth)
+         else: raise ValueError(method)
+         if trace:
+-            state_for_q=policy_obs if method=='sac' else obs
+-            pair=(state_for_q.copy(),np.asarray(a).copy())
+-            if method=='sac' and getattr(agent,'observation_mode','geometry10')!='geometry10':
+-                states.append((*pair,float(obs[6])))
+-            else:
+-                states.append(pair)
++            state_for_q = policy_obs if method == 'sac' else obs
++            states.append((
++                state_for_q.copy(), np.asarray(a).copy(), float(obs[6]),
++                float(u.tilt), float(u.azimuth),
++                float(u.max_delta_tilt), float(u.max_delta_azimuth),
++            ))
+         obs,r,done,i=env.step(a)
+         if (str(i['scenario_id'])!=sid or i['weather_profile_sha256']!=sig or
+                 int(i['weather_realization_id'])!=draw or bool(done)!=(t==env.horizon-1)):
+@@ -107,22 +111,74 @@
+ 
+ 
+ def critic_grid(agent, states):
+-    """Native soft-Q action preference, not physical reward or optimality certificate."""
++    """Evaluate native soft-Q on normalized relative actions and their executed poses."""
+     import torch
+-    daylight=[i for i,row in enumerate(states) if (row[2] if len(row)==3 else row[0][6])<.5]
+-    if not daylight:return []
+-    indices=sorted(set(daylight[j] for j in np.linspace(0,len(daylight)-1,3,dtype=int)))
+-    vals=np.linspace(-1,1,25,dtype=np.float32)
+-    grid=np.stack(np.meshgrid(vals,vals,indexing='ij'),axis=-1).reshape(-1,2)
+-    rows=[]
++    from mbpo.geometry10 import target_orientation_from_action
++
++    daylight = [i for i, row in enumerate(states) if row[2] < 0.5]
++    if not daylight:
++        return []
++    indices = sorted(set(daylight[j] for j in np.linspace(0, len(daylight)-1, 3, dtype=int)))
++    vals = np.linspace(-1, 1, 25, dtype=np.float32)
++    grid = np.stack(np.meshgrid(vals, vals, indexing='ij'), axis=-1).reshape(-1, 2)
++    rows = []
+     for i in indices:
+-        s,a=states[i][:2]; actions=np.vstack([grid,a]); obs=np.repeat(s[None,:],len(actions),axis=0)
++        (state, actor_action, _solar_zenith_norm, current_tilt, current_azimuth,
++         max_delta_tilt, max_delta_azimuth) = states[i]
++        actions = np.vstack([grid, actor_action])
++        observations = np.repeat(state[None, :], len(actions), axis=0)
++        next_tilt, next_azimuth, delta_tilt, delta_azimuth = target_orientation_from_action(
++            current_tilt, current_azimuth, actions,
++            max_delta_tilt_deg=max_delta_tilt,
++            max_delta_azimuth_deg=max_delta_azimuth)
+         with torch.no_grad():
+-            q1,q2=agent.model.critic(torch.as_tensor(obs,device=agent.device),torch.as_tensor(actions,device=agent.device))
+-            q1=q1.cpu().numpy().ravel();q2=q2.cpu().numpy().ravel()
+-        if not np.isfinite(np.r_[q1,q2]).all():raise FloatingPointError('Nonfinite critic surface')
+-        for k,(b,g) in enumerate(actions):rows.append(dict(decision_step=i,actor_command=int(k==len(grid)),
+-            tilt_deg=float(45*(b+1)),azimuth_deg=float(180+135*g),q1=float(q1[k]),q2=float(q2[k]),min_q=float(min(q1[k],q2[k]))))
++            q1, q2 = agent.model.critic(
++                torch.as_tensor(observations, device=agent.device),
++                torch.as_tensor(actions, device=agent.device))
++            q1 = q1.cpu().numpy().ravel()
++            q2 = q2.cpu().numpy().ravel()
++        if not np.isfinite(np.r_[q1, q2]).all():
++            raise FloatingPointError('Nonfinite critic surface')
++
++        min_q = np.minimum(q1, q2)
++        equivalence_groups = {}
++        for k in range(len(actions)):
++            key = (round(float(next_tilt[k]), 8), round(float(next_azimuth[k]), 8))
++            equivalence_groups.setdefault(key, []).append(k)
++
++        equivalence_metrics = {}
++        for members in equivalence_groups.values():
++            group_q = min_q[members]
++            group_q1 = q1[members]
++            group_q2 = q2[members]
++            metrics = (
++                len(members),
++                float(group_q.max() - group_q.min()),
++                float(group_q1.max() - group_q1.min()),
++                float(group_q2.max() - group_q2.min()),
++            )
++            for k in members:
++                equivalence_metrics[k] = metrics
++
++        for k, (u_tilt, u_azimuth) in enumerate(actions):
++            count, min_q_spread, q1_spread, q2_spread = equivalence_metrics[k]
++            rows.append(dict(
++                decision_step=i,
++                actor_command=int(k == len(grid)),
++                action_tilt=float(u_tilt),
++                action_azimuth=float(u_azimuth),
++                current_tilt_deg=float(current_tilt),
++                current_azimuth_deg=float(current_azimuth),
++                tilt_deg=float(next_tilt[k]),
++                azimuth_deg=float(next_azimuth[k]),
++                delta_tilt_deg=float(delta_tilt[k]),
++                delta_azimuth_deg=float(delta_azimuth[k]),
++                same_pose_command_count=int(count),
++                same_pose_min_q_spread=min_q_spread,
++                same_pose_q1_spread=q1_spread,
++                same_pose_q2_spread=q2_spread,
++                q1=float(q1[k]), q2=float(q2[k]), min_q=float(min_q[k]),
++            ))
+     return rows
+ 
+ 
+diff --git a/SAC_workspace/src/environment/environment.py b/SAC_workspace/src/environment/environment.py
+--- a/SAC_workspace/src/environment/environment.py
++++ b/SAC_workspace/src/environment/environment.py
+@@ -112,8 +112,8 @@
+             'mechanical_tilt_bounds_deg': list(source.tilt_limits),
+             'mechanical_azimuth_bounds_deg': list(source.azimuth_limits),
+             'mechanical_azimuth_path': 'direct_bounded_no_wrap',
+-            'geometry10_command_slew_limits_active': source.observation_mode == 'geometry10',
+-            'geometry10_command_slew_limits_deg_per_step': {
++            'geometry10_relative_action_scales_active': source.observation_mode == 'geometry10',
++            'geometry10_relative_action_scales_deg_per_step': {
+                 'tilt': float(value('max_delta_tilt')),
+                 'azimuth': float(value('max_delta_azimuth')),
+             } if source.observation_mode == 'geometry10' else None,
+diff --git a/SB3_workspace/tests/test_geometry10_action_slew.py b/SB3_workspace/tests/test_geometry10_action_slew.py
+--- a/SB3_workspace/tests/test_geometry10_action_slew.py
++++ b/SB3_workspace/tests/test_geometry10_action_slew.py
+@@ -1,29 +1,70 @@
+ import numpy as np
+ import pytest
+ 
+-from mbpo.geometry10 import build, pose_transition, target_orientation_from_action
++from mbpo.geometry10 import (
++    action_for_target_orientation,
++    build,
++    pose_transition,
++    requested_delta_from_action,
++    target_orientation_from_action,
++)
+ 
+ 
+-def test_absolute_target_is_limited_by_current_pose_without_wraparound():
++def test_normalized_relative_action_maps_directly_to_physical_increment():
+     pose = target_orientation_from_action(
+-        30.0, 180.0, np.array([1.0, 1.0]),
++        30.0, 180.0, np.array([0.5, -0.25], dtype=np.float32),
+         max_delta_tilt_deg=5.0, max_delta_azimuth_deg=10.0)
+-    assert pose == pytest.approx((35.0, 190.0, 5.0, 10.0))
+-
+-    pose = target_orientation_from_action(
+-        89.0, 310.0, np.array([-1.0, -1.0]),
+-        max_delta_tilt_deg=5.0, max_delta_azimuth_deg=10.0)
+-    assert pose == pytest.approx((84.0, 300.0, -5.0, -10.0))
++    assert pose == pytest.approx((32.5, 177.5, 2.5, -2.5))
+ 
+ 
+-def test_target_slew_saturates_at_mechanical_end_stops():
++def test_zero_action_is_a_pose_independent_hold_command():
++    for tilt, azimuth in ((30.0, 180.0), (89.0, 314.0), (1.0, 46.0), (45.0, 45.0)):
++        pose = target_orientation_from_action(tilt, azimuth, np.zeros(2))
++        assert pose == pytest.approx((tilt, azimuth, 0.0, 0.0))
++
++
++def test_relative_action_clips_only_motion_blocked_by_mechanical_end_stops():
+     pose = target_orientation_from_action(
+         89.0, 314.0, np.array([1.0, 1.0]),
+         max_delta_tilt_deg=5.0, max_delta_azimuth_deg=10.0)
+     assert pose == pytest.approx((90.0, 315.0, 1.0, 1.0))
+ 
++    pose = target_orientation_from_action(
++        1.0, 46.0, np.array([-1.0, -1.0]),
++        max_delta_tilt_deg=5.0, max_delta_azimuth_deg=10.0)
++    assert pose == pytest.approx((0.0, 45.0, -1.0, -1.0))
+ 
+-def test_pose_transition_uses_same_optional_command_limits():
++
++def test_target_encoder_returns_normalized_reachable_movement():
++    action = action_for_target_orientation(
++        30.0, 180.0, 32.5, 185.0,
++        max_delta_tilt_deg=5.0, max_delta_azimuth_deg=10.0)
++    np.testing.assert_allclose(action, [0.5, 0.5], atol=1e-12)
++
++    pose = target_orientation_from_action(
++        30.0, 180.0, action,
++        max_delta_tilt_deg=5.0, max_delta_azimuth_deg=10.0)
++    assert pose == pytest.approx((32.5, 185.0, 2.5, 5.0))
++
++    distant = action_for_target_orientation(
++        30.0, 180.0, 72.0, 315.0,
++        max_delta_tilt_deg=5.0, max_delta_azimuth_deg=10.0)
++    np.testing.assert_allclose(distant, [1.0, 1.0], atol=1e-12)
++
++
++def test_requested_increment_is_distinct_from_executed_increment_at_end_stop():
++    requested = requested_delta_from_action(
++        np.array([1.0, 1.0]),
++        max_delta_tilt_deg=5.0, max_delta_azimuth_deg=10.0)
++    np.testing.assert_allclose(requested, [5.0, 10.0], atol=1e-12)
++
++    executed = target_orientation_from_action(
++        89.0, 314.0, [1.0, 1.0],
++        max_delta_tilt_deg=5.0, max_delta_azimuth_deg=10.0)
++    assert executed == pytest.approx((90.0, 315.0, 1.0, 1.0))
++
++
++def test_pose_transition_uses_the_same_relative_action_mapping():
+     state = build(100.0, 40.0, 20.0, 30.0, 180.0, 60.0, 100.0, 1.0)
+     result = pose_transition(
+         state[None, :], np.array([[1.0, 1.0]], dtype=np.float32), 195,
+@@ -36,10 +77,40 @@
+     assert decoded == pytest.approx(190.0)
+ 
+ 
+-def test_invalid_command_limit_is_rejected():
+-    with pytest.raises(ValueError, match='max_delta_tilt_deg'):
++def test_relative_parameterization_preserves_the_old_reachable_pose_set():
++    rng = np.random.default_rng(20261213)
++    for current_tilt, current_azimuth in ((30.0, 180.0), (89.0, 314.0), (1.0, 46.0), (45.0, 315.0)):
++        for old_action in rng.uniform(-1.0, 1.0, size=(100, 2)):
++            old_requested_tilt = 45.0 * (old_action[0] + 1.0)
++            old_requested_azimuth = 180.0 + 135.0 * old_action[1]
++            old_next_tilt = np.clip(
++                current_tilt + np.clip(old_requested_tilt - current_tilt, -5.0, 5.0),
++                0.0, 90.0)
++            old_next_azimuth = np.clip(
++                current_azimuth + np.clip(old_requested_azimuth - current_azimuth, -10.0, 10.0),
++                45.0, 315.0)
++            relative_action = np.array([
++                (old_next_tilt - current_tilt) / 5.0,
++                (old_next_azimuth - current_azimuth) / 10.0,
++            ])
++            new_pose = target_orientation_from_action(
++                current_tilt, current_azimuth, relative_action)
++            np.testing.assert_allclose(
++                new_pose[:2], [old_next_tilt, old_next_azimuth], atol=1e-10, rtol=0.0)
++
++
++def test_interior_action_grid_has_no_redundant_executed_poses():
++    values = np.linspace(-1.0, 1.0, 25)
++    actions = np.stack(np.meshgrid(values, values, indexing="ij"), axis=-1).reshape(-1, 2)
++    next_tilt, next_azimuth, _, _ = target_orientation_from_action(30.0, 180.0, actions)
++    poses = np.column_stack((next_tilt, next_azimuth))
++    assert np.unique(np.round(poses, decimals=8), axis=0).shape[0] == len(actions)
++
++
++def test_invalid_command_scale_is_rejected():
++    with pytest.raises(ValueError, match="max_delta_tilt_deg"):
+         target_orientation_from_action(
+-            30.0, 180.0, np.array([0.0, 0.0]), max_delta_tilt_deg=0.0)
++            30.0, 180.0, [0.0, 0.0], max_delta_tilt_deg=0.0)
+ 
+ 
+ def test_reversal_diagnostic_ignores_subthreshold_steps_without_losing_direction():
+diff --git a/geometry10_tests/test_managed.py b/geometry10_tests/test_managed.py
+--- a/geometry10_tests/test_managed.py
++++ b/geometry10_tests/test_managed.py
+@@ -153,8 +153,8 @@
+     from MBPO_workspace.src.dynamics import StructuredFakeEnv
+     from types import SimpleNamespace
+     from mbpo.geometry10 import validate_target_actuation
+-    assert validate_target_actuation('geometry',1.,30.,1.5,2.,1/12)==150.
+-    for bad in [('legacy',1.,30.,1.5,2.,1/12), ('geometry',1.,30.,.1,.1,1/12)]:
++    assert validate_target_actuation('geometry',1.,30.,1.5,2.,1/12)==pytest.approx(5./1.5+10./2.)
++    for bad in [('legacy',1.,30.,1.5,2.,1/12), ('geometry',1.,30.,.01,.01,1/12)]:
+         with pytest.raises(ValueError): validate_target_actuation(*bad)
+     class Stub:
+         def predict_delta(self, states, actions, stochastic=False, clip_to_bounds=True):
+diff --git a/geometry10_tests/test_target_action_integration.py b/geometry10_tests/test_target_action_integration.py
+--- a/geometry10_tests/test_target_action_integration.py
++++ b/geometry10_tests/test_target_action_integration.py
+@@ -9,10 +9,17 @@
+ from mbpo.geometry10 import action_for_target_orientation, target_orientation_from_action
+ 
+ 
+-def test_inverse_and_domain():
+-    action = action_for_target_orientation(30., 315., 72., 45.)
++def test_relative_encoder_and_decoder_cover_only_the_next_step_reachable_pose():
++    action = action_for_target_orientation(30., 315., 35., 305.)
++    np.testing.assert_allclose(action, [1., -1.], atol=2e-6)
+     tilt, az, dt, da = target_orientation_from_action(30., 315., action)
+-    np.testing.assert_allclose([tilt, az, dt, da], [72., 45., 42., -270.], atol=2e-6)
++    np.testing.assert_allclose([tilt, az, dt, da], [35., 305., 5., -10.], atol=2e-6)
++
++    # A distant physical target requests the maximum movement toward it,
++    # rather than encoding an unreachable global target.
++    distant = action_for_target_orientation(30., 315., 72., 45.)
++    np.testing.assert_allclose(distant, [1., -1.], atol=2e-6)
++
+     for invalid in ([0., np.nan], [1.001, 0.], [0.]):
+         with pytest.raises(ValueError):
+             target_orientation_from_action(30., 315., invalid)
+diff --git a/mbpo/env/baseline_contract.py b/mbpo/env/baseline_contract.py
+--- a/mbpo/env/baseline_contract.py
++++ b/mbpo/env/baseline_contract.py
+@@ -30,7 +30,10 @@
+     if sun.zenith >= 90.0:
+         return hold_action(env.tilt, env.azimuth)
+     tilt, azimuth = dual_axis_tracking_targets(sun.zenith, sun.azimuth)
+-    return action_for_target_orientation(env.tilt, env.azimuth, tilt, azimuth)
++    return action_for_target_orientation(
++        env.tilt, env.azimuth, tilt, azimuth,
++        max_delta_tilt_deg=env.max_delta_tilt,
++        max_delta_azimuth_deg=env.max_delta_azimuth)
+ 
+ 
+ def isotropic_max_poa_tilt(
+diff --git a/mbpo/env/pv_tracking.py b/mbpo/env/pv_tracking.py
+--- a/mbpo/env/pv_tracking.py
++++ b/mbpo/env/pv_tracking.py
+@@ -194,8 +194,7 @@
+         self.freq = freq
+         self.efficiency = efficiency
+         self.area = area
+-        # Legacy modes use these as incremental action scales. Geometry10 keeps
+-        # absolute targets but applies them as per-step command-slew limits.
++        # Shared normalized relative-action scales, in degrees per control step.
+         self.max_delta_tilt = max_delta_tilt
+         self.max_delta_azimuth = max_delta_azimuth
+         self.randomize_day = randomize_day
+@@ -399,7 +398,9 @@
+             from mbpo.geometry10 import validate_target_actuation
+             validate_target_actuation(
+                 self.movement_cost_mode, self.movement_penalty, self.actuator_power_w,
+-                self.slew_rate_tilt_deg_s, self.slew_rate_azimuth_deg_s, self.interval_hours)
++                self.slew_rate_tilt_deg_s, self.slew_rate_azimuth_deg_s, self.interval_hours,
++                max_delta_tilt_deg=self.max_delta_tilt,
++                max_delta_azimuth_deg=self.max_delta_azimuth)
+ 
+         self.tilt_limits = (PANEL_TILT_DEG_MIN, PANEL_TILT_DEG_MAX)
+         if self.observation_mode == 'geometry10':
+@@ -934,12 +935,17 @@
+     def step(self, action):
+         interval_result = None
+         if self.observation_mode == 'geometry10':
+-            from mbpo.geometry10 import ACTION_SEMANTICS, target_orientation_from_action
++            from mbpo.geometry10 import (
++                ACTION_SEMANTICS, requested_delta_from_action,
++                target_orientation_from_action)
+             if np.shape(action) != (2,):
+                 raise ValueError("Expected one two-dimensional PV action")
+-            # Keep requested target displacement separate from executed travel.
+-            _, _, delta_tilt, delta_azimuth = target_orientation_from_action(
+-                self.tilt, self.azimuth, action)
++            # Preserve the actor's requested increment separately from the
++            # mechanically executed increment at an end stop.
++            requested_tilt, requested_azimuth = requested_delta_from_action(
++                action, max_delta_tilt_deg=self.max_delta_tilt,
++                max_delta_azimuth_deg=self.max_delta_azimuth)
++            delta_tilt, delta_azimuth = float(requested_tilt), float(requested_azimuth)
+             target_tilt, target_azimuth, executed_delta_tilt, executed_delta_azimuth = (
+                 target_orientation_from_action(
+                     self.tilt, self.azimuth, action,
+diff --git a/mbpo/geometry10.py b/mbpo/geometry10.py
+--- a/mbpo/geometry10.py
++++ b/mbpo/geometry10.py
+@@ -9,7 +9,9 @@
+ MODE = 'geometry10'
+ STATE_DIM = 10
+ ACTION_DIM = 2
+-ACTION_SEMANTICS = 'geometry10_bounded_absolute_target_per_step_slew_limited_v2'
++ACTION_SEMANTICS = 'geometry10_normalized_relative_increment_bounded_v1'
++DEFAULT_ACTION_DELTA_TILT_DEG = 5.0
++DEFAULT_ACTION_DELTA_AZIMUTH_DEG = 10.0
+ TILT_MIN_DEG, TILT_MAX_DEG = 0., 90.
+ AZIMUTH_MIN_DEG, AZIMUTH_MAX_DEG = 45., 315.
+ AZIMUTH_CENTER_DEG = (AZIMUTH_MIN_DEG + AZIMUTH_MAX_DEG) / 2.
+@@ -40,20 +42,28 @@
+     return np.mod(np.rad2deg(np.arctan2(a[..., 0], a[..., 1])), 360.)
+ 
+ 
+-def validate_target_actuation(mode, penalty, power_w, tilt_rate, azimuth_rate, interval_hours):
+-    """Validate the complete Geometry10 target domain against one control interval.
+-
+-    This is a physical configuration check, not a policy action limiter. At the
+-    reference rates, the maximum sequential travel is 195 s within a 300 s step.
++def validate_target_actuation(mode, penalty, power_w, tilt_rate, azimuth_rate, interval_hours,
++                              *, max_delta_tilt_deg=None, max_delta_azimuth_deg=None):
++    """Validate that the maximum normalized relative action is physically executable.
++
++    Tilt and azimuth are moved sequentially, matching the actuator-energy model.
++    The validated displacement is the per-step action scale, not the full
++    mechanical travel from one end stop to the other.
+     """
+     if mode != 'geometry':
+-        raise ValueError('Geometry10 target actions require geometry movement cost')
++        raise ValueError('Geometry10 relative actions require geometry movement cost')
+     vals = np.asarray([penalty, power_w, tilt_rate, azimuth_rate, interval_hours], dtype=float)
+     if not np.isfinite(vals).all() or vals[0] < 0 or np.any(vals[1:] <= 0):
+         raise ValueError('Invalid Geometry10 actuator parameters')
+-    worst_seconds = (TILT_MAX_DEG - TILT_MIN_DEG) / vals[2] + AZIMUTH_SPAN_DEG / vals[3]
++    tilt_scale = _validate_action_scale(
++        max_delta_tilt_deg, 'max_delta_tilt_deg',
++        TILT_MAX_DEG - TILT_MIN_DEG, DEFAULT_ACTION_DELTA_TILT_DEG)
++    azimuth_scale = _validate_action_scale(
++        max_delta_azimuth_deg, 'max_delta_azimuth_deg',
++        AZIMUTH_MAX_DEG - AZIMUTH_MIN_DEG, DEFAULT_ACTION_DELTA_AZIMUTH_DEG)
++    worst_seconds = tilt_scale / vals[2] + azimuth_scale / vals[3]
+     if worst_seconds > 3600.0 * vals[4] + 1e-9:
+-        raise ValueError('Full Geometry10 target domain cannot fit the control interval')
++        raise ValueError('Maximum Geometry10 relative action cannot fit the control interval')
+     return float(worst_seconds)
+ 
+ 
+@@ -89,61 +99,64 @@
+         raise ValueError('Daylight sun outside mechanical domain; site/bounds must be reviewed')
+ 
+ 
+-def _validate_target_step_limit(value, name, maximum):
+-    """Validate an optional per-control-step target movement limit in degrees."""
++def _validate_action_scale(value, name, maximum, default):
++    """Validate one normalized relative-action scale in degrees per step."""
+     if value is None:
+-        return None
++        value = default
+     if isinstance(value, (bool, np.bool_)):
+-        raise ValueError(f'{name} must be a positive finite scalar or None')
++        raise ValueError(f'{name} must be a positive finite scalar')
+     try:
+-        limit = float(value)
++        scale = float(value)
+     except (TypeError, ValueError) as exc:
+-        raise ValueError(f'{name} must be a positive finite scalar or None') from exc
+-    if not np.isfinite(limit) or not 0.0 < limit <= float(maximum):
++        raise ValueError(f'{name} must be a positive finite scalar') from exc
++    if not np.isfinite(scale) or not 0.0 < scale <= float(maximum):
+         raise ValueError(f'{name} must be in (0, {maximum}] degrees')
+-    return limit
+-
+-
+-def target_orientation_from_action(current_tilt_deg, current_azimuth_deg, actions,
+-                                   *, max_delta_tilt_deg=None,
+-                                   max_delta_azimuth_deg=None):
+-    """Decode absolute targets, optionally limiting travel per control step.
+-
+-    The policy/replay action remains the original absolute target in [-1, 1]^2.
+-    Slew limiting is a deterministic function of the current observed pose and
+-    command; it adds no hidden actuator state and uses no azimuth wrap-around.
+-    Returned deltas are the executed deltas.
++    return scale
++
++
++def requested_delta_from_action(actions, *, max_delta_tilt_deg=None,
++                                max_delta_azimuth_deg=None):
++    """Convert normalized action coordinates into requested angular increments.
++
++    These are the commanded increments before mechanical end-stop clipping.
++    The action is dimensionless; each axis is scaled by its configured
++    maximum movement per control step.
+     """
+     a = np.asarray(actions, dtype=np.float64)
+     if (a.ndim < 1 or a.shape[-1] != ACTION_DIM
+             or not np.isfinite(a).all() or np.any(np.abs(a) > 1.0)):
+         raise ValueError('Actions must be finite and inside [-1, 1]')
+-    tilt_limit = _validate_target_step_limit(
+-        max_delta_tilt_deg, 'max_delta_tilt_deg', TILT_MAX_DEG - TILT_MIN_DEG)
+-    azimuth_limit = _validate_target_step_limit(
+-        max_delta_azimuth_deg, 'max_delta_azimuth_deg', AZIMUTH_MAX_DEG - AZIMUTH_MIN_DEG)
++    tilt_scale = _validate_action_scale(
++        max_delta_tilt_deg, 'max_delta_tilt_deg',
++        TILT_MAX_DEG - TILT_MIN_DEG, DEFAULT_ACTION_DELTA_TILT_DEG)
++    azimuth_scale = _validate_action_scale(
++        max_delta_azimuth_deg, 'max_delta_azimuth_deg',
++        AZIMUTH_MAX_DEG - AZIMUTH_MIN_DEG, DEFAULT_ACTION_DELTA_AZIMUTH_DEG)
++    return tilt_scale * a[..., 0], azimuth_scale * a[..., 1]
++
++
++def target_orientation_from_action(current_tilt_deg, current_azimuth_deg, actions,
++                                   *, max_delta_tilt_deg=None,
++                                   max_delta_azimuth_deg=None):
++    """Apply a normalized relative movement action to the current panel pose.
++
++    Each coordinate requests a fraction of the configured maximum per-step
++    angular displacement. Mechanical boundaries clip only infeasible outward
++    motion; azimuth follows the direct bounded mechanical path and never wraps.
++    Returned deltas are the physically executed displacements.
++    """
++    requested_tilt, requested_azimuth = requested_delta_from_action(
++        actions, max_delta_tilt_deg=max_delta_tilt_deg,
++        max_delta_azimuth_deg=max_delta_azimuth_deg)
+     old_tilt, old_azimuth = _validate_pose(current_tilt_deg, current_azimuth_deg)
+     try:
+-        old_tilt, old_azimuth, a_tilt, a_azimuth = np.broadcast_arrays(
+-            old_tilt, old_azimuth, a[..., 0], a[..., 1])
++        old_tilt, old_azimuth, requested_tilt, requested_azimuth = np.broadcast_arrays(
++            old_tilt, old_azimuth, requested_tilt, requested_azimuth)
+     except ValueError as exc:
+         raise ValueError('Current pose and action batch shapes are incompatible') from exc
+-    requested_tilt = 45.0 * (a_tilt + 1.0)
+-    requested_azimuth = AZIMUTH_CENTER_DEG + AZIMUTH_HALF_RANGE_DEG * a_azimuth
+-    if tilt_limit is None:
+-        target_tilt = requested_tilt
+-    else:
+-        target_tilt = np.clip(
+-            old_tilt + np.clip(requested_tilt - old_tilt, -tilt_limit, tilt_limit),
+-            TILT_MIN_DEG, TILT_MAX_DEG)
+-    if azimuth_limit is None:
+-        target_azimuth = requested_azimuth
+-    else:
+-        # The mechanical azimuth path is direct and bounded; never wrap it.
+-        target_azimuth = np.clip(
+-            old_azimuth + np.clip(requested_azimuth - old_azimuth,
+-                                  -azimuth_limit, azimuth_limit),
+-            AZIMUTH_MIN_DEG, AZIMUTH_MAX_DEG)
++    target_tilt = np.clip(old_tilt + requested_tilt, TILT_MIN_DEG, TILT_MAX_DEG)
++    target_azimuth = np.clip(
++        old_azimuth + requested_azimuth, AZIMUTH_MIN_DEG, AZIMUTH_MAX_DEG)
+     target_tilt = np.where(np.abs(target_tilt-old_tilt) <= 1e-12, old_tilt, target_tilt)
+     target_azimuth = np.where(np.abs(target_azimuth-old_azimuth) <= 1e-12, old_azimuth, target_azimuth)
+     delta_tilt = target_tilt - old_tilt
+@@ -154,17 +167,32 @@
+ 
+ 
+ def action_for_target_orientation(current_tilt_deg, current_azimuth_deg,
+-                                  target_tilt_deg, target_azimuth_deg):
+-    """Inverse mapping for physical references. Float64 avoids spurious hold cost."""
++                                  target_tilt_deg, target_azimuth_deg,
++                                  *, max_delta_tilt_deg=None,
++                                  max_delta_azimuth_deg=None):
++    """Encode the one-step reachable movement toward a physical target.
++
++    A distant target is converted to the maximum feasible signed movement for
++    the next control interval. This is the inverse of the relative action map
++    on the reachable interior and yields zero for a hold command.
++    """
+     b, g = _validate_pose(current_tilt_deg, current_azimuth_deg)
+     tb, tg = _validate_pose(target_tilt_deg, target_azimuth_deg)
+-    _, _, tb, tg = np.broadcast_arrays(b, g, tb, tg)
+-    return np.stack((tb / 45.0 - 1.0,
+-                     (tg - AZIMUTH_CENTER_DEG) / AZIMUTH_HALF_RANGE_DEG), axis=-1)
++    b, g, tb, tg = np.broadcast_arrays(b, g, tb, tg)
++    tilt_scale = _validate_action_scale(
++        max_delta_tilt_deg, 'max_delta_tilt_deg',
++        TILT_MAX_DEG - TILT_MIN_DEG, DEFAULT_ACTION_DELTA_TILT_DEG)
++    azimuth_scale = _validate_action_scale(
++        max_delta_azimuth_deg, 'max_delta_azimuth_deg',
++        AZIMUTH_MAX_DEG - AZIMUTH_MIN_DEG, DEFAULT_ACTION_DELTA_AZIMUTH_DEG)
++    delta_tilt = np.clip(tb - b, -tilt_scale, tilt_scale)
++    delta_azimuth = np.clip(tg - g, -azimuth_scale, azimuth_scale)
++    return np.stack((delta_tilt / tilt_scale,
++                     delta_azimuth / azimuth_scale), axis=-1)
+ 
+ 
+ def hold_action(current_tilt_deg, current_azimuth_deg):
+-    """Both absolute coordinates are required to leave the pose unchanged."""
++    """The zero relative action holds every valid panel orientation."""
+     return action_for_target_orientation(current_tilt_deg, current_azimuth_deg,
+                                          current_tilt_deg, current_azimuth_deg)
+ 
+@@ -214,7 +242,7 @@
+ 
+ def pose_transition(states, actions, horizon, *, max_delta_tilt_deg=None,
+                     max_delta_azimuth_deg=None):
+-    # Exact boundary target pose after finite-rate travel within the control interval.
++    # Exact boundary pose after normalized relative movement and mechanical clipping.
+     x = check_batch(states)
+     a = np.asarray(actions, dtype=np.float32)
+     if (x.ndim != 2 or a.shape != (len(x), ACTION_DIM)
+diff --git a/tests/test_instantaneous_action_contract.py b/tests/test_instantaneous_action_contract.py
+--- a/tests/test_instantaneous_action_contract.py
++++ b/tests/test_instantaneous_action_contract.py
+@@ -13,57 +13,58 @@
+ )
+ 
+ 
+-class InstantaneousTargetActionTests(unittest.TestCase):
++class RelativeActionContractTests(unittest.TestCase):
+     def test_action_contract_identifier(self):
+         self.assertEqual(
+             ACTION_SEMANTICS,
+-            "instantaneous_target_tilt_absolute_azimuth_relative_v1",
++            "geometry10_normalized_relative_increment_bounded_v1",
+         )
+ 
+-    def test_zero_is_not_a_hold_action(self):
+-        tilt, azimuth, dtilt, dazimuth = target_orientation_from_action(
+-            30.0, 359.0, [0.0, 0.0]
+-        )
+-        self.assertAlmostEqual(tilt, 45.0)
+-        self.assertAlmostEqual(azimuth, 359.0)
+-        self.assertAlmostEqual(dtilt, 15.0)
+-        self.assertAlmostEqual(dazimuth, 0.0)
++    def test_zero_action_is_a_hold_at_any_pose(self):
++        for tilt, azimuth in ((30.0, 180.0), (89.0, 314.0), (1.0, 46.0)):
++            next_tilt, next_azimuth, dtilt, dazimuth = target_orientation_from_action(
++                tilt, azimuth, [0.0, 0.0]
++            )
++            self.assertAlmostEqual(next_tilt, tilt)
++            self.assertAlmostEqual(next_azimuth, azimuth)
++            self.assertAlmostEqual(dtilt, 0.0)
++            self.assertAlmostEqual(dazimuth, 0.0)
+ 
+-    def test_hold_action_preserves_pose(self):
+-        action = hold_action(30.0)
++    def test_hold_action_is_zero_and_pose_independent(self):
++        np.testing.assert_allclose(hold_action(30.0, 180.0), [0.0, 0.0], atol=1e-12)
++        np.testing.assert_allclose(hold_action(89.0, 314.0), [0.0, 0.0], atol=1e-12)
++
++    def test_signed_relative_movement_and_no_azimuth_wrap(self):
++        pose = target_orientation_from_action(30.0, 180.0, [0.5, -0.25])
++        self.assertAlmostEqual(pose[0], 32.5)
++        self.assertAlmostEqual(pose[1], 177.5)
++        self.assertAlmostEqual(pose[2], 2.5)
++        self.assertAlmostEqual(pose[3], -2.5)
++
++        upper = target_orientation_from_action(30.0, 314.0, [0.0, 1.0])
++        self.assertAlmostEqual(upper[1], 315.0)
++        self.assertAlmostEqual(upper[3], 1.0)
++
++    def test_target_encoder_is_inverse_on_the_reachable_interior(self):
++        action = action_for_target_orientation(30.0, 180.0, 32.5, 185.0)
++        np.testing.assert_allclose(action, [0.5, 0.5], atol=1e-12)
+         tilt, azimuth, dtilt, dazimuth = target_orientation_from_action(
+             30.0, 180.0, action
+         )
+-        self.assertAlmostEqual(tilt, 30.0, places=5)
+-        self.assertAlmostEqual(azimuth, 180.0, places=5)
+-        self.assertAlmostEqual(dtilt, 0.0, places=5)
+-        self.assertAlmostEqual(dazimuth, 0.0, places=5)
++        self.assertAlmostEqual(tilt, 32.5)
++        self.assertAlmostEqual(azimuth, 185.0)
++        self.assertAlmostEqual(dtilt, 2.5)
++        self.assertAlmostEqual(dazimuth, 5.0)
+ 
+-    def test_azimuth_wrap_is_circular(self):
+-        tilt, azimuth, dtilt, dazimuth = target_orientation_from_action(
+-            30.0, 359.0, [0.5, 0.01]
+-        )
+-        self.assertAlmostEqual(tilt, 67.5)
+-        self.assertAlmostEqual(azimuth, 0.8, places=6)
+-        self.assertAlmostEqual(dtilt, 37.5)
+-        self.assertAlmostEqual(dazimuth, 1.8, places=6)
+-
+-    def test_target_encoder_is_inverse_of_decoder(self):
+-        action = action_for_target_orientation(30.0, 359.0, 90.0, 1.0)
+-        tilt, azimuth, _, _ = target_orientation_from_action(30.0, 359.0, action)
+-        self.assertAlmostEqual(tilt, 90.0, places=5)
+-        self.assertAlmostEqual(azimuth, 1.0, places=5)
+-        self.assertTrue(np.all(np.abs(action) <= 1.0))
+-
+-    def test_geometry10_pose_transition_uses_same_mapping(self):
+-        state = build(500.0, 100.0, 100.0, 30.0, 359.0, 40.0, 100.0, 1.0)
++    def test_geometry10_pose_transition_uses_relative_mapping(self):
++        state = build(500.0, 100.0, 100.0, 30.0, 180.0, 40.0, 100.0, 1.0)
+         result = pose_transition(state[None, :], [[0.0, 0.0]], 195)
+-        self.assertAlmostEqual(float(result[0][0]), 45.0 / 90.0, places=6)
++        self.assertAlmostEqual(float(result[0][0]), 30.0 / 90.0, places=6)
+         self.assertAlmostEqual(float(result[2][0]), 194.0 / 195.0, places=8)
+         self.assertFalse(bool(result[5][0]))
+ 
+     def test_terminal_clock_is_unchanged(self):
+-        state = build(500.0, 100.0, 100.0, 30.0, 359.0, 40.0, 100.0, 1.0 / 195.0)
++        state = build(500.0, 100.0, 100.0, 30.0, 180.0, 40.0, 100.0, 1.0 / 195.0)
+         result = pose_transition(state[None, :], [[-1.0, 1.0]], 195)
+         self.assertTrue(bool(result[5][0]))
+         self.assertAlmostEqual(float(result[2][0]), 0.0)
+diff --git a/two_day_sac_test/two_day_sac_plot.py b/two_day_sac_test/two_day_sac_plot.py
+--- a/two_day_sac_test/two_day_sac_plot.py
++++ b/two_day_sac_test/two_day_sac_plot.py
+@@ -211,7 +211,10 @@
+             actor = day[(day.decision_step == step) & (day.actor_command == 1)]
+             if grid.empty or actor.empty:
+                 continue
+-            pivot = grid.pivot(index="tilt_deg", columns="azimuth_deg", values="min_q").sort_index()
++            pivot = grid.pivot_table(
++                index="tilt_deg", columns="azimuth_deg", values="min_q",
++                aggfunc="mean",
++            ).sort_index()
+             x = pivot.columns.to_numpy(float)
+             y = pivot.index.to_numpy(float)
+             z = pivot.to_numpy(float)

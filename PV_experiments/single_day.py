@@ -61,15 +61,19 @@ def evaluate(env, agent, sid, draw, method, *, trace=False):
             a=agent.act(policy_obs,deterministic=True)
         elif method=='fixed': a=hold_action(u.tilt,u.azimuth)
         elif method=='astronomical': a=astronomical_action(u)
-        elif method=='horizontal': a=action_for_target_orientation(u.tilt,u.azimuth,0.,pose[1])
+        elif method=='horizontal':
+            a=action_for_target_orientation(
+                u.tilt, u.azimuth, 0., pose[1],
+                max_delta_tilt_deg=u.max_delta_tilt,
+                max_delta_azimuth_deg=u.max_delta_azimuth)
         else: raise ValueError(method)
         if trace:
-            state_for_q=policy_obs if method=='sac' else obs
-            pair=(state_for_q.copy(),np.asarray(a).copy())
-            if method=='sac' and getattr(agent,'observation_mode','geometry10')!='geometry10':
-                states.append((*pair,float(obs[6])))
-            else:
-                states.append(pair)
+            state_for_q = policy_obs if method == 'sac' else obs
+            states.append((
+                state_for_q.copy(), np.asarray(a).copy(), float(obs[6]),
+                float(u.tilt), float(u.azimuth),
+                float(u.max_delta_tilt), float(u.max_delta_azimuth),
+            ))
         obs,r,done,i=env.step(a)
         if (str(i['scenario_id'])!=sid or i['weather_profile_sha256']!=sig or
                 int(i['weather_realization_id'])!=draw or bool(done)!=(t==env.horizon-1)):
@@ -107,22 +111,78 @@ def assert_pair(rows):
 
 
 def critic_grid(agent, states):
-    """Native soft-Q action preference, not physical reward or optimality certificate."""
+    """Evaluate online twin-critic Q estimates on normalized actions and executed poses.
+
+    This is min(Q1,Q2), not the entropy-adjusted SAC actor objective and not
+    a physical optimality certificate.
+    """
     import torch
-    daylight=[i for i,row in enumerate(states) if (row[2] if len(row)==3 else row[0][6])<.5]
-    if not daylight:return []
-    indices=sorted(set(daylight[j] for j in np.linspace(0,len(daylight)-1,3,dtype=int)))
-    vals=np.linspace(-1,1,25,dtype=np.float32)
-    grid=np.stack(np.meshgrid(vals,vals,indexing='ij'),axis=-1).reshape(-1,2)
-    rows=[]
+    from mbpo.geometry10 import target_orientation_from_action
+
+    daylight = [i for i, row in enumerate(states) if row[2] < 0.5]
+    if not daylight:
+        return []
+    indices = sorted(set(daylight[j] for j in np.linspace(0, len(daylight)-1, 3, dtype=int)))
+    vals = np.linspace(-1, 1, 25, dtype=np.float32)
+    grid = np.stack(np.meshgrid(vals, vals, indexing='ij'), axis=-1).reshape(-1, 2)
+    rows = []
     for i in indices:
-        s,a=states[i][:2]; actions=np.vstack([grid,a]); obs=np.repeat(s[None,:],len(actions),axis=0)
+        (state, actor_action, _solar_zenith_norm, current_tilt, current_azimuth,
+         max_delta_tilt, max_delta_azimuth) = states[i]
+        actions = np.vstack([grid, actor_action])
+        observations = np.repeat(state[None, :], len(actions), axis=0)
+        next_tilt, next_azimuth, delta_tilt, delta_azimuth = target_orientation_from_action(
+            current_tilt, current_azimuth, actions,
+            max_delta_tilt_deg=max_delta_tilt,
+            max_delta_azimuth_deg=max_delta_azimuth)
         with torch.no_grad():
-            q1,q2=agent.model.critic(torch.as_tensor(obs,device=agent.device),torch.as_tensor(actions,device=agent.device))
-            q1=q1.cpu().numpy().ravel();q2=q2.cpu().numpy().ravel()
-        if not np.isfinite(np.r_[q1,q2]).all():raise FloatingPointError('Nonfinite critic surface')
-        for k,(b,g) in enumerate(actions):rows.append(dict(decision_step=i,actor_command=int(k==len(grid)),
-            tilt_deg=float(45*(b+1)),azimuth_deg=float(180+135*g),q1=float(q1[k]),q2=float(q2[k]),min_q=float(min(q1[k],q2[k]))))
+            q1, q2 = agent.model.critic(
+                torch.as_tensor(observations, device=agent.device),
+                torch.as_tensor(actions, device=agent.device))
+            q1 = q1.cpu().numpy().ravel()
+            q2 = q2.cpu().numpy().ravel()
+        if not np.isfinite(np.r_[q1, q2]).all():
+            raise FloatingPointError('Nonfinite critic surface')
+
+        min_q = np.minimum(q1, q2)
+        equivalence_groups = {}
+        for k in range(len(actions)):
+            key = (round(float(next_tilt[k]), 8), round(float(next_azimuth[k]), 8))
+            equivalence_groups.setdefault(key, []).append(k)
+
+        equivalence_metrics = {}
+        for members in equivalence_groups.values():
+            group_q = min_q[members]
+            group_q1 = q1[members]
+            group_q2 = q2[members]
+            metrics = (
+                len(members),
+                float(group_q.max() - group_q.min()),
+                float(group_q1.max() - group_q1.min()),
+                float(group_q2.max() - group_q2.min()),
+            )
+            for k in members:
+                equivalence_metrics[k] = metrics
+
+        for k, (u_tilt, u_azimuth) in enumerate(actions):
+            count, min_q_spread, q1_spread, q2_spread = equivalence_metrics[k]
+            rows.append(dict(
+                decision_step=i,
+                actor_command=int(k == len(grid)),
+                action_tilt=float(u_tilt),
+                action_azimuth=float(u_azimuth),
+                current_tilt_deg=float(current_tilt),
+                current_azimuth_deg=float(current_azimuth),
+                tilt_deg=float(next_tilt[k]),
+                azimuth_deg=float(next_azimuth[k]),
+                delta_tilt_deg=float(delta_tilt[k]),
+                delta_azimuth_deg=float(delta_azimuth[k]),
+                same_pose_command_count=int(count),
+                same_pose_min_q_spread=min_q_spread,
+                same_pose_q1_spread=q1_spread,
+                same_pose_q2_spread=q2_spread,
+                q1=float(q1[k]), q2=float(q2[k]), min_q=float(min_q[k]),
+            ))
     return rows
 
 

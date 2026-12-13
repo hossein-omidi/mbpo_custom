@@ -30,7 +30,10 @@ def astronomical_action(env):
     if sun.zenith >= 90.0:
         return hold_action(env.tilt, env.azimuth)
     tilt, azimuth = dual_axis_tracking_targets(sun.zenith, sun.azimuth)
-    return action_for_target_orientation(env.tilt, env.azimuth, tilt, azimuth)
+    return action_for_target_orientation(
+        env.tilt, env.azimuth, tilt, azimuth,
+        max_delta_tilt_deg=env.max_delta_tilt,
+        max_delta_azimuth_deg=env.max_delta_azimuth)
 
 
 def isotropic_max_poa_tilt(

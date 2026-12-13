@@ -55,7 +55,9 @@ class Recorder:
                 target_tilt,target_azimuth=dual_axis_tracking_targets(
                     float(sp.zenith),float(sp.azimuth))
                 expected=action_for_target_orientation(
-                    previous[0],previous[1],float(target_tilt),float(target_azimuth))
+                    previous[0], previous[1], float(target_tilt), float(target_azimuth),
+                    max_delta_tilt_deg=u.max_delta_tilt,
+                    max_delta_azimuth_deg=u.max_delta_azimuth)
             check_close(a,expected,'Astronomical instantaneous target command',atol=1e-6)
 
         obs,reward,done,info=self.env.step(action)
@@ -69,13 +71,15 @@ class Recorder:
             raise ValueError('Panel orientation outside valid domain')
 
         target_tilt,target_azimuth,expected_dt,expected_da=target_orientation_from_action(
-            previous[0],previous[1],a)
+            previous[0], previous[1], a,
+            max_delta_tilt_deg=u.max_delta_tilt,
+            max_delta_azimuth_deg=u.max_delta_azimuth)
         check_close([dt,da],[expected_dt,expected_da],'Executed target displacement')
         check_close([tilt,az],[target_tilt,target_azimuth],
                     'Action-to-target pose mapping',atol=1e-5)
 
-        # Boundary targets are reached by finite-rate motion. Maximum travel
-        # 90/tilt_rate + 270/azimuth_rate fits the five-minute interval.
+        # Relative actions are bounded by the configured per-step movement
+        # scales; their sequential actuator time must fit the control interval.
         seconds=abs(dt)/u.slew_rate_tilt_deg_s+abs(da)/u.slew_rate_azimuth_deg_s
         if seconds>CLOCK.control_dt_s+1e-7:
             raise ValueError('Sequential actuator time exceeds interval')

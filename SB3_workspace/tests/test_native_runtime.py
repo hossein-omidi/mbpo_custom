@@ -72,7 +72,15 @@ def test_gymnasium_contract_and_native_learning():
     b=m.replay_buffer
     assert b.size()==3 and b.dones[:3,0].tolist()==[0.,0.,1.]
     assert np.isclose(b.next_observations[2,0,TAU],0.) and not b.timeouts[:3].any()
-    assert np.allclose(b.rewards[:3,0], [100*(.01-actuator_movement_cost_kwh(float((b.next_observations[i,0,3]-b.observations[i,0,3])*90), float(135*b.actions[i,0,1]+180 - (np.degrees(np.arctan2(float(b.observations[i,0,4]),float(b.observations[i,0,5]))) % 360)))) for i in range(3)], atol=2e-6)
+    from mbpo.geometry10 import decode_panel_azimuth, PANEL_AZ
+    expected_rewards = []
+    for i in range(3):
+        delta_tilt = float((b.next_observations[i,0,3] - b.observations[i,0,3]) * 90.0)
+        old_azimuth = float(decode_panel_azimuth(b.observations[i,0,PANEL_AZ]))
+        new_azimuth = float(decode_panel_azimuth(b.next_observations[i,0,PANEL_AZ]))
+        delta_azimuth = new_azimuth - old_azimuth
+        expected_rewards.append(100 * (.01 - actuator_movement_cost_kwh(delta_tilt, delta_azimuth)))
+    assert np.allclose(b.rewards[:3,0], expected_rewards, atol=2e-6)
     assert any(not torch.equal(v,before[k]) for k,v in m.actor.state_dict().items())
     assert np.isfinite(a.logger.means()['critic_loss'])
     assert np.isfinite(a.alpha) and a.alpha>0
@@ -132,9 +140,11 @@ def test_linear_angle_movement_cost_is_sample_time_invariant():
         duration_based = 30. * (abs(dt)/1.5 + abs(da)/2.) / 3.6e6
         assert np.isclose(linear, duration_based, rtol=0, atol=1e-15)
     assert np.isclose(actuator_movement_cost_kwh(90.,180.), .00125, atol=1e-15)
-    # A full-domain command requires 195 s of sequential motion, within 300 s.
-    assert np.isclose(90./1.5 + 270./2., 195.)
-    assert 195. <= 300.
+    # One normalized relative action is bounded to 5 degrees tilt and
+    # 10 degrees azimuth; sequential actuator time fits the 300 s interval.
+    max_relative_seconds = 5. / 1.5 + 10. / 2.
+    assert np.isclose(max_relative_seconds, 8.333333333333334)
+    assert max_relative_seconds <= 300.
 
 
 def test_reference_time_grid_is_strictly_five_minutes():
@@ -201,7 +211,11 @@ def test_checkpoint_resume_replays_native_auto_reset():
     expected={k:v.clone() for k,v in a.model.policy.state_dict().items()}
     real=a.model.replay_buffer
     # Construction/load may consume RNG; restore the experiment streams after it.
-    e2,b=make(start=4);b.load_state_dict(archive);b.load_replay_state(replay)
+    e2,b=make(start=4);b.load_state_dict(archive)
+    legacy_replay = dict(replay); legacy_replay.pop('action_semantics', None)
+    with pytest.raises(ValueError, match='action semantics'):
+        b.load_replay_state(legacy_replay)
+    b.load_replay_state(replay)
     e2.scenario_rng.bit_generator.state=sr;e2.physical.np_random.set_state(pr)
     b.model.action_space.np_random.bit_generator.state=explore
     torch.set_rng_state(torch_rng);np.random.set_state(numpy_rng)

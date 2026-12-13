@@ -194,8 +194,7 @@ class PVTrackingEnv(gym.Env):
         self.freq = freq
         self.efficiency = efficiency
         self.area = area
-        # Legacy modes use these as incremental action scales. Geometry10 keeps
-        # absolute targets but applies them as per-step command-slew limits.
+        # Shared normalized relative-action scales, in degrees per control step.
         self.max_delta_tilt = max_delta_tilt
         self.max_delta_azimuth = max_delta_azimuth
         self.randomize_day = randomize_day
@@ -399,7 +398,9 @@ class PVTrackingEnv(gym.Env):
             from mbpo.geometry10 import validate_target_actuation
             validate_target_actuation(
                 self.movement_cost_mode, self.movement_penalty, self.actuator_power_w,
-                self.slew_rate_tilt_deg_s, self.slew_rate_azimuth_deg_s, self.interval_hours)
+                self.slew_rate_tilt_deg_s, self.slew_rate_azimuth_deg_s, self.interval_hours,
+                max_delta_tilt_deg=self.max_delta_tilt,
+                max_delta_azimuth_deg=self.max_delta_azimuth)
 
         self.tilt_limits = (PANEL_TILT_DEG_MIN, PANEL_TILT_DEG_MAX)
         if self.observation_mode == 'geometry10':
@@ -934,12 +935,17 @@ class PVTrackingEnv(gym.Env):
     def step(self, action):
         interval_result = None
         if self.observation_mode == 'geometry10':
-            from mbpo.geometry10 import ACTION_SEMANTICS, target_orientation_from_action
+            from mbpo.geometry10 import (
+                ACTION_SEMANTICS, requested_delta_from_action,
+                target_orientation_from_action)
             if np.shape(action) != (2,):
                 raise ValueError("Expected one two-dimensional PV action")
-            # Keep requested target displacement separate from executed travel.
-            _, _, delta_tilt, delta_azimuth = target_orientation_from_action(
-                self.tilt, self.azimuth, action)
+            # Preserve the actor's requested increment separately from the
+            # mechanically executed increment at an end stop.
+            requested_tilt, requested_azimuth = requested_delta_from_action(
+                action, max_delta_tilt_deg=self.max_delta_tilt,
+                max_delta_azimuth_deg=self.max_delta_azimuth)
+            delta_tilt, delta_azimuth = float(requested_tilt), float(requested_azimuth)
             target_tilt, target_azimuth, executed_delta_tilt, executed_delta_azimuth = (
                 target_orientation_from_action(
                     self.tilt, self.azimuth, action,

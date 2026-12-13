@@ -325,14 +325,18 @@ class NativePolicy:
     def replay_state(self):
         archive = BytesIO()
         self.model.save_replay_buffer(archive)
-        result = {'backend': BACKEND, 'native_pickle': archive.getvalue(), 'count': self.model.replay_buffer.size(), 'policy_observation_mode': self.observation_mode}
+        result = {'backend': BACKEND, 'action_semantics': ACTION_SEMANTICS,
+                  'native_pickle': archive.getvalue(), 'count': self.model.replay_buffer.size(),
+                  'policy_observation_mode': self.observation_mode}
         if self.policy_encoder is not None:
             result.update(policy_encoder=self.policy_encoder, policy_observation_shape=list(self.observation_shape))
         return result
 
     def load_replay_state(self, state):
-        if state.get('backend') != BACKEND or state.get('policy_observation_mode', 'geometry10') != self.observation_mode:
-            raise ValueError('Incompatible native replay checkpoint or policy observation mode')
+        if (state.get('backend') != BACKEND or
+                state.get('action_semantics') != ACTION_SEMANTICS or
+                state.get('policy_observation_mode', 'geometry10') != self.observation_mode):
+            raise ValueError('Incompatible native replay action semantics or policy observation mode')
         if (state.get('policy_encoder') != self.policy_encoder or
                 state.get('policy_observation_shape', list(self.observation_shape) if self.policy_encoder is None else None) != list(self.observation_shape)):
             raise ValueError('Incompatible native replay encoder contract')

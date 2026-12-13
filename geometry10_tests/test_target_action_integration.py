@@ -9,10 +9,17 @@ import pytest
 from mbpo.geometry10 import action_for_target_orientation, target_orientation_from_action
 
 
-def test_inverse_and_domain():
-    action = action_for_target_orientation(30., 315., 72., 45.)
+def test_relative_encoder_and_decoder_cover_only_the_next_step_reachable_pose():
+    action = action_for_target_orientation(30., 315., 35., 305.)
+    np.testing.assert_allclose(action, [1., -1.], atol=2e-6)
     tilt, az, dt, da = target_orientation_from_action(30., 315., action)
-    np.testing.assert_allclose([tilt, az, dt, da], [72., 45., 42., -270.], atol=2e-6)
+    np.testing.assert_allclose([tilt, az, dt, da], [35., 305., 5., -10.], atol=2e-6)
+
+    # A distant physical target requests the maximum movement toward it,
+    # rather than encoding an unreachable global target.
+    distant = action_for_target_orientation(30., 315., 72., 45.)
+    np.testing.assert_allclose(distant, [1., -1.], atol=2e-6)
+
     for invalid in ([0., np.nan], [1.001, 0.], [0.]):
         with pytest.raises(ValueError):
             target_orientation_from_action(30., 315., invalid)

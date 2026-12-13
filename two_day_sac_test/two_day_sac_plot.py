@@ -211,7 +211,10 @@ def plot_critic_surfaces(eval_dir: Path, selected_days: list[str], out: Path) ->
             actor = day[(day.decision_step == step) & (day.actor_command == 1)]
             if grid.empty or actor.empty:
                 continue
-            pivot = grid.pivot(index="tilt_deg", columns="azimuth_deg", values="min_q").sort_index()
+            pivot = grid.pivot_table(
+                index="tilt_deg", columns="azimuth_deg", values="min_q",
+                aggfunc="mean",
+            ).sort_index()
             x = pivot.columns.to_numpy(float)
             y = pivot.index.to_numpy(float)
             z = pivot.to_numpy(float)
