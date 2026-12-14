@@ -141,6 +141,7 @@ def test_native_resume_across_focus_switch(mbpo):
     owner=SimpleNamespace(agent=b,native_env=e2,env=e2.physical)
     restore_replay(owner,replay,mbpo)
     assert e2.completed_episodes==2
+    assert e2.before_reset is None and e2.terminal
     e2.scenario_rng.bit_generator.state=sr; e2.physical.np_random.set_state(pr)
     b.model.action_space.np_random.bit_generator.state=explore
     torch.set_rng_state(torch_rng); np.random.set_state(numpy_rng)

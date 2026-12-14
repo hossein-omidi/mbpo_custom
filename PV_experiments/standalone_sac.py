@@ -207,10 +207,10 @@ def render_evaluation(daily, trace, out):
     paths=[]
     for r in daily.to_dict('records'):
         sid, draw, method=r['scenario_id'],int(r['draw']),r['method']; season=SEASONS[int(sid[5:7])]
-        p=dict(scenario_id=sid,seed=draw,method=mapping[method],gross_energy_kwh=r['gross_kwh'],net_energy_kwh=r['net_kwh'],infos=[{'season':season}])
+        p=dict(scenario_id=sid,seed=draw,method=mapping[method],gross_energy_kwh=r['gross_kwh'],net_energy_kwh=r['net_kwh'],infos=[{'season':season,'date':sid}])
         if draw==0:
             t=lookup[sid,method]
-            p.update(power=t.interval_mean_power_w.to_numpy(float),energy=t.gross_kwh.to_numpy(float),tilt=t.tilt_deg.to_numpy(float),azimuth=t.azimuth_deg.to_numpy(float),infos=[dict(season=season,timestamp_utc_iso=x) for x in t.timestamp_utc])
+            p.update(power=t.interval_mean_power_w.to_numpy(float),energy=t.gross_kwh.to_numpy(float),tilt=t.tilt_deg.to_numpy(float),azimuth=t.azimuth_deg.to_numpy(float),infos=[dict(season=season,date=sid,timestamp_utc_iso=x) for x in t.timestamp_utc])
         paths.append(p)
     paths.sort(key=lambda p:(p['scenario_id']!=day,p['seed'],p['scenario_id'],p['method']))
     plot_results(paths,out,methods=tuple(mapping.values()),power_label='Interval-mean power (W)',sample_label='weather draw')
@@ -242,11 +242,12 @@ def represent_managed(args,cfg,seeds,root):
     from .representation.common import new_output,sha,write_json
     from .representation.training import render_training,render_learning
     from .scientific_checks import report_inventory
-    if args.kind not in ('all','dataset','training','learning','evaluation','trajectories'):
-        raise ValueError('Standalone SAC supports all, dataset, training, learning, evaluation and trajectories; model and rich paired collection are not applicable')
+    if args.kind == 'trajectories' or args.with_trajectories:
+        raise ValueError('Standalone SAC has no separate rich-trajectories mode; draw-zero trajectories are included in evaluation. Use --kind evaluation or --kind all without --with-trajectories.')
+    if args.kind not in ('all','dataset','training','learning','evaluation'):
+        raise ValueError('Standalone SAC supports all, dataset, training, learning and evaluation; model, collect and rich trajectories are not supported')
     if args.scope=='full':raise ValueError('Standalone representation uses sealed draw-zero trajectories; full rich paired collection is not supported')
-    if args.with_trajectories and args.kind!='all':raise ValueError('--with-trajectories requires --kind all')
-    if args.stage=='test' and args.kind in ('all','evaluation','trajectories') and not args.confirm_test:
+    if args.stage=='test' and args.kind in ('all','evaluation') and not args.confirm_test:
         raise ValueError('Use --confirm-test for held-out representation')
     verified = {s:verify_seed(cfg,s,root) for s in seeds}
     shared = {(v[1]['scenario_protocol_sha256'],v[1]['resolved_mdp_sha256'],v[1]['shared_sac_config_sha256']) for v in verified.values()}
@@ -269,11 +270,25 @@ def represent_managed(args,cfg,seeds,root):
             d=out/'training';d.mkdir();sources['training']=render_training(cfg,seeds,root,d)
         if 'learning' in kinds:
             d=out/'learning';d.mkdir();sources['learning']=render_learning(cfg,seeds,root,d)
-        if set(kinds)&{'evaluation','trajectories'}:
+        if 'evaluation' in kinds:
             for seed in seeds:
                 daily,trace=sealed_data(cfg,seed,args.stage,root,verified[seed]);d=out/'evaluation'/f'seed{seed}';d.mkdir(parents=True)
                 render_evaluation(daily,trace,d)
                 p=evaluation_dir(cfg,args.stage,seed,root);sources[f'seed{seed}_evaluation']={f:sha(p/f) for f in (*FILES,'manager_provenance.json')}
-        code=['PV_experiments/standalone_sac.py','PV_experiments/representation/training.py','PV_experiments/representation/dataset.py','SAC_workspace/src/evaluation/plots.py']
+        code=[
+            'PV_experiments/represent.py',
+            'PV_experiments/standalone_sac.py',
+            'PV_experiments/core.py',
+            'PV_experiments/scientific_checks.py',
+            'PV_experiments/representation/common.py',
+            'PV_experiments/representation/statistics.py',
+            'PV_experiments/representation/motion_diagnostics.py',
+            'PV_experiments/representation/training.py',
+            'PV_experiments/representation/dataset.py',
+            'PV_experiments/representation/trajectories.py',
+            'SAC_workspace/src/evaluation/plots.py',
+            'SAC_workspace/src/evaluation/time_axis.py',
+            'SAC_workspace/src/evaluation/stratified_statistics.py',
+        ]
         write_json(out/'representation_manifest.json',dict(schema=1,experiment=cfg['name'],stage=args.stage,seeds=seeds,kinds=list(kinds),sources=sources,policy_observation_mode=cfg['policy_observation_mode'],policy_encoder=cfg.get('policy_encoder'),policy_observation_shape=cfg.get('policy_observation_shape'),representation_code_sha256={f:sha(root/f) for f in code},output_sha256=report_inventory(out),note='No MBPO data, no synthetic rollouts; learning curves always use frozen validation draw zero. Final evaluation plots are per training seed and average paired historical-day/weather draws.'))
     print('Published:',target)

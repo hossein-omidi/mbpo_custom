@@ -340,10 +340,16 @@ class PVEnv(gym.Env):
 
     def restore_schedule_index(self, completed_episodes):
         if self.block_schedule is not None:
-            if self.steps != 0 or self.before_reset is not None:
-                raise RuntimeError('Block schedule recovery requires a fresh native adapter')
+            if self.steps != 0:
+                raise RuntimeError('Block schedule recovery requires an episode boundary')
             self.block_schedule.at(completed_episodes)  # validate index
             self.completed_episodes = completed_episodes
+            # SB3's DummyVecEnv resets a new adapter while wrapping/loading it.
+            # That constructor reset is disposable. The trainer restores the
+            # checkpointed RNG states immediately after restore_replay().
+            self.before_reset = None
+            self.scenario_id = None
+            self.terminal = True
 
     def checkpoint_rng(self):
         if self.protocol is None:

@@ -1,0 +1,98 @@
+diff --git a/SB3_workspace/env.py b/SB3_workspace/env.py
+--- a/SB3_workspace/env.py
++++ b/SB3_workspace/env.py
+@@ -340,10 +340,16 @@
+     def restore_schedule_index(self, completed_episodes):
+         if self.block_schedule is not None:
+-            if self.steps != 0 or self.before_reset is not None:
+-                raise RuntimeError('Block schedule recovery requires a fresh native adapter')
++            if self.steps != 0:
++                raise RuntimeError('Block schedule recovery requires an episode boundary')
+             self.block_schedule.at(completed_episodes)  # validate index
+             self.completed_episodes = completed_episodes
++            # SB3's DummyVecEnv resets a new adapter while wrapping/loading it.
++            # That constructor reset is disposable. The trainer restores the
++            # checkpointed RNG states immediately after restore_replay().
++            self.before_reset = None
++            self.scenario_id = None
++            self.terminal = True
+
+     def checkpoint_rng(self):
+         if self.protocol is None:
+             raise RuntimeError('Not a managed training environment')
+diff --git a/SB3_workspace/tests/test_day_block_schedule_v2.py b/SB3_workspace/tests/test_day_block_schedule_v2.py
+--- a/SB3_workspace/tests/test_day_block_schedule_v2.py
++++ b/SB3_workspace/tests/test_day_block_schedule_v2.py
+@@ -132,6 +132,7 @@
+     owner=SimpleNamespace(agent=b,native_env=e2,env=e2.physical)
+     restore_replay(owner,replay,mbpo)
+     assert e2.completed_episodes==2
++    assert e2.before_reset is None and e2.terminal
+     e2.scenario_rng.bit_generator.state=sr; e2.physical.np_random.set_state(pr)
+     b.model.action_space.np_random.bit_generator.state=explore
+     torch.set_rng_state(torch_rng); np.random.set_state(numpy_rng)
+diff --git a/PV_experiments/standalone_sac.py b/PV_experiments/standalone_sac.py
+--- a/PV_experiments/standalone_sac.py
++++ b/PV_experiments/standalone_sac.py
+@@ -201,8 +201,8 @@
+     paths=[]
+     for r in daily.to_dict('records'):
+         sid, draw, method=r['scenario_id'],int(r['draw']),r['method']; season=SEASONS[int(sid[5:7])]
+-        p=dict(scenario_id=sid,seed=draw,method=mapping[method],gross_energy_kwh=r['gross_kwh'],net_energy_kwh=r['net_kwh'],infos=[{'season':season}])
++        p=dict(scenario_id=sid,seed=draw,method=mapping[method],gross_energy_kwh=r['gross_kwh'],net_energy_kwh=r['net_kwh'],infos=[{'season':season,'date':sid}])
+         if draw==0:
+             t=lookup[sid,method]
+-            p.update(power=t.interval_mean_power_w.to_numpy(float),energy=t.gross_kwh.to_numpy(float),tilt=t.tilt_deg.to_numpy(float),azimuth=t.azimuth_deg.to_numpy(float),infos=[dict(season=season,timestamp_utc_iso=x) for x in t.timestamp_utc])
++            p.update(power=t.interval_mean_power_w.to_numpy(float),energy=t.gross_kwh.to_numpy(float),tilt=t.tilt_deg.to_numpy(float),azimuth=t.azimuth_deg.to_numpy(float),infos=[dict(season=season,date=sid,timestamp_utc_iso=x) for x in t.timestamp_utc])
+         paths.append(p)
+@@ -248,8 +248,9 @@
+     from .representation.training import render_training,render_learning
+     from .scientific_checks import report_inventory
+-    if args.kind not in ('all','dataset','training','learning','evaluation','trajectories'):
+-        raise ValueError('Standalone SAC supports all, dataset, training, learning, evaluation and trajectories; model and rich paired collection are not applicable')
++    if args.kind == 'trajectories' or args.with_trajectories:
++        raise ValueError('Standalone SAC has no separate rich-trajectories mode; draw-zero trajectories are included in evaluation. Use --kind evaluation or --kind all without --with-trajectories.')
++    if args.kind not in ('all','dataset','training','learning','evaluation'):
++        raise ValueError('Standalone SAC supports all, dataset, training, learning and evaluation; model, collect and rich trajectories are not supported')
+     if args.scope=='full':raise ValueError('Standalone representation uses sealed draw-zero trajectories; full rich paired collection is not supported')
+-    if args.with_trajectories and args.kind!='all':raise ValueError('--with-trajectories requires --kind all')
+-    if args.stage=='test' and args.kind in ('all','evaluation','trajectories') and not args.confirm_test:
++    if args.stage=='test' and args.kind in ('all','evaluation') and not args.confirm_test:
+         raise ValueError('Use --confirm-test for held-out representation')
+@@ -269,7 +270,7 @@
+         if 'learning' in kinds:
+             d=out/'learning';d.mkdir();sources['learning']=render_learning(cfg,seeds,root,d)
+-        if set(kinds)&{'evaluation','trajectories'}:
++        if 'evaluation' in kinds:
+             for seed in seeds:
+                 daily,trace=sealed_data(cfg,seed,args.stage,root,verified[seed]);d=out/'evaluation'/f'seed{seed}';d.mkdir(parents=True)
+                 render_evaluation(daily,trace,d)
+                 p=evaluation_dir(cfg,args.stage,seed,root);sources[f'seed{seed}_evaluation']={f:sha(p/f) for f in (*FILES,'manager_provenance.json')}
+@@ -279,2 +280,16 @@
+-        code=['PV_experiments/standalone_sac.py','PV_experiments/representation/training.py','PV_experiments/representation/dataset.py','SAC_workspace/src/evaluation/plots.py']
++        code=[
++            'PV_experiments/represent.py',
++            'PV_experiments/standalone_sac.py',
++            'PV_experiments/core.py',
++            'PV_experiments/scientific_checks.py',
++            'PV_experiments/representation/common.py',
++            'PV_experiments/representation/statistics.py',
++            'PV_experiments/representation/motion_diagnostics.py',
++            'PV_experiments/representation/training.py',
++            'PV_experiments/representation/dataset.py',
++            'PV_experiments/representation/trajectories.py',
++            'SAC_workspace/src/evaluation/plots.py',
++            'SAC_workspace/src/evaluation/time_axis.py',
++            'SAC_workspace/src/evaluation/stratified_statistics.py',
++        ]
+         write_json(out/'representation_manifest.json',dict(schema=1,experiment=cfg['name'],stage=args.stage,seeds=seeds,kinds=list(kinds),sources=sources,policy_observation_mode=cfg['policy_observation_mode'],policy_encoder=cfg.get('policy_encoder'),policy_observation_shape=cfg.get('policy_observation_shape'),representation_code_sha256={f:sha(root/f) for f in code},output_sha256=report_inventory(out),note='No MBPO data, no synthetic rollouts; learning curves always use frozen validation draw zero. Final evaluation plots are per training seed and average paired historical-day/weather draws.'))
+diff --git a/PV_experiments/representation/training.py b/PV_experiments/representation/training.py
+--- a/PV_experiments/representation/training.py
++++ b/PV_experiments/representation/training.py
+@@ -31,5 +31,5 @@
+     statuses=[dict(algorithm=a,seed=int(s),real_transitions=int(f.env_steps.iloc[-1]),
+                    optimizer_updates=int(f.updates.iloc[-1]),warmup_steps=warmup,
+                    status='optimized' if f.updates.iloc[-1]>0 else 'warmup_only')
+               for (a,s),f in frames.items()]
+-    write_json(out/'optimizer_status.json',dict(runs=statuses, note='Actor/critic losses require actual optimizer updates; entropy and gradient-norm legacy columns are not native measurements.'))
++    write_json(out/'optimizer_status.json',dict(runs=statuses, note='Native SB3 instrumentation records actor/critic losses, entropy, actor standard deviation, Q/target summaries and gradient norms during optimizer updates; alpha is recorded per episode. Pre-update loss/gradient diagnostics are unavailable (NaN), not zero.'))
