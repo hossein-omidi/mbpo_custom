@@ -28,7 +28,152 @@ def run(args,root=None):
         print('Published:',target);return
     cfg=load_experiment(args.name,root); seeds=selected_seeds(cfg,parse_seeds(args.seeds));base=experiment_dir(cfg,root)
     if cfg.get('algorithms')==['sac']:
-        from .standalone_sac import represent_managed
+        from .standalone_sac import (
+            represent_managed, verify_seed, sealed_data, evaluation_dir, METHODS,
+        )
+        # Independent post-seal audit of the Monte Carlo summary before any
+        # figure is published. This uses the existing equal-mixture estimators;
+        # it does not rerun simulations or alter evaluation provenance.
+        if not args.dry_run and args.kind in ('all', 'evaluation'):
+            if args.stage == 'test' and not args.confirm_test:
+                raise ValueError('Use --confirm-test for final held-out reporting; do not tune against it')
+            import numpy as np
+            from .representation.statistics import equal_mixture, daily_spread
+
+            for seed in seeds:
+                verified = verify_seed(cfg, seed, root)
+                _, _, split = verified
+                daily, _ = sealed_data(cfg, seed, args.stage, root, verified)
+                eval_dir = evaluation_dir(cfg, args.stage, seed, root)
+                summary = read_json(eval_dir / 'summary.json')
+                seal = read_json(eval_dir / 'manager_provenance.json')
+                draws = int(seal['identity']['draws_per_day'])
+                days = list(split['test_ids'] if args.stage == 'test' else split['validation_ids'])
+                if not str(summary.get('scope', '')).startswith('Fixed historical days'):
+                    raise ValueError('Monte Carlo summary does not declare its fixed-day estimand')
+
+                matrices = {}
+                for method in METHODS:
+                    block = daily[daily.method == method]
+                    fields = {}
+                    for field in ('gross_kwh', 'movement_kwh', 'net_kwh'):
+                        matrix = block.pivot(
+                            index='scenario_id', columns='draw', values=field
+                        ).reindex(index=days, columns=range(draws)).to_numpy(dtype=float)
+                        if matrix.shape != (len(days), draws) or not np.isfinite(matrix).all():
+                            raise ValueError(f'{method}/{field}: incomplete or nonfinite day-draw matrix')
+                        day_means = matrix.mean(axis=1)
+                        if not np.isclose(day_means.mean(), matrix.mean(), rtol=1e-10, atol=1e-12):
+                            raise ArithmeticError(f'{method}/{field}: day/draw weighting mismatch')
+                        fields[field] = matrix
+                    if not np.allclose(
+                        fields['gross_kwh'] - fields['movement_kwh'],
+                        fields['net_kwh'], rtol=0.0, atol=1e-9
+                    ):
+                        raise ArithmeticError(f'{method}: gross − movement != net')
+                    matrices[method] = fields['net_kwh']
+
+                checks = [
+                    (f'method {method}', matrices[method], summary['methods'][method])
+                    for method in METHODS
+                ]
+                checks.extend(
+                    (f'paired sac_minus_{method}',
+                     matrices['sac'] - matrices[method],
+                     summary['paired_net_energy_differences'][f'sac_minus_{method}'])
+                    for method in METHODS[1:]
+                )
+                for label, values, reported in checks:
+                    k_days, n_draws = values.shape
+                    if k_days < 2 or n_draws < 2:
+                        raise ValueError(f'{label}: insufficient independent day/draw units')
+                    mixture = equal_mixture(values[None, :, :])
+                    spread = daily_spread(values[None, :, :])
+                    day_means = values.mean(axis=1)
+                    within_sample_variances = values.var(axis=1, ddof=1)
+                    overall_mean = float(values.mean())
+                    between = float(np.mean((day_means - overall_mean) ** 2))
+                    within = float(np.mean((values - day_means[:, None]) ** 2))
+                    total = float(np.mean((values - overall_mean) ** 2))
+                    mc_se = float(np.sqrt(within_sample_variances.sum() / (k_days*k_days*n_draws)))
+                    finite_draw_bias = float(
+                        (1.0 - 1.0/k_days) * within_sample_variances.mean() / n_draws)
+                    between_corrected_raw = between - finite_draw_bias
+
+                    if not np.isclose(total, between + within, rtol=1e-9, atol=1e-12):
+                        raise ArithmeticError(f'{label}: pooled variance decomposition failed')
+                    if not np.isclose(mixture['mean'], overall_mean, rtol=1e-9, atol=1e-11):
+                        raise ArithmeticError(f'{label}: equal-mixture mean mismatch')
+                    if not np.isclose(mixture['var_day_given_seed'], between, rtol=1e-9, atol=1e-12):
+                        raise ArithmeticError(f'{label}: between-day variance component mismatch')
+                    if not np.isclose(mixture['var_draw_given_seed_day'], within, rtol=1e-9, atol=1e-12):
+                        raise ArithmeticError(f'{label}: within-day variance component mismatch')
+                    if not np.isclose(mixture['sd_total']**2, total, rtol=1e-9, atol=1e-12):
+                        raise ArithmeticError(f'{label}: equal-mixture variance mismatch')
+                    if not np.isclose(spread['sd_day_means'], day_means.std(ddof=1), rtol=1e-9, atol=1e-11):
+                        raise ArithmeticError(f'{label}: day-mean SD mismatch')
+                    if not np.isclose(
+                        within, (n_draws-1.0)/n_draws * spread['rms_weather_draw_sd']**2,
+                        rtol=1e-9, atol=1e-12
+                    ):
+                        raise ArithmeticError(f'{label}: finite-draw within-day variance mismatch')
+
+                    expected = {
+                        'mean_net_kwh': overall_mean,
+                        'between_day_variance_kwh2': between,
+                        'within_day_uncertainty_variance_kwh2': within,
+                        'total_descriptive_sd_kwh': float(mixture['sd_total']),
+                        'total_empirical_variance_kwh2': total,
+                        'within_day_unbiased_variance_kwh2': float(within_sample_variances.mean()),
+                        'mc_se_mean_fixed_days_kwh': mc_se,
+                        'between_day_untruncated_correction_kwh2': between_corrected_raw,
+                        'between_day_variance_corrected_kwh2': max(0.0, between_corrected_raw),
+                    }
+                    if (int(reported.get('n_historical_days', -1)) != k_days
+                            or int(reported.get('draws_per_day', -1)) != n_draws):
+                        raise ValueError(f'{label}: summary day/draw counts do not match raw records')
+                    for key, expected_value in expected.items():
+                        actual = reported.get(key)
+                        if actual is None or not np.isfinite(float(actual)) or not np.isclose(
+                            float(actual), expected_value, rtol=1e-9, atol=1e-11
+                        ):
+                            raise ValueError(f'{label}: summary mismatch for {key}')
+
+                    quantiles = reported.get('pooled_quantiles_kwh', {})
+                    for key, expected_value in (
+                        ('q05', float(mixture['q05'])),
+                        ('median', float(np.median(values))),
+                        ('q95', float(mixture['q95'])),
+                    ):
+                        actual = quantiles.get(key)
+                        if actual is None or not np.isclose(
+                            float(actual), expected_value, rtol=1e-9, atol=1e-11
+                        ):
+                            raise ValueError(f'{label}: pooled quantile mismatch for {key}')
+
+                    each_day = reported.get('each_day', {})
+                    if set(each_day) != set(days):
+                        raise ValueError(f'{label}: per-day summary keys differ from the frozen split')
+                    for day_index, sid in enumerate(days):
+                        row = each_day[sid]
+                        day_values = values[day_index]
+                        day_sd = float(day_values.std(ddof=1))
+                        daily_expected = {
+                            'mean': float(day_values.mean()),
+                            'sd_descriptive': day_sd,
+                            'q05': float(np.quantile(day_values, .05)),
+                            'median': float(np.median(day_values)),
+                            'q95': float(np.quantile(day_values, .95)),
+                            'mc_se_mean': day_sd / np.sqrt(n_draws),
+                        }
+                        if int(row.get('n', -1)) != n_draws:
+                            raise ValueError(f'{label}/{sid}: per-day draw count mismatch')
+                        for key, expected_value in daily_expected.items():
+                            actual = row.get(key)
+                            if actual is None or not np.isclose(
+                                float(actual), expected_value, rtol=1e-9, atol=1e-11
+                            ):
+                                raise ValueError(f'{label}/{sid}: per-day mismatch for {key}')
         return represent_managed(args,cfg,seeds,root)
     validate_name(args.tag);validate_name(args.trajectory_tag)
     if args.stage=='test' and args.kind in ('all','evaluation','collect','trajectories') and not args.confirm_test:raise ValueError('Use --confirm-test for final held-out reporting; do not tune against it')
