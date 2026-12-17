@@ -7,6 +7,126 @@ from .statistics import check_close,finite
 from .motion_diagnostics import render_fit_history, render_probabilistic_gate
 
 
+
+def _final_checkpoint_q_disagreement(cfg, seeds, root):
+    """Measure Q1−Q2 disagreement on frozen validation policy states.
+
+    This is a final-checkpoint diagnostic, not a historical training-time trace.
+    It avoids changing the immutable SB3 training/runtime source.
+    """
+    import importlib
+    import torch
+    from PV_experiments.core import run_path, read_json
+    from PV_experiments.representation.trajectories import load_physics_config
+    from SAC_workspace.src.environment.environment import SACEnvironment
+    mc = importlib.import_module("MBPO_workspace.workflows.09_monte_carlo_evaluate")
+    from PV_experiments.single_day import evaluate
+    phys = load_physics_config(cfg, root)
+    rows = []
+    for seed in seeds:
+        run = run_path(cfg, "sac", seed, root)
+        meta = read_json(run/"run_metadata.json")
+        split = read_json(run/"scenario_split.json")
+        agent = mc.load_policy(
+            phys, "sac", run/"latest.pt", cfg["device"],
+            expected_protocol_sha256=split["protocol_sha256"],
+            expected_seed=seed, expected_epoch=cfg["epochs"],
+            expected_sha=meta["final_checkpoint_sha256"])
+        env = SACEnvironment(phys.sac.eval_env)
+        try:
+            for sid in split["validation_ids"]:
+                _, _, states = evaluate(env, agent, sid, 0, "sac", trace=True)
+                if len(states) != env.horizon:
+                    raise ValueError(f"{sid}: incomplete final-checkpoint Q diagnostic states")
+                observations = np.stack([row[0] for row in states]).astype(np.float32)
+                actions = np.stack([row[1] for row in states]).astype(np.float32)
+                with torch.no_grad():
+                    q1, q2 = agent.model.critic(
+                        torch.as_tensor(observations, dtype=torch.float32, device=agent.model.device),
+                        torch.as_tensor(actions, dtype=torch.float32, device=agent.model.device))
+                q1 = q1.detach().cpu().numpy().reshape(-1)
+                q2 = q2.detach().cpu().numpy().reshape(-1)
+                if not np.isfinite(np.r_[q1,q2]).all():
+                    raise FloatingPointError("Nonfinite final-checkpoint twin-Q diagnostic")
+                rows.append(dict(seed=int(seed),scenario_id=str(sid),
+                    mean_abs_q_disagreement=float(np.mean(np.abs(q1-q2))),
+                    q1_mean=float(np.mean(q1)),q2_mean=float(np.mean(q2)),
+                    n_policy_steps=int(len(q1)),
+                    units="SB3 scaled reward units; final checkpoint on deterministic validation states"))
+        finally:
+            env.close()
+    return pd.DataFrame(rows)
+
+
+def render_sac_optimizer_health(cfg,frames,seeds,root,figs,out):
+    metrics = (
+        ("entropy", "Policy entropy (nats)"),
+        ("actor_std", "Mean pre-tanh actor standard deviation"),
+        ("q_disagreement", "Mean absolute twin-Q disagreement"),
+        ("actor_grad_norm", "Actor global gradient L2 norm"),
+        ("critic_grad_norm", "Critic global gradient L2 norm"),
+        ("q_mean", "Mean minimum twin-Q value"),
+        ("target_mean", "Mean entropy-adjusted Bellman target"),
+    )
+    fig, axes = plt.subplots(4, 2, figsize=(11, 12), sharex=True)
+    rows = []
+    for ax, (field, label) in zip(axes.flat, metrics):
+        curves, steps = [], None
+        for seed in seeds:
+            frame = frames["sac", seed]
+            if field not in frame.columns:
+                continue
+            values = pd.to_numeric(frame[field], errors="coerce").rolling(
+                25, min_periods=1).mean().to_numpy(float)
+            x = finite(frame.env_steps)
+            if not np.isfinite(values).any():
+                continue
+            if steps is None:
+                steps = x
+            elif not np.array_equal(steps, x):
+                raise ValueError("SAC diagnostic step grids differ across seeds")
+            curves.append(values)
+            rows.extend(dict(seed=int(seed), env_steps=int(t), metric=field,
+                             trailing_mean=float(v) if np.isfinite(v) else np.nan)
+                        for t, v in zip(x, values))
+        if curves:
+            matrix = np.stack(curves)
+            valid = np.isfinite(matrix).all(axis=0)
+            mean = matrix[:, valid].mean(axis=0)
+            sd = matrix[:, valid].std(axis=0, ddof=1) if matrix.shape[0] > 1 else None
+            line(ax, steps[valid], mean, "sac", sd)
+            ax.legend(fontsize=7)
+        else:
+            ax.text(.5, .5, "Not logged in these run files",
+                    transform=ax.transAxes, ha="center", va="center")
+        ax.set_ylabel(label)
+        style(ax)
+    axes[-1, 0].set_xlabel("Real simulator transitions")
+    axes[-1, 1].set_visible(False)
+    save_csv(out, "training_optimizer_health.csv", rows or [
+        dict(seed=int(seed), env_steps=np.nan, metric="unavailable", trailing_mean=np.nan)
+        for seed in seeds])
+    figs.save(fig, "T03_sac_optimizer_health",
+              "Are entropy, actor scale, twin critics and optimization gradients healthy?",
+              "25-episode trailing means within seed, then mean ± sample SD across training seeds. Entropy, actor standard deviation and gradient norms are native SB3 diagnostics.",
+              "episodes.csv")
+
+    qframe = _final_checkpoint_q_disagreement(cfg,seeds,root)
+    save_csv(out,"final_checkpoint_q_disagreement.csv",qframe)
+    fig, ax = plt.subplots(figsize=(9,4.8))
+    for seed, block in qframe.groupby("seed"):
+        block = block.sort_values("scenario_id")
+        ax.plot(np.arange(len(block)),block.mean_abs_q_disagreement,marker="o",
+                label=f"Seed {seed}")
+    ax.set(xlabel="Frozen validation day index",
+           ylabel="Mean |Q1 − Q2| (SB3 scaled reward units)")
+    style(ax);ax.legend()
+    figs.save(fig,"T04_final_checkpoint_q_disagreement",
+        "How far apart are the twin critics on final-checkpoint validation trajectories?",
+        "Per-day mean absolute Q1−Q2 over deterministic policy states. This is explicitly a final-checkpoint diagnostic, not a reconstructed training-time curve.",
+        "final_checkpoint_q_disagreement.csv")
+
+
 def render_training(cfg,seeds,root,out):
     from PV_experiments.core import run_path
     figs=Figures(out); frames={}; sources={}; warmups=set()
@@ -29,7 +149,7 @@ def render_training(cfg,seeds,root,out):
                    optimizer_updates=int(f.updates.iloc[-1]),warmup_steps=warmup,
                    status='optimized' if f.updates.iloc[-1]>0 else 'warmup_only')
               for (a,s),f in frames.items()]
-    write_json(out/'optimizer_status.json',dict(runs=statuses, note='Actor/critic losses require actual optimizer updates; entropy and gradient-norm legacy columns are not native measurements.'))
+    write_json(out/'optimizer_status.json',dict(runs=statuses, note='Standalone SAC entropy, actor standard deviation, twin-Q disagreement and pre-optimizer gradient norms are measured by the native SB3 instrumenter. Missing values before optimization or in legacy logs remain missing.'))
     no_updates=all(r['optimizer_updates']==0 for r in statuses)
     # Training trajectories can use different days: diagnostic, never controlled performance curve.
     fig,axes=plt.subplots(2,2,figsize=(10,7),sharex=True); stats=[]
@@ -45,6 +165,7 @@ def render_training(cfg,seeds,root,out):
             ax.set_title('Initial entropy coefficient (not optimized)')
     axes[0,0].legend();axes[-1,0].set_xlabel('Real simulator transitions');axes[-1,1].set_xlabel('Real simulator transitions');save_csv(out,'training_diagnostics.csv',stats);fig.suptitle(('Warm-up only: ' if no_updates else '')+'25-episode trailing means' + (' ± sample seed SD' if len(seeds)>1 else ' — one seed'));figs.save(fig,'T01_optimizer_diagnostics','Are optimization and exploratory returns behaving plausibly?','25-episode rolling means within seed, then sample SD across seed curves; only common finite points. Warm-up boundary from saved configuration; loss smoothing is an episode-level average, not update-weighted. Different sampled days; not policy evaluation. Missing losses before optimization are not zero.','episodes.csv')
     if algorithms==['sac']:
+        render_sac_optimizer_health(cfg, frames, seeds, root, figs, out)
         figs.finish();return sources
     fig,axes=plt.subplots(2,1,figsize=(9,7),sharex=True); rows=[]
     for seed in seeds:

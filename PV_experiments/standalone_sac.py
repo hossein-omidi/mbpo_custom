@@ -12,13 +12,17 @@ FILES = ('summary.json', 'daily_by_draw.csv', 'trajectories_draw0.csv')
 
 
 def verify_seed(cfg, seed, root):
-    from mbpo.audit_support import runtime_identity
+    from PV_experiments.compatibility import runtime_identity_matches
     from PV_experiments.scientific_checks import verify_completed_run
     from SAC_workspace.src.training.experiment_protocol import canonical_json_sha256
     if cfg.get('algorithms') != ['sac']:
         raise ValueError('Expected managed standalone SAC experiment')
-    if runtime_identity(root) != cfg['training_runtime']:
-        raise ValueError('Use the exact original training sources and dependencies')
+    from SAC_workspace.src.config.config import POLICY_OBSERVATION_MODE, configured_policy_encoder
+    if POLICY_OBSERVATION_MODE != cfg.get('policy_observation_mode'):
+        raise ValueError('Set PV_POLICY_OBSERVATION_MODE to the frozen experiment mode before reporting')
+    if configured_policy_encoder(POLICY_OBSERVATION_MODE) != cfg.get('policy_encoder'):
+        raise ValueError('Set PV_POLICY_ENCODER to the frozen experiment encoder before reporting')
+    runtime_identity_matches(cfg['training_runtime'],root,'training')
     state, meta = inspect_training_run(cfg, 'sac', seed, root)
     if state != 'completed':
         raise ValueError(f'Seed {seed} is not a completed SAC run: {state}')
@@ -28,7 +32,21 @@ def verify_seed(cfg, seed, root):
     body = dict(split); digest = body.pop('protocol_sha256')
     if canonical_json_sha256(body) != digest or digest != meta['scenario_protocol_sha256']:
         raise ValueError('Frozen partition identity mismatch')
-    partitions = [set(split[k+'_ids']) for k in ('train', 'validation', 'test')]
+    partitions = [set(split[k+'_ids']) for k in ('train','validation','test')]
+    if cfg.get('year_heldout_year') is not None and (split.get('split_strategy') != 'year_heldout' or int(split.get('heldout_year',-1)) != int(cfg['year_heldout_year'])):
+        raise ValueError('Frozen experiment and scenario split disagree on held-out year')
+    if cfg.get('year_heldout_year') is None and split.get('split_strategy') == 'year_heldout':
+        raise ValueError('Year-held-out scenario split requires a frozen held-out year in experiment config')
+    if split.get('split_strategy') == 'year_heldout':
+        heldout_year = int(split['heldout_year'])
+        for ids_key, years_key in (('train_ids','train_source_years'), ('validation_ids','validation_source_years'), ('test_ids','test_source_years')):
+            ids, years = split.get(ids_key), split.get(years_key)
+            if not isinstance(ids, list) or not isinstance(years, list) or len(years) != len(ids):
+                raise ValueError(f'Missing source-year provenance for {ids_key}')
+        if any(int(y) == heldout_year for y in split['train_source_years'] + split['validation_source_years']):
+            raise ValueError('Held-out source year leaked into training or validation')
+        if not split['test_ids'] or any(int(y) != heldout_year for y in split['test_source_years']):
+            raise ValueError('Final test partition is not exactly the held-out source year')
     for i, ids in enumerate(partitions):
         if not ids or len(ids) != len(split[('train','validation','test')[i]+'_ids']):
             raise ValueError('Empty or duplicated scenario partition')
@@ -46,7 +64,8 @@ def verify_seed(cfg, seed, root):
 
 
 def identity(cfg, seed, stage, draws, root, meta):
-    from mbpo.audit_support import sha_file, runtime_identity
+    from mbpo.audit_support import sha_file
+    from PV_experiments.compatibility import selected_runtime_identity
     return dict(schema=1, mode=stage, algorithms=['sac'], experiment=cfg['name'], seed=seed,
                 draws_per_day=draws, final_epoch=meta['final_epoch'],
                 policy_observation_mode=cfg['policy_observation_mode'],
@@ -56,7 +75,7 @@ def identity(cfg, seed, stage, draws, root, meta):
                 training_identity_sha256=meta['training_identity_sha256'],
                 protocol_sha256=meta['scenario_protocol_sha256'],
                 uncertainty_sha256=cfg['uncertainty_sha256'],
-                evaluation_runtime=runtime_identity(root, 'evaluation'),
+                evaluation_runtime=selected_runtime_identity(cfg['training_runtime'],root,'evaluation'),
                 evaluator_sha256=sha_file(root/'thermal6_mode_v2/evaluate_sac.py'),
                 rollout_sha256=sha_file(root/'PV_experiments/single_day.py'),
                 adapter_sha256=sha_file(root/'PV_experiments/standalone_sac.py'))
@@ -66,7 +85,98 @@ def evaluation_dir(cfg, stage, seed, root):
     return experiment_dir(cfg, root)/'evaluations'/stage/f'seed{seed}'
 
 
-def validate_tables(out, meta, split, stage, draws):
+
+def _validate_periodic_consistency(run_dir, meta, split, daily, stage, days):
+    if stage not in ("smoke", "validation") or run_dir is None:
+        return
+    import csv
+    import numpy as np
+    import pandas as pd
+    from mbpo.audit_support import digest, sha_file
+    from mbpo.audit_release import check_snapshot
+    run_dir = Path(run_dir)
+    directory = run_dir / "periodic_evaluation"
+    required = ("evaluation_days.csv", "evaluations.csv", "evaluation_references.csv")
+    missing = [name for name in required if not (directory / name).is_file()]
+    if missing:
+        raise ValueError("Periodic validation artifacts are missing: " + ", ".join(missing))
+    periodic = pd.read_csv(directory / "evaluation_days.csv", dtype={"scenario_id": str})
+    aggregate = pd.read_csv(directory / "evaluations.csv")
+    references = pd.read_csv(directory / "evaluation_references.csv", dtype={"scenario_id": str})
+    def raw_rows(filename):
+        with (directory / filename).open(newline="", encoding="utf-8") as stream:
+            return list(csv.DictReader(stream))
+    all_day_rows = raw_rows("evaluation_days.csv")
+    all_aggregate_rows = raw_rows("evaluations.csv")
+    final_epoch = int(meta["final_epoch"])
+    final_day_rows = [row for row in all_day_rows if int(row["epoch"]) == final_epoch]
+    final_aggregate_rows = [row for row in all_aggregate_rows if int(row["epoch"]) == final_epoch]
+    final = periodic[periodic.epoch.astype(int) == final_epoch]
+    if (len(final) != len(meta["validation_scenario_ids"]) or
+            set(final.scenario_id.astype(str)) != set(meta["validation_scenario_ids"]) or
+            final.scenario_id.duplicated().any()):
+        raise ValueError("Final periodic evaluation does not cover the frozen validation days")
+    if (not (final.env_steps.astype(int) == int(meta["final_env_steps"])).all() or
+            not (final.seed.astype(int) == int(meta["seed"])).all() or
+            set(final.algorithm.astype(str)) != {"sac"}):
+        raise ValueError("Final periodic validation identity differs from the completed SAC run")
+    final = final.set_index("scenario_id", verify_integrity=True)
+    references = references.set_index("scenario_id", verify_integrity=True)
+    if set(references.index.astype(str)) != set(meta["validation_scenario_ids"]):
+        raise ValueError("Periodic baseline references do not cover the frozen validation days")
+    indexed = daily.set_index(["scenario_id", "draw", "method"], verify_integrity=True)
+    for sid in days:
+        mc = indexed.loc[(sid, 0, "sac")]
+        pe = final.loc[sid]
+        for mc_key, pe_key in (("gross_kwh", "gross_energy_kwh"),
+                               ("movement_kwh", "movement_cost_kwh"),
+                               ("net_kwh", "net_energy_kwh")):
+            if not np.isclose(float(mc[mc_key]), float(pe[pe_key]), rtol=1e-8, atol=1e-10):
+                raise ValueError(f"{sid}: final periodic SAC and MC draw-zero {mc_key} differ")
+        ref = references.loc[sid]
+        for method, prefix in (("fixed", "fixed"), ("astronomical", "dual_axis")):
+            mc_base = indexed.loc[(sid, 0, method)]
+            for mc_key, ref_key in (("gross_kwh", f"{prefix}_gross_energy_kwh"),
+                                    ("movement_kwh", f"{prefix}_movement_cost_kwh"),
+                                    ("net_kwh", f"{prefix}_net_energy_kwh")):
+                if not np.isclose(float(mc_base[mc_key]), float(ref[ref_key]),
+                                  rtol=1e-8, atol=1e-10):
+                    raise ValueError(f"{sid}: periodic {method} reference and MC draw-zero {mc_key} differ")
+    if len(final_aggregate_rows) != 1:
+        raise ValueError("Final periodic aggregate row is missing or duplicated")
+    marker_path = directory / f"complete_{final_epoch:05d}.json"
+    snapshot_path = run_dir / "policy_snapshots" / (
+        f"sac_seed{int(meta['seed'])}_epoch{final_epoch:05d}.pt")
+    if not marker_path.is_file() or not snapshot_path.is_file():
+        raise ValueError("Final periodic completion marker or policy snapshot is missing")
+    expected_marker = dict(
+        epoch=final_epoch,
+        env_steps=int(meta["final_env_steps"]),
+        days=digest(final_day_rows),
+        aggregate=digest(final_aggregate_rows),
+        snapshot_sha256=sha_file(snapshot_path),
+    )
+    if read_json(marker_path) != expected_marker:
+        raise ValueError("Final periodic completion marker does not authenticate the raw rows/snapshot")
+    check_snapshot(
+        snapshot_path, "sac", int(meta["seed"]), final_epoch,
+        int(meta["final_env_steps"]), int(final_aggregate_rows[0]["updates"]),
+        meta["config_sha256"], meta["scenario_protocol_sha256"],
+        meta["resolved_mdp_sha256"])
+    if stage == "validation":
+        final_aggregate = aggregate[aggregate.epoch.astype(int) == final_epoch]
+        if len(final_aggregate) != 1:
+            raise ValueError("Final periodic aggregate row is missing or duplicated")
+        periodic_mean = float(final.net_energy_kwh.mean())
+        mc_sac = daily[(daily.method == "sac") & (daily.draw.astype(int) == 0)]
+        mc_mean = float(mc_sac.net_kwh.mean())
+        if (not np.isclose(periodic_mean, float(final_aggregate.iloc[0].mean_net_energy_kwh),
+                           rtol=1e-8, atol=1e-10) or
+                not np.isclose(periodic_mean, mc_mean, rtol=1e-8, atol=1e-10)):
+            raise ValueError("Final periodic aggregate and MC draw-zero aggregate differ")
+
+
+def validate_tables(out, meta, split, stage, draws, run_dir=None):
     """Validate complete paired grids, energy identities and trace/summary agreement."""
     import numpy as np
     import pandas as pd
@@ -139,6 +249,7 @@ def validate_tables(out, meta, split, stage, draws):
             if not np.allclose(observed,row[motion_fields].to_numpy(float),rtol=1e-9,atol=1e-8):raise ValueError('Trace and daily diffuse-motion accounting differ')
             if not np.allclose(t[['gross_kwh','movement_kwh','net_kwh']].sum().to_numpy(float),row[['gross_kwh','movement_kwh','net_kwh']].to_numpy(float),rtol=1e-8,atol=1e-10):
                 raise ValueError('Trace and daily returns differ')
+    _validate_periodic_consistency(run_dir, meta, split, daily, stage, days)
     return daily, trace
 
 
@@ -151,8 +262,15 @@ def sealed_data(cfg, seed, stage, root, verified, *, draws=None):
     if count < 2 or (draws is not None and count != draws):
         raise ValueError('Requested Monte Carlo budget differs from sealed output')
     expected = identity(cfg,seed,stage,count,root,meta)
+    saved_identity = seal.get('identity',{})
+    if saved_identity.get('adapter_sha256') != expected.get('adapter_sha256'):
+        from PV_experiments.compatibility import legacy_file_sha
+        legacy_adapter = legacy_file_sha(root,'PV_experiments/standalone_sac.py')
+        if legacy_adapter is None or saved_identity.get('adapter_sha256') != legacy_adapter:
+            raise ValueError('Evaluation adapter provenance is neither current nor the backed-up pre-patch version')
+        expected['adapter_sha256'] = legacy_adapter
     require_evaluation_seal(out,expected)
-    return validate_tables(out,meta,split,stage,count)
+    return validate_tables(out,meta,split,stage,count,run_dir=run)
 
 
 def evaluate_managed(args, cfg, seeds, root):
@@ -171,7 +289,8 @@ def evaluate_managed(args, cfg, seeds, root):
     for seed in seeds:
         verified = verify_seed(cfg,seed,root); run,meta,split = verified
         if args.mode=='test' and not args.dry_run:
-            sealed_data(cfg,seed,'smoke',root,verified)
+            # A full frozen validation evaluation is mandatory before opening test.
+            require_full_validation(cfg,seed,root,verified)
         out = evaluation_dir(cfg,args.mode,seed,root)
         expected = identity(cfg,seed,args.mode,draws,root,meta)
         if out.exists() and not args.dry_run:
@@ -182,7 +301,7 @@ def evaluate_managed(args, cfg, seeds, root):
         if args.mode=='test': cmd.append('--confirm-test')
         execute(cfg,'evaluate_sac_'+args.mode,cmd,root=root,seed=seed,dry_run=args.dry_run)
         if not args.dry_run:
-            validate_tables(out,meta,split,args.mode,draws)
+            validate_tables(out,meta,split,args.mode,draws,run_dir=run)
             verify_seed(cfg,seed,root)
             if identity(cfg,seed,args.mode,draws,root,meta)!=expected:
                 raise ValueError('Evaluation inputs changed during execution')
@@ -238,57 +357,133 @@ def render_evaluation(daily, trace, out):
         note='Descriptive decision-boundary regimes, not calibrated cloud labels or controller rules. End tilt and interval reward belong to the ensuing action. Other draws are represented in diffuse_motion_by_day_draw.csv.'))
 
 
+
 def represent_managed(args,cfg,seeds,root):
-    from .representation.common import new_output,sha,write_json
+    from .representation.common import new_output,collection_session,sha,write_json
     from .representation.training import render_training,render_learning
+    from .representation.standalone_statistics import render_multiseed_evaluation
     from .scientific_checks import report_inventory
-    if args.kind == 'trajectories' or args.with_trajectories:
-        raise ValueError('Standalone SAC has no separate rich-trajectories mode; draw-zero trajectories are included in evaluation. Use --kind evaluation or --kind all without --with-trajectories.')
-    if args.kind not in ('all','dataset','training','learning','evaluation'):
-        raise ValueError('Standalone SAC supports all, dataset, training, learning and evaluation; model, collect and rich trajectories are not supported')
-    if args.scope=='full':raise ValueError('Standalone representation uses sealed draw-zero trajectories; full rich paired collection is not supported')
-    if args.stage=='test' and args.kind in ('all','evaluation') and not args.confirm_test:
-        raise ValueError('Use --confirm-test for held-out representation')
-    verified = {s:verify_seed(cfg,s,root) for s in seeds}
-    shared = {(v[1]['scenario_protocol_sha256'],v[1]['resolved_mdp_sha256'],v[1]['shared_sac_config_sha256']) for v in verified.values()}
-    if len(shared)!=1:raise ValueError('SAC seeds differ in protocol, physics or configuration')
-    target=experiment_dir(cfg,root)/'representation'/args.stage/f'{args.kind}_{args.tag}'
+    from .representation.trajectories import collect_standalone,render_standalone_rich
     validate_name(args.tag)
-    if args.dry_run: print('Standalone SAC representation:',target); return
-    kinds=('dataset','training','learning','evaluation') if args.kind=='all' else (args.kind,)
+    validate_name(args.trajectory_tag)
+    verified={seed:verify_seed(cfg,seed,root) for seed in seeds}
+    if args.stage=="test":
+        if not args.confirm_test:
+            raise ValueError("Use --confirm-test for held-out reporting")
+        for seed in seeds:
+            require_full_validation(cfg,seed,root,verified[seed])
+
+    rich=experiment_dir(cfg,root)/"representation_trajectories"/args.stage/f"{args.scope}_{args.trajectory_tag}"
+    if args.kind=="collect":
+        target=rich
+        if args.dry_run:
+            print("Standalone Weather-GRU trajectory collection:",target)
+            return
+        with collection_session(target) as out:
+            collect_standalone(cfg,seeds,args.stage,args.scope,root,out)
+            atomic_json(out/"representation_manifest.json",dict(
+                schema=1,algorithm="standalone_sac",seeds=seeds,stage=args.stage,
+                scope=args.scope,kind="collect",
+                trajectory_manifest_sha256=sha(out/"trajectory_manifest.json")))
+        print("Collection ready:",target)
+        return
+
+    allowed=("all","dataset","training","learning","evaluation","trajectories")
+    if args.kind not in allowed:
+        raise ValueError("Unsupported standalone SAC representation kind")
+    kinds=("dataset","training","learning","evaluation") if args.kind=="all" else (args.kind,)
+    if args.kind=="all" and args.with_trajectories:
+        kinds=tuple(kinds)+("trajectories",)
+    elif args.with_trajectories:
+        raise ValueError("--with-trajectories is only used with --kind all")
+    if "trajectories" in kinds and not (rich/"trajectory_manifest.json").is_file():
+        raise FileNotFoundError(f"Rich trajectory collection is missing: {rich}. Run --kind collect first.")
+
+    shared={(v[1]["scenario_protocol_sha256"],v[1]["resolved_mdp_sha256"],
+             v[1]["shared_sac_config_sha256"]) for v in verified.values()}
+    if len(shared)!=1:
+        raise ValueError("SAC seeds differ in protocol, physics or configuration")
+    target=experiment_dir(cfg,root)/"representation"/args.stage/f"{args.kind}_{args.tag}"
+    if args.dry_run:
+        print("Standalone SAC representation:",target,"kinds:",kinds)
+        if "trajectories" in kinds:
+            print("Rich trajectory source:",rich,"scope:",args.scope)
+        return
+
     with new_output(target) as out:
         sources={}
-        if 'dataset' in kinds:
+        all_daily,all_trace=[],[]
+        if "dataset" in kinds:
             from .representation.dataset import read_dataset,render_dataset
             from .representation.trajectories import load_physics_config
-            frame,profiles,fingerprint=read_dataset(load_physics_config(cfg,root),verified[seeds[0]][2])
+            frame,profiles,fingerprint=read_dataset(
+                load_physics_config(cfg,root),verified[seeds[0]][2])
             for run,_,_ in verified.values():
-                resolved=read_json(run/'resolved_mdp.json')
-                if any(resolved.get(k)!=v for k,v in fingerprint.items()):raise ValueError('Dataset identity differs from sealed training run')
-            d=out/'dataset';d.mkdir();render_dataset(frame,profiles,d,fingerprint);sources['dataset']=fingerprint
-        if 'training' in kinds:
-            d=out/'training';d.mkdir();sources['training']=render_training(cfg,seeds,root,d)
-        if 'learning' in kinds:
-            d=out/'learning';d.mkdir();sources['learning']=render_learning(cfg,seeds,root,d)
-        if 'evaluation' in kinds:
+                resolved=read_json(run/"resolved_mdp.json")
+                if any(resolved.get(k)!=v for k,v in fingerprint.items()):
+                    raise ValueError("Dataset identity differs from sealed training run")
+            d=out/"dataset";d.mkdir()
+            render_dataset(frame,profiles,d,fingerprint)
+            sources["dataset"]=fingerprint
+        if "training" in kinds:
+            d=out/"training";d.mkdir()
+            sources["training"]=render_training(cfg,seeds,root,d)
+        if "learning" in kinds:
+            d=out/"learning";d.mkdir()
+            sources["learning"]=render_learning(cfg,seeds,root,d)
+        if "evaluation" in kinds:
             for seed in seeds:
-                daily,trace=sealed_data(cfg,seed,args.stage,root,verified[seed]);d=out/'evaluation'/f'seed{seed}';d.mkdir(parents=True)
+                daily,trace=sealed_data(cfg,seed,args.stage,root,verified[seed])
+                d=out/"evaluation"/f"seed{seed}";d.mkdir(parents=True)
                 render_evaluation(daily,trace,d)
-                p=evaluation_dir(cfg,args.stage,seed,root);sources[f'seed{seed}_evaluation']={f:sha(p/f) for f in (*FILES,'manager_provenance.json')}
+                all_daily.append(daily);all_trace.append(trace)
+                p=evaluation_dir(cfg,args.stage,seed,root)
+                sources[f"seed{seed}_evaluation"]={
+                    f:sha(p/f) for f in (*FILES,"manager_provenance.json")}
+            d=out/"evaluation"/"multi_seed";d.mkdir(parents=True)
+            sources["multi_seed_evaluation"]=render_multiseed_evaluation(
+                all_daily,all_trace,seeds,args.stage,d)
+        if "trajectories" in kinds:
+            # Revalidate the sealed MC inputs even when the report only renders a cached rich collection.
+            expected_rich_sources={}
+            for seed in seeds:
+                sealed_data(cfg,seed,args.stage,root,verified[seed])
+                folder=evaluation_dir(cfg,args.stage,seed,root)
+                for filename in (*FILES,"manager_provenance.json"):
+                    expected_rich_sources[f"seed{seed}/{filename}"]=sha(folder/filename)
+            d=out/"trajectories";d.mkdir(parents=True)
+            render_standalone_rich(rich,seeds,args.stage,args.scope,d,
+                                   expected_sources=expected_rich_sources)
+            sources["rich_trajectory_manifest_sha256"]=sha(rich/"trajectory_manifest.json")
+
         code=[
-            'PV_experiments/represent.py',
-            'PV_experiments/standalone_sac.py',
-            'PV_experiments/core.py',
-            'PV_experiments/scientific_checks.py',
-            'PV_experiments/representation/common.py',
-            'PV_experiments/representation/statistics.py',
-            'PV_experiments/representation/motion_diagnostics.py',
-            'PV_experiments/representation/training.py',
-            'PV_experiments/representation/dataset.py',
-            'PV_experiments/representation/trajectories.py',
-            'SAC_workspace/src/evaluation/plots.py',
-            'SAC_workspace/src/evaluation/time_axis.py',
-            'SAC_workspace/src/evaluation/stratified_statistics.py',
+            "PV_experiments/represent.py","PV_experiments/standalone_sac.py",
+            "PV_experiments/core.py","PV_experiments/compatibility.py","PV_experiments/scientific_checks.py",
+            "PV_experiments/representation/common.py",
+            "PV_experiments/representation/statistics.py",
+            "PV_experiments/representation/motion_diagnostics.py",
+            "PV_experiments/representation/training.py",
+            "PV_experiments/representation/standalone_statistics.py",
+            "PV_experiments/representation/dataset.py",
+            "PV_experiments/representation/trajectories.py",
+            "SB3_workspace/policy.py",
+            "SAC_workspace/src/training/experiment_protocol.py",
+            "SAC_workspace/src/evaluation/plots.py",
+            "SAC_workspace/src/evaluation/time_axis.py",
+            "SAC_workspace/src/evaluation/stratified_statistics.py",
         ]
-        write_json(out/'representation_manifest.json',dict(schema=1,experiment=cfg['name'],stage=args.stage,seeds=seeds,kinds=list(kinds),sources=sources,policy_observation_mode=cfg['policy_observation_mode'],policy_encoder=cfg.get('policy_encoder'),policy_observation_shape=cfg.get('policy_observation_shape'),representation_code_sha256={f:sha(root/f) for f in code},output_sha256=report_inventory(out),note='No MBPO data, no synthetic rollouts; learning curves always use frozen validation draw zero. Final evaluation plots are per training seed and average paired historical-day/weather draws.'))
-    print('Published:',target)
+        write_json(out/"representation_manifest.json",dict(
+            schema=2,experiment=cfg["name"],stage=args.stage,seeds=seeds,
+            kinds=list(kinds),scope=args.scope if "trajectories" in kinds else None,
+            sources=sources,
+            policy_observation_mode=cfg["policy_observation_mode"],
+            policy_encoder=cfg.get("policy_encoder"),
+            policy_observation_shape=cfg.get("policy_observation_shape"),
+            representation_code_sha256={f:sha(root/f) for f in code},
+            output_sha256=report_inventory(out),
+            note=("No observation/state/observability changes. Per-seed MC results are retained; "
+                  "multi-seed SD is computed over independently trained policies. "
+                  "Within-day weather uncertainty is separate from between-day SD.")))
+    print("Published:",target)
+
+

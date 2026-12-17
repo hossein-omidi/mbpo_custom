@@ -105,7 +105,25 @@ def _grid_step_hours(freq):
     return pd.Timedelta(freq).total_seconds() / 3600.0
 
 
-from softlearning.misc.utils import initialize_tf_variables
+def initialize_tf_variables(session, only_uninitialized=True):
+    """Lazily expose the optional legacy TensorFlow-1 initializer.
+
+    Importing the pure PV observation/diagnostic helpers must not import the
+    TensorFlow runtime. Existing callers of this compatibility symbol retain
+    the original function signature and behavior when TensorFlow is installed.
+    """
+    try:
+        from softlearning.misc.utils import (
+            initialize_tf_variables as _initialize_tf_variables,
+        )
+    except ImportError as exc:
+        raise RuntimeError(
+            "initialize_tf_variables requires the optional legacy TensorFlow 1.x runtime"
+        ) from exc
+    return _initialize_tf_variables(
+        session, only_uninitialized=only_uninitialized
+    )
+
 
 from mbpo.static.pv_tracking import (
     COMPACT_OBS_DIM,

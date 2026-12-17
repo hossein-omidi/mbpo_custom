@@ -136,6 +136,18 @@ def load_experiment(name:str,root:Path=PROJECT_ROOT):
     path=config_path(name,root)
     if not path.is_file():raise FileNotFoundError(f'Experiment not initialized: {path}. Run PV_experiments.train first.')
     cfg=read_json(path)
+    heldout_year=cfg.get('year_heldout_year')
+    if heldout_year is not None and type(heldout_year) is not int:
+        raise ValueError('Frozen held-out year must be an integer')
+    if heldout_year is None:
+        os.environ.pop('PV_YEAR_HELDOUT_YEAR',None)
+    else:
+        os.environ['PV_YEAR_HELDOUT_YEAR']=str(int(heldout_year))
+    expected_strategy='year_heldout' if heldout_year is not None else 'month_stratified'
+    if cfg.get('scenario_split_strategy',expected_strategy)!=expected_strategy:
+        raise ValueError('Frozen scenario split strategy is inconsistent')
+    if heldout_year is not None and cfg.get('algorithms',['sac','mbpo'])!=['sac']:
+        raise ValueError('Year-held-out generalization is currently standalone-SAC only')
     if cfg.get('schema')!=SCHEMA or cfg.get('name')!=name or cfg.get('observation_mode')!=MODE or cfg.get('state_dim')!=STATE_DIM:
         raise ValueError('Invalid experiment configuration schema or name')
     algorithms=cfg.get('algorithms',['sac','mbpo'])
@@ -170,7 +182,7 @@ def load_experiment(name:str,root:Path=PROJECT_ROOT):
 def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int | None=None,
     uncertainty_file:str | None=None, device:str='cpu',model_epochs:int | None=None,
     model_max_train_samples:int | None=None,root:Path=PROJECT_ROOT,dry_run:bool=False,
-    algorithms=None,policy_observation_mode=None):
+    algorithms=None,policy_observation_mode=None,year_heldout_year=None):
     require_repo(root)
     if device not in (None, 'cpu'):
         raise ValueError('Managed PV experiments are CPU-only; use --device cpu')
@@ -191,16 +203,26 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
         from SAC_workspace.src.config.config import configured_policy_encoder
         encoder = configured_policy_encoder(policy_observation_mode)
     path=config_path(name,root)
+    if year_heldout_year is not None:
+        if type(year_heldout_year) is not int or algorithms!=['sac']:
+            raise ValueError('Year-held-out split requires an integer year and standalone SAC')
+        os.environ['PV_YEAR_HELDOUT_YEAR']=str(year_heldout_year)
+    elif not path.exists():
+        os.environ.pop('PV_YEAR_HELDOUT_YEAR',None)
     requested=sorted(seeds) if seeds is not None else None
     if path.exists():
         cfg=load_experiment(name,root)
+        if year_heldout_year is not None and cfg.get('year_heldout_year')!=year_heldout_year:
+            raise ValueError('Frozen held-out year differs; use the original year or a new experiment name')
         if cfg.get('algorithms',['sac','mbpo'])!=algorithms or cfg.get('policy_observation_mode','geometry10')!=policy_observation_mode:
             raise ValueError('Frozen algorithm or policy observation mode differs; use the original mode or a new experiment name')
         if cfg.get('policy_encoder') != encoder:
             raise ValueError('Frozen policy encoder differs; use the original encoder or a new experiment name')
         if cfg.get('training_runtime') is None or cfg.get('dataset_identity') is None:
             raise ValueError('Existing experiment predates source/data provenance; use a new experiment name')
-        if cfg.get('training_runtime')!=runtime_identity(root) or cfg.get('dataset_identity')!=dataset_identity(root):
+        from PV_experiments.compatibility import runtime_identity_matches
+        runtime_identity_matches(cfg['training_runtime'],root,'training')
+        if cfg.get('dataset_identity')!=dataset_identity(root):
             raise ValueError('Experiment source/dataset changed; use a new experiment name')
         if cfg.get('device') != 'cpu' or device not in (None, 'cpu'):
             raise ValueError('Managed experiments are CPU-only; use a new experiment name')
@@ -235,6 +257,8 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
         'schema':SCHEMA,'name':name,'created_utc':utcnow(),
         'observation_mode':MODE,'state_dim':STATE_DIM,
         'seeds':seeds,'epochs':epochs,'device':device or 'cpu',
+        'scenario_split_strategy':'year_heldout' if year_heldout_year is not None else 'month_stratified',
+        'year_heldout_year':year_heldout_year,
         'model_epochs':model_epochs,'model_max_train_samples':model_max_train_samples,
         'uncertainty_sha256':sha256(canonical(spec)),
         'uncertainty_original_input':inp,

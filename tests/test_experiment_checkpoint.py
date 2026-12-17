@@ -3,7 +3,17 @@
 import os
 import tempfile
 
-import tensorflow as tf
+import pytest
+
+tf = pytest.importorskip(
+    "tensorflow",
+    reason="Legacy checkpoint tests require the optional TensorFlow runtime",
+)
+if str(getattr(tf, "__version__", "")).split(".", 1)[0] != "1":
+    pytest.skip(
+        "These checkpoint tests use TensorFlow-1 APIs and are not part of the PyTorch/SB3 environment.",
+        allow_module_level=True,
+    )
 
 
 def _load_experiment_runner():
