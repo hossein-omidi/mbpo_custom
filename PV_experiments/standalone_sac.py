@@ -273,6 +273,25 @@ def sealed_data(cfg, seed, stage, root, verified, *, draws=None):
     return validate_tables(out,meta,split,stage,count,run_dir=run)
 
 
+def require_full_validation(cfg, seed, root, verified):
+    """Require the complete sealed validation grid before exposing held-out test."""
+    daily, trace = sealed_data(cfg, seed, "validation", root, verified)
+    expected_ids = set(map(str, verified[2]["validation_ids"]))
+    actual_ids = set(daily["scenario_id"].astype(str))
+    if actual_ids != expected_ids:
+        raise ValueError(
+            "Held-out test is blocked: sealed validation does not cover the "
+            "frozen validation partition."
+        )
+    draws = sorted(int(value) for value in daily["draw"].unique())
+    if len(draws) < 2 or draws != list(range(len(draws))):
+        raise ValueError(
+            "Held-out test is blocked: validation requires a complete grid "
+            "with at least two common weather draws."
+        )
+    return daily, trace
+
+
 def evaluate_managed(args, cfg, seeds, root):
     from mbpo.audit_support import sha_file
     from SAC_workspace.src.config.config import POLICY_OBSERVATION_MODE, configured_policy_encoder
@@ -441,8 +460,18 @@ def represent_managed(args,cfg,seeds,root):
                 sources[f"seed{seed}_evaluation"]={
                     f:sha(p/f) for f in (*FILES,"manager_provenance.json")}
             d=out/"evaluation"/"multi_seed";d.mkdir(parents=True)
-            sources["multi_seed_evaluation"]=render_multiseed_evaluation(
-                all_daily,all_trace,seeds,args.stage,d)
+            if len(seeds) >= 2:
+                sources["multi_seed_evaluation"]=render_multiseed_evaluation(
+                    all_daily,all_trace,seeds,args.stage,d)
+            else:
+                status=dict(
+                    status="not_estimable",
+                    n_training_seeds=len(seeds),
+                    reason="Between-training-seed SD requires at least two independently trained policies.",
+                    available_outputs="Per-seed evaluation figures and paired day/draw comparisons remain available.",
+                )
+                write_json(d/"multi_seed_status.json",status)
+                sources["multi_seed_evaluation"]=status
         if "trajectories" in kinds:
             # Revalidate the sealed MC inputs even when the report only renders a cached rich collection.
             expected_rich_sources={}

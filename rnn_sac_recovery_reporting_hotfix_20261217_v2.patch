@@ -1,0 +1,149 @@
+diff --git a/PV_experiments/recover_sac_finalization.py b/PV_experiments/recover_sac_finalization.py
+--- a/PV_experiments/recover_sac_finalization.py
++++ b/PV_experiments/recover_sac_finalization.py
+@@ -313,14 +313,53 @@
+     from SAC_workspace.src.training.experiment_protocol import (
+         build_scenario_protocol, canonical_json_sha256,
+     )
++    # build_scenario_protocol() reads this variable for year-held-out designs.
++    # Reconstruct it from the immutable experiment manifest, never from the
++    # caller's shell environment.
++    heldout_year = manager_cfg.get("year_heldout_year")
++    if heldout_year is None:
++        os.environ.pop("PV_YEAR_HELDOUT_YEAR", None)
++    else:
++        os.environ["PV_YEAR_HELDOUT_YEAR"] = str(int(heldout_year))
++
+     protocol = build_scenario_protocol(cfg.manifest, cfg.protocol)
+     if int(protocol["evaluation_interval_episodes"]) != int(meta["evaluation_interval_episodes"]):
+         raise ValueError("Frozen protocol and run metadata disagree on evaluation cadence.")
++
+     split = _json(run_dir / "scenario_split.json")
++    split_body = dict(split)
++    saved_protocol_hash = split_body.pop("protocol_sha256", None)
++    computed_protocol_hash = canonical_json_sha256(split_body)
++
++    # protocol_sha256 is the digest of the protocol BODY, excluding the digest
++    # field itself. This is the same convention used by
++    # PV_experiments.standalone_sac.verify_seed().
++    if not saved_protocol_hash or computed_protocol_hash != saved_protocol_hash:
++        raise ValueError(
++            "scenario_split.json failed its canonical self-integrity check: "
++            f"stored={saved_protocol_hash!r}, computed={computed_protocol_hash!r}."
++        )
++    if saved_protocol_hash != meta.get("scenario_protocol_sha256"):
++        raise ValueError(
++            "scenario_split.json protocol_sha256 differs from run_metadata.json: "
++            f"split={saved_protocol_hash!r}, "
++            f"metadata={meta.get('scenario_protocol_sha256')!r}."
++        )
++    if protocol.get("protocol_sha256") != saved_protocol_hash:
++        raise ValueError(
++            "Reconstructed protocol hash differs from the frozen scenario split: "
++            f"reconstructed={protocol.get('protocol_sha256')!r}, "
++            f"saved={saved_protocol_hash!r}."
++        )
+     if split != protocol:
+-        raise ValueError("Current scenario protocol differs from the frozen scenario_split.json.")
+-    if canonical_json_sha256(split) != meta.get("scenario_protocol_sha256"):
+-        raise ValueError("Frozen scenario protocol hash does not match run metadata.")
++        differing = sorted(
++            key for key in (set(split) | set(protocol))
++            if split.get(key) != protocol.get(key)
++        )
++        raise ValueError(
++            "Current reconstructed scenario protocol differs from the frozen "
++            f"scenario_split.json; differing fields={differing}."
++        )
+     if list(meta.get("validation_scenario_ids", [])) != list(protocol["validation_ids"]):
+         raise ValueError("Run metadata validation days differ from the frozen scenario protocol.")
+ 
+@@ -476,6 +515,17 @@
+             snapshot_valid = False
+ 
+     if marker_authenticates_snapshot and snapshot_valid:
++        if (
++            epoch == int(checkpoint["epoch"])
++            and not _same_state_dict(actor_state, checkpoint["agent"]["actor"])
++        ):
++            # A marker can authenticate the snapshot bytes without proving
++            # that the final evaluated actor equals latest.pt. The final
++            # checkpoint is authoritative; rebuild this final evaluation.
++            return (
++                snapshot, marker_path, saved,
++                checkpoint["agent"]["actor"], True, False,
++            )
+         return snapshot, marker_path, saved, actor_state, True, True
+ 
+     if epoch == int(checkpoint["epoch"]):
+@@ -509,6 +559,21 @@
+     report["config_sha256"] = meta.get("config_sha256")
+     report["scenario_protocol_sha256"] = meta.get("scenario_protocol_sha256")
+     report["resolved_mdp_sha256"] = meta.get("resolved_mdp_sha256")
++    final_snapshot = run_dir / "policy_snapshots" / (
++        f"{meta['algorithm']}_seed{int(meta['seed'])}_epoch{int(final_epoch):05d}.pt"
++    )
++    if final_snapshot.is_file():
++        try:
++            import torch
++            snapshot_data = torch.load(final_snapshot, map_location="cpu", weights_only=False)
++            report["final_snapshot_actor_matches_checkpoint"] = _same_state_dict(
++                snapshot_data["actor_state_dict"], checkpoint["agent"]["actor"]
++            )
++        except Exception as exc:
++            report["final_snapshot_actor_matches_checkpoint"] = False
++            report["final_snapshot_actor_check_error"] = str(exc)
++    else:
++        report["final_snapshot_actor_matches_checkpoint"] = None
+     report["repair_policy"] = (
+         "Only authenticated per-epoch actor snapshots are eligible for reconstruction. "
+         "No latest-policy substitution is allowed for historical epochs."
+@@ -643,6 +708,7 @@
+             if (
+                 evaluator.has_evaluation(epoch=epoch, env_steps=env_steps)
+                 and epoch not in bad_metadata_epochs
++                and marker_authenticated
+             ):
+                 continue
+ 
+diff --git a/PV_experiments/standalone_sac.py b/PV_experiments/standalone_sac.py
+--- a/PV_experiments/standalone_sac.py
++++ b/PV_experiments/standalone_sac.py
+@@ -276,1 +276,20 @@
++def require_full_validation(cfg, seed, root, verified):
++    """Require the complete sealed validation grid before exposing held-out test."""
++    daily, trace = sealed_data(cfg, seed, "validation", root, verified)
++    expected_ids = set(map(str, verified[2]["validation_ids"]))
++    actual_ids = set(daily["scenario_id"].astype(str))
++    if actual_ids != expected_ids:
++        raise ValueError(
++            "Held-out test is blocked: sealed validation does not cover the "
++            "frozen validation partition."
++        )
++    draws = sorted(int(value) for value in daily["draw"].unique())
++    if len(draws) < 2 or draws != list(range(len(draws))):
++        raise ValueError(
++            "Held-out test is blocked: validation requires a complete grid "
++            "with at least two common weather draws."
++        )
++    return daily, trace
++
++
+ def evaluate_managed(args, cfg, seeds, root):
+@@ -443,4 +462,14 @@
+             d=out/"evaluation"/"multi_seed";d.mkdir(parents=True)
+-            sources["multi_seed_evaluation"]=render_multiseed_evaluation(
+-                all_daily,all_trace,seeds,args.stage,d)
++            if len(seeds) >= 2:
++                sources["multi_seed_evaluation"]=render_multiseed_evaluation(
++                    all_daily,all_trace,seeds,args.stage,d)
++            else:
++                status=dict(
++                    status="not_estimable",
++                    n_training_seeds=len(seeds),
++                    reason="Between-training-seed SD requires at least two independently trained policies.",
++                    available_outputs="Per-seed evaluation figures and paired day/draw comparisons remain available.",
++                )
++                write_json(d/"multi_seed_status.json",status)
++                sources["multi_seed_evaluation"]=status
+         if "trajectories" in kinds:
