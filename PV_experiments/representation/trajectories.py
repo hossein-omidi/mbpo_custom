@@ -528,7 +528,9 @@ def collect_standalone(cfg, seeds, stage, scope, root, out):
                 raw = np.empty((len(draws), len(STANDALONE_METHODS), CLOCK.horizon, len(FIELDS)))
                 weather = np.empty((len(draws), CLOCK.horizon, len(WEATHER)))
                 oracle = np.empty((len(draws), CLOCK.horizon, len(ORACLE_FIELDS)))
-                hashes, timestamps = [], None
+                hashes = []
+                expected_grid = clock_grid(sid)
+                timestamps = [t.isoformat() for t in expected_grid]
                 for draw_ix, draw in enumerate(draws):
                     paired_signature, paired_weather = None, None
                     for method_ix, method in enumerate(STANDALONE_METHODS):
@@ -541,13 +543,12 @@ def collect_standalone(cfg, seeds, stage, scope, root, out):
                             raise ValueError("Incomplete standalone rich trajectory")
                         stamp = pd.DatetimeIndex(pd.to_datetime(
                             [row["timestamp_utc"] for row in trace_rows], utc=True))
-                        if not stamp.equals(clock_grid(sid)):
+                        if not stamp.equals(expected_grid):
                             raise ValueError("Standalone rich replay UTC grid mismatch")
                         signature = (
                             summary["weather_sha256"],
                             float(summary["initial_tilt_deg"]),
-                            float(summary["initial_azimuth_deg"]),
-                            tuple(stamp.isoformat()))
+                            float(summary["initial_azimuth_deg"]))
                         expected_hash = str(daily_index.loc[(sid, draw, method)]["weather_sha256"])
                         if signature[0] != expected_hash:
                             raise ValueError("Rich replay weather fingerprint differs from sealed MC")
@@ -558,8 +559,6 @@ def collect_standalone(cfg, seeds, stage, scope, root, out):
                             weather[draw_ix] = weather_rows
                             oracle[draw_ix] = oracle_from_weather(env.unwrapped, recorder.info)
                             hashes.append(expected_hash)
-                            if timestamps is None:
-                                timestamps = [t.isoformat() for t in stamp]
                         elif signature != paired_signature or not np.array_equal(weather_rows, paired_weather):
                             raise ValueError("Standalone controllers do not share identical weather/clock/pose")
                         energy = arr[:, 1:4].sum(axis=0)
