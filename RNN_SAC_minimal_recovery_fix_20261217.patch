@@ -1,0 +1,325 @@
+diff --git a/PV_experiments/recover_sac_finalization.py b/PV_experiments/recover_sac_finalization.py
+--- a/PV_experiments/recover_sac_finalization.py
++++ b/PV_experiments/recover_sac_finalization.py
+@@ -561,5 +561,47 @@ def _diagnose(run_dir: Path, meta: dict, checkpoint, history, final_epoch: int):
+     report["scenario_protocol_sha256"] = meta.get("scenario_protocol_sha256")
+     report["resolved_mdp_sha256"] = meta.get("resolved_mdp_sha256")
++    unexpected = sorted(
++        set(map(int, report.get("aggregate_unexpected_epochs", [])))
++        | set(map(int, report.get("daily_unexpected_epochs", [])))
++    )
++    aggregate_rows = _rows(run_dir / "periodic_evaluation" / "evaluations.csv")
++    daily_rows = _rows(run_dir / "periodic_evaluation" / "evaluation_days.csv")
++    history_by_epoch = {
++        int(row["epoch"]): row for row in history
++        if _int_or_none(row.get("epoch")) is not None
++    }
++    report["unexpected_evaluation_details"] = {}
++    for epoch in unexpected:
++        snapshot = run_dir / "policy_snapshots" / (
++            f"{meta['algorithm']}_seed{int(meta['seed'])}_epoch{epoch:05d}.pt"
++        )
++        marker = run_dir / "periodic_evaluation" / f"complete_{epoch:05d}.json"
++        ag = [r for r in aggregate_rows if _int_or_none(r.get("epoch")) == epoch]
++        days = [r for r in daily_rows if _int_or_none(r.get("epoch")) == epoch]
++        marker_hash_matches = False
++        if marker.is_file() and snapshot.is_file():
++            try:
++                marker_hash_matches = (
++                    _json(marker).get("snapshot_sha256") == sha_file(snapshot)
++                )
++            except Exception:
++                marker_hash_matches = False
++        history_row = history_by_epoch.get(epoch)
++        report["unexpected_evaluation_details"][str(epoch)] = {
++            "aggregate_rows": len(ag),
++            "daily_rows": len(days),
++            "history_row_exists": history_row is not None,
++            "history_updates": (
++                _int_or_none(history_row.get("updates"))
++                if history_row is not None else None
++            ),
++            "aggregate_updates": (
++                _int_or_none(ag[0].get("updates")) if len(ag) == 1 else None
++            ),
++            "snapshot_exists": snapshot.is_file(),
++            "marker_exists": marker.is_file(),
++            "marker_snapshot_hash_matches": marker_hash_matches,
++        }
+     final_snapshot = run_dir / "policy_snapshots" / (
+         f"{meta['algorithm']}_seed{int(meta['seed'])}_epoch{int(final_epoch):05d}.pt"
+     )
+@@ -606,5 +648,167 @@ def _build_evaluator(run_dir, meta, cfg, protocol, train_env, eval_env):
+     return owner, evaluator
+ 
+ 
++def _quarantine_off_schedule_epochs(meta, history_by_epoch, evaluator, owner, epochs):
++    """Archive only off-grid evaluations authenticated by the existing audit contracts.
++
++    The original CSVs, marker and snapshot have already been copied to the
++    recovery backup by _repair(). No policy is re-evaluated or substituted here.
++    """
++    if not epochs:
++        return []
++    import io
++    import torch
++    from mbpo.audit_release import check_snapshot
++    from mbpo.audit_support import atomic_bytes, sha_file
++
++    epochs = sorted(set(map(int, epochs)))
++    epoch_set = set(epochs)
++    aggregate_path = evaluator.eval_dir / "evaluations.csv"
++    daily_path = evaluator.eval_dir / "evaluation_days.csv"
++    aggregate_rows = _rows(aggregate_path)
++    daily_rows = _rows(daily_path)
++    validation_ids = list(evaluator.validation_ids)
++    records = []
++
++    for epoch in epochs:
++        if epoch <= 0 or epoch >= max(history_by_epoch):
++            raise ValueError(
++                f"Off-schedule epoch {epoch} is outside the committed historical range."
++            )
++        history_row = history_by_epoch.get(epoch)
++        if history_row is None:
++            raise ValueError(
++                f"Off-schedule epoch {epoch} has no committed episodes.csv row."
++            )
++        updates = _int_or_none(history_row.get("updates"))
++        if updates is None:
++            raise ValueError(
++                f"Off-schedule epoch {epoch} has invalid training update metadata."
++            )
++        env_steps = epoch * int(meta["horizon"])
++        ag = [r for r in aggregate_rows if _int_or_none(r.get("epoch")) == epoch]
++        days = [r for r in daily_rows if _int_or_none(r.get("epoch")) == epoch]
++        ids = [str(r.get("scenario_id", "")) for r in days]
++        if len(ag) != 1:
++            raise ValueError(
++                f"Off-schedule epoch {epoch} must have exactly one aggregate row."
++            )
++        if (
++            len(days) != len(validation_ids)
++            or len(set(ids)) != len(ids)
++            or set(ids) != set(validation_ids)
++        ):
++            raise ValueError(
++                f"Off-schedule epoch {epoch} does not have exact validation-day coverage."
++            )
++        for row in ag + days:
++            if (
++                str(row.get("algorithm")) != str(meta["algorithm"])
++                or _int_or_none(row.get("seed")) != int(meta["seed"])
++                or _int_or_none(row.get("env_steps")) != env_steps
++            ):
++                raise ValueError(
++                    f"Off-schedule epoch {epoch} has mismatched run/step metadata."
++                )
++        if _int_or_none(ag[0].get("updates")) != updates:
++            raise ValueError(
++                f"Off-schedule epoch {epoch} update count differs from episodes.csv."
++            )
++        try:
++            evaluation_seconds = float(ag[0]["evaluation_seconds"])
++        except (KeyError, TypeError, ValueError) as exc:
++            raise ValueError(
++                f"Off-schedule epoch {epoch} has no valid evaluation duration."
++            ) from exc
++        if not np.isfinite(evaluation_seconds) or evaluation_seconds < 0:
++            raise ValueError(
++                f"Off-schedule epoch {epoch} has an invalid evaluation duration."
++            )
++
++        snapshot = evaluator.snapshot_dir / (
++            f"{evaluator.algorithm}_seed{evaluator.seed}_epoch{epoch:05d}.pt"
++        )
++        marker = evaluator.eval_dir / f"complete_{epoch:05d}.json"
++        if not snapshot.is_file() or not marker.is_file():
++            raise ValueError(
++                f"Off-schedule epoch {epoch} is not authenticated: its actor "
++                "snapshot or completion marker is missing. Nothing was quarantined."
++            )
++        check_snapshot(
++            snapshot, evaluator.algorithm, evaluator.seed, epoch, env_steps,
++            updates, meta["config_sha256"], evaluator.protocol["protocol_sha256"],
++            meta["resolved_mdp_sha256"],
++        )
++        saved = torch.load(snapshot, map_location="cpu", weights_only=False)
++        actor_state = saved["actor_state_dict"]
++        current_state = owner.agent.actor.state_dict()
++        if (
++            set(actor_state) != set(current_state)
++            or any(
++                tuple(actor_state[key].shape) != tuple(current_state[key].shape)
++                for key in current_state
++            )
++        ):
++            raise ValueError(
++                f"Off-schedule epoch {epoch} actor shape differs from the frozen policy."
++            )
++        expected_marker = evaluator._evaluation_manifest(epoch, env_steps)
++        if _json(marker) != expected_marker:
++            raise ValueError(
++                f"Off-schedule epoch {epoch} marker does not authenticate its "
++                "aggregate, daily rows and snapshot."
++            )
++        records.append({
++            "epoch": epoch,
++            "env_steps": env_steps,
++            "updates": updates,
++            "evaluation_seconds": evaluation_seconds,
++            "aggregate_rows": 1,
++            "daily_rows": len(days),
++            "snapshot_sha256": sha_file(snapshot),
++            "marker_sha256": sha_file(marker),
++        })
++
++    # Remove only the authenticated off-grid rows. The complete original CSVs
++    # are retained in the recovery backup and restored on any later failure.
++    for path, expected_per_epoch in (
++        (aggregate_path, 1),
++        (daily_path, len(validation_ids)),
++    ):
++        with path.open(newline="", encoding="utf-8") as stream:
++            reader = csv.DictReader(stream)
++            fields = reader.fieldnames
++            rows = list(reader)
++        if not fields or "epoch" not in fields:
++            raise ValueError(f"{path}: missing epoch column; refusing quarantine.")
++        kept = []
++        removed = Counter()
++        for row in rows:
++            value = _int_or_none(row.get("epoch"))
++            if value is None:
++                raise ValueError(f"{path}: malformed epoch; refusing quarantine.")
++            if value in epoch_set:
++                removed[value] += 1
++            else:
++                kept.append(row)
++        expected_counts = {epoch: expected_per_epoch for epoch in epochs}
++        if dict(removed) != expected_counts:
++            raise ValueError(
++                f"{path}: off-grid row counts changed during recovery; refusing quarantine."
++            )
++        output = io.StringIO(newline="")
++        writer = csv.DictWriter(output, fieldnames=fields, lineterminator="\n")
++        writer.writeheader()
++        writer.writerows(kept)
++        atomic_bytes(path, output.getvalue().encode("utf-8"))
++
++    for epoch in epochs:
++        (evaluator.eval_dir / f"complete_{epoch:05d}.json").unlink()
++        (evaluator.snapshot_dir / (
++            f"{evaluator.algorithm}_seed{evaluator.seed}_epoch{epoch:05d}.pt"
++        )).unlink()
++    return records
++
++
+ def _repair(run_dir: Path, meta: dict, checkpoint, history, final_epoch: int,
+             final_steps: int, cfg, protocol, train_env, eval_env):
+@@ -649,17 +853,15 @@ def _repair(run_dir: Path, meta: dict, checkpoint, history, final_epoch: int,
+ 
+     report = _grid_diagnostic(run_dir, temp_meta, final_epoch)
+-    if report["aggregate_unexpected_epochs"] or report["daily_unexpected_epochs"]:
+-        raise ValueError(
+-            "Unexpected evaluation epochs exist. They are not deleted automatically: "
+-            f"aggregate={report['aggregate_unexpected_epochs']}, "
+-            f"daily={report['daily_unexpected_epochs']}."
+-        )
+     if report["malformed_aggregate_rows"] or report["malformed_daily_rows"]:
+         raise ValueError(
+             "Malformed CSV rows have no reliable epoch key and will not be deleted or reassigned: "
+             f"aggregate={report['malformed_aggregate_rows']}, "
+             f"daily={report['malformed_daily_rows']}."
+         )
++    unexpected_epochs = sorted(
++        set(map(int, report["aggregate_unexpected_epochs"]))
++        | set(map(int, report["daily_unexpected_epochs"]))
++    )
+     bad_metadata_epochs = (
+         set(map(int, report["aggregate_bad_metadata"]))
+         | set(map(int, report["daily_bad_metadata"]))
+@@ -675,7 +877,7 @@ def _repair(run_dir: Path, meta: dict, checkpoint, history, final_epoch: int,
+         evaluator.eval_dir / "evaluations.csv",
+         evaluator.eval_dir / "evaluation_days.csv",
+     ]
+-    for epoch in expected:
++    for epoch in sorted(set(expected) | set(unexpected_epochs)):
+         mutable.extend([
+             evaluator.eval_dir / f"complete_{epoch:05d}.json",
+             evaluator.snapshot_dir / (
+@@ -695,6 +897,21 @@ def _repair(run_dir: Path, meta: dict, checkpoint, history, final_epoch: int,
+     original_meta_bytes = (run_dir / "run_metadata.json").read_bytes()
+     repaired_epochs = []
++    off_schedule_records = []
+     try:
++        if unexpected_epochs:
++            off_schedule_records = _quarantine_off_schedule_epochs(
++                meta, history_by_epoch, evaluator, owner, unexpected_epochs
++            )
++            report = _grid_diagnostic(run_dir, temp_meta, final_epoch)
++            if (
++                report["aggregate_unexpected_epochs"]
++                or report["daily_unexpected_epochs"]
++                or report["malformed_aggregate_rows"]
++                or report["malformed_daily_rows"]
++            ):
++                raise RuntimeError(
++                    "Off-schedule evaluation quarantine did not restore the frozen grid."
++                )
+         for epoch in expected:
+             env_steps = epoch * int(meta["horizon"])
+             updates = int(history_by_epoch[epoch]["updates"])
+@@ -790,6 +1007,11 @@ def _repair(run_dir: Path, meta: dict, checkpoint, history, final_epoch: int,
+                 "sum_of_committed_episode_and_periodic_evaluation_seconds; "
+                 "excludes unlogged orchestration/checkpoint overhead"
+             )
++            if off_schedule_records:
++                training_seconds += sum(
++                    float(row["evaluation_seconds"]) for row in off_schedule_records
++                )
++                timing_source += "; includes authenticated off-schedule evaluation durations"
+ 
+         finish_run_metadata(
+             run_dir,
+@@ -809,3 +1031,8 @@ def _repair(run_dir: Path, meta: dict, checkpoint, history, final_epoch: int,
+         sealed["training_loop_seconds_source"] = timing_source
+         sealed["reconstructed_evaluation_epochs"] = repaired_epochs
++        sealed["quarantined_off_schedule_evaluation_epochs"] = unexpected_epochs
++        sealed["quarantined_off_schedule_evaluation_records"] = off_schedule_records
++        sealed["quarantined_off_schedule_evaluation_backup"] = (
++            str(backup.relative_to(run_dir.parent.parent)) if off_schedule_records else None
++        )
+         _atomic_json(run_dir / "run_metadata.json", sealed)
+@@ -821,4 +1048,6 @@ def _repair(run_dir: Path, meta: dict, checkpoint, history, final_epoch: int,
+             "final_checkpoint_sha256": sealed["final_checkpoint_sha256"],
+             "backup_directory": str(backup),
+             "training_loop_seconds_source": timing_source,
++            "quarantined_off_schedule_evaluation_epochs": unexpected_epochs,
++            "quarantined_off_schedule_evaluation_records": off_schedule_records,
+         }
+@@ -846,6 +1075,24 @@ def main(argv=None):
+     args = parser.parse_args(argv)
+     run_dir = args.run.resolve()
+ 
++    if run_dir.parent.name != "runs":
++        print(
++            "RECOVERY STOPPED: --run must point to <experiment>/runs/sac_seedN",
++            file=sys.stderr,
++        )
++        return 2
++    experiment_dir = run_dir.parent.parent
++    lock_path = experiment_dir.parent / f".{experiment_dir.name}.training.lock"
++    from mbpo.audit_support import exclusive_lock
++    try:
++        with exclusive_lock(lock_path):
++            return _run_locked(args, run_dir)
++    except Exception as exc:
++        print(f"RECOVERY STOPPED: {type(exc).__name__}: {exc}", file=sys.stderr)
++        return 2
++
++
++def _run_locked(args, run_dir):
+     context = None
+     train_env = eval_env = None
+     try:

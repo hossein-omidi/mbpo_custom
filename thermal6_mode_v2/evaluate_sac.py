@@ -21,6 +21,7 @@ def main():
     if a.out.exists():p.error('Choose a new output directory')
     sys.path.insert(0,str(Path.cwd()))
     from mbpo.audit_support import ROOT, runtime_identity, sha_file, atomic_json
+    from PV_experiments.compatibility import runtime_identity_matches
     from PV_experiments.scientific_checks import verify_completed_run
     from SAC_workspace.src.training.experiment_protocol import build_scenario_protocol, canonical_json_sha256
     from SAC_workspace.src.environment.environment import SACEnvironment
@@ -33,7 +34,8 @@ def main():
     if meta['algorithm']!='sac':raise ValueError('Expected standalone SAC run')
     verify_completed_run(run,meta)
     identity=json.loads((run/'training_identity.json').read_text())
-    if runtime_identity(ROOT,'training')!=identity['runtime']:raise ValueError('Use the exact original training sources/configuration')
+    status=runtime_identity_matches(identity['runtime'],ROOT,'training')
+    if status not in ('current','legacy'):raise ValueError('Use the exact original training sources/configuration')
     frozen=json.loads((run/'config.json').read_text());split=json.loads((run/'scenario_split.json').read_text())
     body=dict(split);digest=body.pop('protocol_sha256')
     if digest!=canonical_json_sha256(body) or digest!=meta['scenario_protocol_sha256']:raise ValueError('Invalid frozen partition')

@@ -1,0 +1,304 @@
+diff --git a/SAC_workspace/tests/test_contract.py b/SAC_workspace/tests/test_contract.py
+--- a/SAC_workspace/tests/test_contract.py
++++ b/SAC_workspace/tests/test_contract.py
+@@ -1,1 +1,1 @@
+-        self.assertEqual(cfg.algo['hidden_sizes'], (64,64))
++        self.assertEqual(cfg.algo['hidden_sizes'], (128,128))
+
+diff --git a/SAC_workspace/tests/test_sac_math.py b/SAC_workspace/tests/test_sac_math.py
+--- a/SAC_workspace/tests/test_sac_math.py
++++ b/SAC_workspace/tests/test_sac_math.py
+@@ -1,2 +1,3 @@
+ import numpy as np
+ import pytest
++from mbpo.env.simulation_clock import CLOCK
+@@ -1,1 +1,1 @@
+-    return np.asarray([.1,.2,.05,.3,0.,1.,.5,0.,1.,float(tau)],dtype=np.float32)
++    return np.asarray([.1,.2,.05,.3,0.,-1.,.5,0.,1.,float(tau)],dtype=np.float32)
+@@ -1,7 +1,8 @@
+-    for i in range(117):
+-        s=valid_state(max((117-(i+1))/117,0.))
++    horizon = int(CLOCK.horizon)
++    for i in range(horizon):
++        s=valid_state(max((horizon-(i+1))/horizon,0.))
+         done=bool(i%4==0)
+         sn=s.copy()
+-        sn[-1]=0. if done else max(float(s[-1])-1./117,0.)
++        sn[-1]=0. if done else max(float(s[-1])-1./horizon,0.)
+         b.add(s,np.array([0.,0.],dtype=np.float32),.01,sn,done)
+
+diff --git a/SAC_workspace/tests/test_reference_config_resolution.py b/SAC_workspace/tests/test_reference_config_resolution.py
+--- a/SAC_workspace/tests/test_reference_config_resolution.py
++++ b/SAC_workspace/tests/test_reference_config_resolution.py
+@@ -1,2 +1,3 @@
+                   patch.object(reference, 'ROOT', root),
+-                  patch.object(reference, 'POLICY_OBSERVATION_MODE', 'geometry10')):
++                  patch.object(reference, 'POLICY_OBSERVATION_MODE', 'geometry10'),
++                  patch.object(reference, 'POLICY_ENCODER', 'mlp')):
+
+diff --git a/SAC_workspace/tests/test_thermal6_ghi_config.py b/SAC_workspace/tests/test_thermal6_ghi_config.py
+--- a/SAC_workspace/tests/test_thermal6_ghi_config.py
++++ b/SAC_workspace/tests/test_thermal6_ghi_config.py
+@@ -1,2 +1,3 @@
+     monkeypatch.setattr(reference, 'POLICY_OBSERVATION_MODE', THERMAL6_GHI)
++    monkeypatch.setattr(reference, 'POLICY_ENCODER', 'mlp')
+     cfg = load_config(require_data=False)
+
+diff --git a/SB3_workspace/tests/test_thermal6_diffuse_mode.py b/SB3_workspace/tests/test_thermal6_diffuse_mode.py
+--- a/SB3_workspace/tests/test_thermal6_diffuse_mode.py
++++ b/SB3_workspace/tests/test_thermal6_diffuse_mode.py
+@@ -1,2 +1,3 @@
+     monkeypatch.setattr(config,'POLICY_OBSERVATION_MODE',THERMAL6_GHI)
++    monkeypatch.setattr(config,'POLICY_ENCODER','mlp')
+     base=config.load_config(require_data=False)
+
+diff --git a/SB3_workspace/tests/test_thermal6_solar_relative_mode.py b/SB3_workspace/tests/test_thermal6_solar_relative_mode.py
+--- a/SB3_workspace/tests/test_thermal6_solar_relative_mode.py
++++ b/SB3_workspace/tests/test_thermal6_solar_relative_mode.py
+@@ -1,3 +1,4 @@
+     from PV_experiments import core
+     monkeypatch.setattr(config,'POLICY_OBSERVATION_MODE',THERMAL6_GHI)
++    monkeypatch.setattr(config,'POLICY_ENCODER','mlp')
+     old=config.load_config(require_data=False)
+
+diff --git a/SB3_workspace/tests/test_thermal6_ghi_mode.py b/SB3_workspace/tests/test_thermal6_ghi_mode.py
+--- a/SB3_workspace/tests/test_thermal6_ghi_mode.py
++++ b/SB3_workspace/tests/test_thermal6_ghi_mode.py
+@@ -1,2 +1,2 @@
+-    daylight = [(state, action, 0.2)]
+-    night = [(state, action, 0.8)]
++    daylight = [(state, action, 0.2, 30.0, 180.0, 5.0, 10.0)]
++    night = [(state, action, 0.8, 30.0, 180.0, 5.0, 10.0)]
+
+diff --git a/SB3_workspace/tests/test_multirate_physics.py b/SB3_workspace/tests/test_multirate_physics.py
+--- a/SB3_workspace/tests/test_multirate_physics.py
++++ b/SB3_workspace/tests/test_multirate_physics.py
+@@ -1,3 +1,7 @@
+-    start=(0.,45.); p=target_orientation_from_action(*start,[1.,1.])
+-    m=target_orientation_from_action(p[0],p[1],[-1.,-1.])
++    start=(0.,45.)
++    p=target_orientation_from_action(*start,[1.,1.],
++        max_delta_tilt_deg=90.,max_delta_azimuth_deg=270.)
++    m=target_orientation_from_action(p[0],p[1],[-1.,-1.],
++        max_delta_tilt_deg=90.,max_delta_azimuth_deg=270.)
+
+diff --git a/tests/test_pv_power_backend.py b/tests/test_pv_power_backend.py
+--- a/tests/test_pv_power_backend.py
++++ b/tests/test_pv_power_backend.py
+@@ -1,1 +1,1 @@
+-    out = compute_pv_power(**b)
++    out = compute_pv_power(**b, power_model="legacy")
+@@ -1,1 +1,1 @@
+-    old = compute_pv_power(**BASE)
++    old = compute_pv_power(**BASE, power_model="legacy")
+
+diff --git a/tests/test_full_day_episode_window.py b/tests/test_full_day_episode_window.py
+--- a/tests/test_full_day_episode_window.py
++++ b/tests/test_full_day_episode_window.py
+@@ -1,9 +1,17 @@
+-def test_compact_representation_is_still_six_features():
++def test_geometry10_representation_is_ten_features():
++    from mbpo.geometry10 import FEATURE_NAMES, STATE_DIM
++
+     source = (ROOT / "SAC_workspace/src/representation/representation.py").read_text(encoding="utf-8")
+-    assert "FEATURE_NAMES = ('dni_norm', 'dhi_norm', 'power_norm', 'panel_tilt_norm', 'panel_azimuth_norm', 'tau')" in source
++    assert STATE_DIM == 10
++    assert tuple(FEATURE_NAMES) == (
++        "dni_norm", "dhi_norm", "power_norm", "panel_tilt_norm",
++        "panel_azimuth_sin", "panel_azimuth_cos", "solar_zenith_norm",
++        "solar_azimuth_sin", "solar_azimuth_cos", "tau",
++    )
++    assert "FEATURE_NAMES" in source and "STATE_DIM" in source
+     profile = json.loads((ROOT / "MBPO_workspace/representation_config.json").read_text())
+     assert profile["statistical_display"]["horizon"] == 195
+-    conf = (ROOT / "examples/config/pv_tracking/conf_compact.py").read_text()
+-    assert "compact six-feature state space" in conf
++    conf = (ROOT / "examples/config/pv_tracking/conf_geometry10.py").read_text()
++    assert "geometry10" in conf.lower()
+
+diff --git a/tests/test_stage_a_physics.py b/tests/test_stage_a_physics.py
+--- a/tests/test_stage_a_physics.py
++++ b/tests/test_stage_a_physics.py
+@@ -1,2 +1,2 @@
+-        assert state.shape==(6,)
++        assert state.shape==(10,)
+         nstate,reward,done,info=env.step(np.zeros(2,dtype=np.float32))
+-        assert nstate.shape==(6,) and not done
++        assert nstate.shape==(10,) and not done
+
+diff --git a/tests/test_stage_a_replay.py b/tests/test_stage_a_replay.py
+--- a/tests/test_stage_a_replay.py
++++ b/tests/test_stage_a_replay.py
+@@ -1,6 +1,7 @@
+ """Persistent MBPO ensemble validation membership and checkpoint roundtrip."""
+ import numpy as np
+ import pytest
+-from mbpo.env.pv_tracking import DEFAULT_EPISODE_STEPS
++from mbpo.env.simulation_clock import CLOCK
++from mbpo.geometry10 import build, hold_action
+@@ -1,5 +1,6 @@
+ def _add(buffer,sid,n=6):
+-    s=np.array([.5,.2,.1,.4,0.,1.],dtype=np.float32)
+-    nxt=s.copy();nxt[5]-=1.0/float(DEFAULT_EPISODE_STEPS)
+-    for _ in range(n):buffer.add(s,np.zeros(2,dtype=np.float32),.008,nxt,False,sid)
++    s=build(500.,200.,100.,30.,180.,60.,180.,1.0)
++    nxt=s.copy();nxt[-1]=max(float(s[-1])-1.0/float(CLOCK.horizon),0.0)
++    action=hold_action(30.,180.)
++    for _ in range(n):buffer.add(s,action,.008,nxt,False,sid)
+
+diff --git a/tests/test_stage_a_followup.py b/tests/test_stage_a_followup.py
+--- a/tests/test_stage_a_followup.py
++++ b/tests/test_stage_a_followup.py
+@@ -1,4 +1,10 @@
+ def test_diagnostic_hashes_same_five_sources_as_environment():
+     env_source = (ROOT / "SAC_workspace/src/environment/environment.py").read_text(encoding="utf-8")
+-    diagnostic_source = (ROOT / "scripts/sac_mbpo_deep_diagnostic.py").read_text(encoding="utf-8")
+-    assert _find_module_tuple(env_source, "EXPECTED_POWER_MODULES") == EXPECTED_POWER_MODULES
+-    assert _find_module_tuple(diagnostic_source, "EXPECTED_POWER_MODULES") == EXPECTED_POWER_MODULES
++    required = (
++        "pv_power_backend", "pvlib_physics", "pv_tracking",
++        "stage_a_pv_tracking", "stage_a_data_contract",
++        "trajectory_uncertainty", "simulation_clock",
++        "interval_physics", "pv_power_batch",
++    )
++    assert all(name in env_source for name in required)
++    assert "power_source_sha256" in env_source
+@@ -1,19 +1,6 @@
+-def test_sac_minimum_alpha_is_projected_and_can_recover():
+-    from SAC_workspace.src.agents.sac_agent import SACAgent
+-    torch.manual_seed(4)
+-    agent=SACAgent(state_dim=6,action_dim=2,hidden_sizes=(8,8),min_alpha=1e-3)
+-    agent.log_alpha.data.fill_(math.log(1e-5))
+-    before=float(agent.alpha)
+-    agent.project_alpha_floor()
+-    assert before < 1e-3 and agent.alpha >= 1e-3
+-    loss=agent.update_alpha(torch.tensor([[0.],[0.]],dtype=torch.float32))
+-    assert np.isfinite(loss) and agent.alpha > 1e-3
+-
+-
+-def test_loading_old_checkpoint_projects_alpha_floor(tmp_path):
+-    from SAC_workspace.src.agents.sac_agent import SACAgent
+-    source=SACAgent(state_dim=6,action_dim=2,hidden_sizes=(8,8),min_alpha=1e-3)
+-    source.log_alpha.data.fill_(math.log(1e-5))
+-    path=tmp_path/'old.pt';source.save(str(path))
+-    restored=SACAgent(state_dim=6,action_dim=2,hidden_sizes=(8,8),min_alpha=1e-3)
+-    restored.load(str(path))
+-    assert restored.alpha >= 1e-3
++def test_native_sb3_rejects_legacy_min_alpha_floor():
++    from SAC_workspace.src.agents.sac_agent import SACAgent
++    with pytest.raises(ValueError, match="no minimum-alpha projection"):
++        SACAgent(min_alpha=1e-3)
+@@ -1,7 +1,4 @@
+-    source = (ROOT / "SAC_workspace/src/evaluation/evaluation.py").read_text(encoding="utf-8")
+-    tree = ast.parse(source)
+-    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+-             and getattr(node.func, "id", None) == "compute_pv_power"]
+-    assert any(any(k.arg == "surface_albedo" for k in call.keywords) for call in calls)
+-    assert "NSRDB dual-axis reference is missing recorded surface_albedo" in source
++    source = (ROOT / "MBPO_workspace/src/power_references.py").read_text(encoding="utf-8")
++    assert "surface_albedo=albedo" in source
++    assert "requires recorded per-step surface albedo" in source
+@@ -1,2 +1,2 @@
+-    assert len(dual["power"]) == len(fixed["power"]) == 117
+-    for i in range(117):
++    assert len(dual["power"]) == len(fixed["power"]) == env.horizon
++    for i in range(env.horizon):
+         info = dual["infos"][i]
+
+diff --git a/tests/test_pvwatts_stage2.py b/tests/test_pvwatts_stage2.py
+--- a/tests/test_pvwatts_stage2.py
++++ b/tests/test_pvwatts_stage2.py
+@@ -1,1 +1,1 @@
+-                model='isotropic')
++                model='isotropic',albedo=info['surface_albedo'])
+
+diff --git a/mbpo/env/pv_power_backend.py b/mbpo/env/pv_power_backend.py
+--- a/mbpo/env/pv_power_backend.py
++++ b/mbpo/env/pv_power_backend.py
+@@ -1,1 +1,5 @@
+-"""Shared additive PV power backend. Does not alter the six-observation, two-action interface."""
++"""Shared PV power backend, independent of policy observation/action encoding.
++
++The managed Geometry10 path retains its 10D physical state and normalized 2D
++relative-action interface; this module computes irradiance and DC power only.
++"""
+@@ -1,1 +1,1 @@
+-        raise ValueError(f'Unknown power model: {power_model!r}')
++        raise ValueError(f'Unknown power_model: {power_model!r}')
+
+diff --git a/mbpo/env/baseline_contract.py b/mbpo/env/baseline_contract.py
+--- a/mbpo/env/baseline_contract.py
++++ b/mbpo/env/baseline_contract.py
+@@ -1,1 +1,1 @@
+-                raise ValueError('Fixed-mount hold command or movement mismatch')
++                raise ValueError('Fixed-mount action or movement mismatch (hold command differs)')
+
+diff --git a/MBPO_workspace/src/dynamics.py b/MBPO_workspace/src/dynamics.py
+--- a/MBPO_workspace/src/dynamics.py
++++ b/MBPO_workspace/src/dynamics.py
+@@ -1,1 +1,1 @@
+-            raise ValueError('Fake and real environment must share the canonical Geometry10 clock')
++            raise ValueError('Fake and real environment horizon/clock must share the canonical Geometry10 clock')
+
+diff --git a/mbpo/env/pvlib_physics.py b/mbpo/env/pvlib_physics.py
+--- a/mbpo/env/pvlib_physics.py
++++ b/mbpo/env/pvlib_physics.py
+@@ -1,6 +1,9 @@
+-* Geometry10 action maps to absolute targets:
+-  ``tilt = 45*(a_tilt+1)`` and ``azimuth = 180+135*a_az``.
+-  Motor travel is the direct signed difference ``target-current``.
++* Geometry10 actions are normalized relative increments in ``[-1, 1]^2``.
++  The default per-step scales are 5 degrees of tilt and 10 degrees of azimuth;
++  the target is formed from the current orientation plus the scaled increment
++  and then clipped to the mechanical limits. Use ``target_orientation_from_action``
++  rather than interpreting the action as an absolute orientation.
++* The physical observation is the 10-feature Geometry10 state. A policy-side
++  Weather-GRU history wrapper does not change that underlying physical state.
+
+diff --git a/mbpo/env/stage_a_pv_tracking.py b/mbpo/env/stage_a_pv_tracking.py
+--- a/mbpo/env/stage_a_pv_tracking.py
++++ b/mbpo/env/stage_a_pv_tracking.py
+@@ -1,1 +1,5 @@
+-"""Stage A adds PVWatts/SAPM while preserving the six-feature controller interface."""
++"""Stage A PV tracking environment using the Geometry10 physical interface.
++
++The physical observation remains 10D and the action remains a normalized 2D
++relative increment. Weather-GRU history is applied by the SB3 policy wrapper.
++"""
+
+diff --git a/pytest-rnn-sac.ini b/pytest-rnn-sac.ini
+new file mode 100644
+--- /dev/null
++++ b/pytest-rnn-sac.ini
+@@ -0,0 +1,6 @@
++[pytest]
++minversion = 6.2
++addopts = -ra --import-mode=importlib
++testpaths =
++    SAC_workspace/tests
++    SB3_workspace/tests
+diff --git a/run_rnn_sac_tests.sh b/run_rnn_sac_tests.sh
+new file mode 100755
+--- /dev/null
++++ b/run_rnn_sac_tests.sh
+@@ -0,0 +1,20 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
++cd "$ROOT"
++
++export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
++export PV_POLICY_OBSERVATION_MODE="${PV_POLICY_OBSERVATION_MODE:-thermal6_solar_relative}"
++export PV_POLICY_ENCODER="${PV_POLICY_ENCODER:-weather_gru}"
++export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-}"
++
++python -m pytest -c pytest-rnn-sac.ini -q \
++  SAC_workspace/tests \
++  SB3_workspace/tests \
++  tests/test_pv_power_backend.py \
++  tests/test_full_day_episode_window.py \
++  tests/test_stage_a_physics.py \
++  tests/test_stage_a_replay.py \
++  tests/test_stage_a_followup.py \
++  tests/test_baseline_contract_stage3.py

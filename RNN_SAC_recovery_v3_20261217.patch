@@ -1,0 +1,548 @@
+diff --git a/PV_experiments/recover_sac_finalization_v3.py b/PV_experiments/recover_sac_finalization_v3.py
+new file mode 100644
+--- /dev/null
++++ b/PV_experiments/recover_sac_finalization_v3.py
+@@ -0,0 +1,528 @@
++"""Fail-closed recovery wrapper for completed native-SB3 SAC runs.
++
++This module reuses the repository's existing recovery implementation, but adds:
++* the same experiment training lock used by PV_experiments.train;
++* complete marker/snapshot checks in diagnostics;
++* authentication before quarantining an evaluation epoch outside the frozen grid;
++* byte-for-byte backup and rollback of any quarantined rows/files.
++
++It never substitutes latest.pt for a missing intermediate policy snapshot and
++does not alter the simulator, state/action spaces, reward, config, or checkpoint.
++"""
++from __future__ import annotations
++
++import argparse
++import csv
++import io
++import json
++import sys
++import traceback
++from datetime import datetime, timezone
++from pathlib import Path
++
++from PV_experiments import recover_sac_finalization as base
++
++
++def _int_or_none(value):
++    try:
++        return int(value)
++    except (TypeError, ValueError):
++        return None
++
++
++def _rows_for_epoch(rows, epoch):
++    out = []
++    for row in rows:
++        value = _int_or_none(row.get("epoch"))
++        if value == int(epoch):
++            out.append(row)
++    return out
++
++
++def _grid_report(run_dir: Path, meta: dict, final_epoch: int) -> dict:
++    """Extend the original row-grid report with marker/snapshot integrity."""
++    grid_meta = dict(meta)
++    grid_meta["final_epoch"] = int(final_epoch)
++    grid_meta["final_env_steps"] = int(final_epoch) * int(meta["horizon"])
++    report = base._grid_diagnostic(run_dir, grid_meta, final_epoch)
++    eval_dir = run_dir / "periodic_evaluation"
++    aggregates = base._rows(eval_dir / "evaluations.csv")
++    daily = base._rows(eval_dir / "evaluation_days.csv")
++
++    from mbpo.audit_support import digest, sha_file
++
++    marker_manifest_mismatches = []
++    snapshot_metadata_mismatches = []
++    expected_epochs = [int(x) for x in report.get("expected_evaluation_epochs", [])]
++    history_rows = base._rows(run_dir / "episodes.csv")
++    history_by_epoch = {
++        int(row["epoch"]): row for row in history_rows
++        if _int_or_none(row.get("epoch")) is not None
++    }
++    from mbpo.audit_release import check_snapshot
++    for epoch in expected_epochs:
++        marker = eval_dir / f"complete_{epoch:05d}.json"
++        snapshot = run_dir / "policy_snapshots" / (
++            f"{meta['algorithm']}_seed{int(meta['seed'])}_epoch{epoch:05d}.pt"
++        )
++        if not marker.is_file() or not snapshot.is_file():
++            continue
++        history_row = history_by_epoch.get(epoch)
++        if history_row is not None:
++            try:
++                check_snapshot(
++                    snapshot, str(meta["algorithm"]), int(meta["seed"]),
++                    epoch, epoch * int(meta["horizon"]),
++                    int(history_row["updates"]), str(meta["config_sha256"]),
++                    str(meta["scenario_protocol_sha256"]),
++                    str(meta["resolved_mdp_sha256"]),
++                )
++            except Exception:
++                snapshot_metadata_mismatches.append(epoch)
++        else:
++            snapshot_metadata_mismatches.append(epoch)
++        aggregate_rows = _rows_for_epoch(aggregates, epoch)
++        daily_rows = _rows_for_epoch(daily, epoch)
++        expected_marker = {
++            "epoch": epoch,
++            "env_steps": epoch * int(meta["horizon"]),
++            "days": digest(daily_rows),
++            "aggregate": digest(aggregate_rows),
++            "snapshot_sha256": sha_file(snapshot),
++        }
++        try:
++            if base._json(marker) != expected_marker:
++                marker_manifest_mismatches.append(epoch)
++        except Exception:
++            marker_manifest_mismatches.append(epoch)
++
++    unexpected = sorted(
++        set(int(x) for x in report.get("aggregate_unexpected_epochs", []))
++        | set(int(x) for x in report.get("daily_unexpected_epochs", []))
++    )
++    unexpected_details = {}
++    for epoch in unexpected:
++        marker = eval_dir / f"complete_{epoch:05d}.json"
++        snapshot = run_dir / "policy_snapshots" / (
++            f"{meta['algorithm']}_seed{int(meta['seed'])}_epoch{epoch:05d}.pt"
++        )
++        marker_hash_matches = False
++        if marker.is_file() and snapshot.is_file():
++            try:
++                marker_hash_matches = (
++                    base._json(marker).get("snapshot_sha256") == sha_file(snapshot)
++                )
++            except Exception:
++                marker_hash_matches = False
++        aggregate_rows = _rows_for_epoch(aggregates, epoch)
++        daily_rows = _rows_for_epoch(daily, epoch)
++        unexpected_details[str(epoch)] = {
++            "aggregate_rows": len(aggregate_rows),
++            "daily_rows": len(daily_rows),
++            "aggregate_updates": (
++                _int_or_none(aggregate_rows[0].get("updates"))
++                if len(aggregate_rows) == 1 else None
++            ),
++            "marker_exists": marker.is_file(),
++            "snapshot_exists": snapshot.is_file(),
++            "marker_snapshot_hash_matches": marker_hash_matches,
++        }
++
++    report["marker_manifest_mismatches"] = marker_manifest_mismatches
++    report["snapshot_metadata_mismatches"] = snapshot_metadata_mismatches
++    report["unexpected_evaluation_details"] = unexpected_details
++    report["grid_rows_match"] = not any((
++        report.get("aggregate_missing_epochs"),
++        report.get("aggregate_duplicate_epochs"),
++        report.get("aggregate_unexpected_epochs"),
++        report.get("aggregate_bad_metadata"),
++        report.get("daily_missing_epochs"),
++        report.get("daily_unexpected_epochs"),
++        report.get("daily_bad_epoch_coverage"),
++        report.get("daily_bad_metadata"),
++        report.get("malformed_aggregate_rows"),
++        report.get("malformed_daily_rows"),
++        report.get("missing_completion_markers"),
++        report.get("missing_policy_snapshots"),
++        report.get("marker_snapshot_hash_mismatches"),
++        marker_manifest_mismatches,
++        snapshot_metadata_mismatches,
++    ))
++    return report
++
++
++def _authenticate_unscheduled_epoch(
++    evaluator, run_dir: Path, meta: dict, history_by_epoch: dict, epoch: int
++) -> dict:
++    """Accept an extra epoch only if its rows, marker and actor snapshot authenticate."""
++    from mbpo.audit_release import check_snapshot
++    from mbpo.audit_support import sha_file
++
++    epoch = int(epoch)
++    history_row = history_by_epoch.get(epoch)
++    if history_row is None:
++        raise ValueError(
++            f"Unscheduled epoch {epoch} has no matching committed episodes.csv row."
++        )
++    updates = _int_or_none(history_row.get("updates"))
++    if updates is None:
++        raise ValueError(f"Unscheduled epoch {epoch} has malformed update metadata.")
++
++    env_steps = epoch * int(meta["horizon"])
++    snapshot = run_dir / "policy_snapshots" / (
++        f"{meta['algorithm']}_seed{int(meta['seed'])}_epoch{epoch:05d}.pt"
++    )
++    marker = evaluator.eval_dir / f"complete_{epoch:05d}.json"
++    if not snapshot.is_file() or not marker.is_file():
++        raise ValueError(
++            f"Unscheduled epoch {epoch} is not recoverable: its actor snapshot "
++            "or completion marker is missing. No files were changed."
++        )
++
++    check_snapshot(
++        snapshot,
++        str(meta["algorithm"]),
++        int(meta["seed"]),
++        epoch,
++        env_steps,
++        updates,
++        str(meta["config_sha256"]),
++        str(meta["scenario_protocol_sha256"]),
++        str(meta["resolved_mdp_sha256"]),
++    )
++
++    aggregate_rows = _rows_for_epoch(
++        base._rows(evaluator.eval_dir / "evaluations.csv"), epoch
++    )
++    if (
++        len(aggregate_rows) != 1
++        or _int_or_none(aggregate_rows[0].get("updates")) != updates
++    ):
++        raise ValueError(
++            f"Unscheduled epoch {epoch} aggregate/update record is not unique "
++            "or does not match episodes.csv."
++        )
++
++    # This validates exact validation-day coverage, paired metadata, aggregate
++    # mean consistency, and the snapshot hash using the repository's evaluator.
++    expected_manifest = evaluator._evaluation_manifest(epoch, env_steps)
++    if base._json(marker) != expected_manifest:
++        raise ValueError(
++            f"Unscheduled epoch {epoch} completion marker does not authenticate "
++            "its aggregate, daily rows and actor snapshot."
++        )
++
++    daily_rows = _rows_for_epoch(
++        base._rows(evaluator.eval_dir / "evaluation_days.csv"), epoch
++    )
++    return {
++        "epoch": epoch,
++        "env_steps": env_steps,
++        "updates": updates,
++        "aggregate_rows": len(aggregate_rows),
++        "daily_rows": len(daily_rows),
++        "aggregate_digest": expected_manifest["aggregate"],
++        "daily_digest": expected_manifest["days"],
++        "snapshot_sha256": sha_file(snapshot),
++        "marker_sha256": sha_file(marker),
++    }
++
++
++def _write_csv_without_epochs(path: Path, epochs: set[int]) -> None:
++    from mbpo.audit_support import atomic_bytes
++
++    with path.open("r", newline="", encoding="utf-8") as stream:
++        reader = csv.DictReader(stream)
++        fields = reader.fieldnames
++        if not fields or "epoch" not in fields:
++            raise ValueError(f"{path}: cannot quarantine rows without an epoch column.")
++        kept = []
++        for row in reader:
++            epoch = _int_or_none(row.get("epoch"))
++            if epoch is None:
++                raise ValueError(f"{path}: malformed epoch prevents safe quarantine.")
++            if epoch not in epochs:
++                kept.append(row)
++
++    buffer = io.StringIO(newline="")
++    writer = csv.DictWriter(buffer, fieldnames=fields)
++    writer.writeheader()
++    writer.writerows(kept)
++    atomic_bytes(path, buffer.getvalue().encode("utf-8"))
++
++
++def _restore_originals(originals: dict[Path, bytes | None]) -> None:
++    from mbpo.audit_support import atomic_bytes
++
++    for path, content in originals.items():
++        if content is None:
++            path.unlink(missing_ok=True)
++        else:
++            atomic_bytes(path, content)
++
++
++def _archive_unscheduled_epochs(
++    run_dir: Path,
++    experiment_dir: Path,
++    evaluator,
++    records: list[dict],
++):
++    """Archive originals first, then remove only authenticated off-grid records."""
++    from mbpo.audit_support import sha_file
++
++    epochs = {int(row["epoch"]) for row in records}
++    files = [
++        evaluator.eval_dir / "evaluations.csv",
++        evaluator.eval_dir / "evaluation_days.csv",
++        run_dir / "run_metadata.json",
++    ]
++    for epoch in sorted(epochs):
++        files.extend((
++            evaluator.eval_dir / f"complete_{epoch:05d}.json",
++            run_dir / "policy_snapshots" / (
++                f"{evaluator.algorithm}_seed{int(evaluator.seed)}_epoch{epoch:05d}.pt"
++            ),
++        ))
++
++    originals = {
++        path: (path.read_bytes() if path.is_file() else None)
++        for path in files
++    }
++    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
++    backup = experiment_dir / "recovery_backups" / (
++        f"sac_seed{int(evaluator.seed)}_unscheduled_{stamp}"
++    )
++    backup.mkdir(parents=True, exist_ok=False)
++
++    try:
++        for path, content in originals.items():
++            if content is None:
++                continue
++            relative = path.relative_to(run_dir)
++            target = backup / relative
++            target.parent.mkdir(parents=True, exist_ok=True)
++            target.write_bytes(content)
++
++        _write_csv_without_epochs(
++            evaluator.eval_dir / "evaluations.csv", epochs
++        )
++        _write_csv_without_epochs(
++            evaluator.eval_dir / "evaluation_days.csv", epochs
++        )
++        for epoch in epochs:
++            (evaluator.eval_dir / f"complete_{epoch:05d}.json").unlink()
++            (run_dir / "policy_snapshots" / (
++                f"{evaluator.algorithm}_seed{int(evaluator.seed)}_epoch{epoch:05d}.pt"
++            )).unlink()
++
++        archived_files = {}
++        for path, content in originals.items():
++            if content is not None:
++                relative = path.relative_to(run_dir)
++                archived_files[str(relative)] = sha_file(backup / relative)
++
++        manifest = {
++            "schema": 1,
++            "purpose": "Preserve authenticated evaluations outside the frozen schedule",
++            "policy": (
++                "Only epochs authenticated by episodes.csv, check_snapshot and "
++                "PeriodicEvaluator._evaluation_manifest are quarantined."
++            ),
++            "epochs": records,
++            "archived_files_sha256": archived_files,
++        }
++        manifest_path = backup / "quarantined_unscheduled_evaluations.json"
++        base._atomic_json(manifest_path, manifest)
++        return backup, manifest_path, originals
++    except Exception:
++        _restore_originals(originals)
++        raise
++
++
++def _repair_v3(
++    run_dir, root, experiment_dir, manager_cfg, cfg, meta, protocol,
++    train_env, eval_env, checkpoint, history, final_epoch, final_steps, report,
++):
++    from mbpo.audit_support import sha_file
++    from PV_experiments.scientific_checks import verify_completed_run
++
++    unexpected_epochs = sorted(
++        set(int(x) for x in report.get("aggregate_unexpected_epochs", []))
++        | set(int(x) for x in report.get("daily_unexpected_epochs", []))
++    )
++    if report.get("malformed_aggregate_rows") or report.get("malformed_daily_rows"):
++        raise ValueError(
++            "Malformed CSV rows have no reliable epoch key; no rows will be deleted."
++        )
++
++    backup = manifest_path = None
++    originals = None
++    records = []
++
++    if unexpected_epochs:
++        # Construct the exact evaluator used by managed SAC, while restoring
++        # protocol/reference bytes after construction. This guards frozen inputs.
++        periodic_dir = run_dir / "periodic_evaluation"
++        protocol_path = periodic_dir / "protocol.json"
++        references_path = periodic_dir / "evaluation_references.csv"
++        protocol_bytes = protocol_path.read_bytes()
++        references_bytes = references_path.read_bytes()
++        owner = evaluator = None
++        try:
++            owner, evaluator = base._build_evaluator(
++                run_dir, meta, cfg, protocol, train_env, eval_env
++            )
++        finally:
++            from mbpo.audit_support import atomic_bytes
++            atomic_bytes(protocol_path, protocol_bytes)
++            atomic_bytes(references_path, references_bytes)
++
++        if protocol_path.read_bytes() != protocol_bytes:
++            raise ValueError("Frozen periodic-evaluation protocol bytes changed.")
++        if references_path.read_bytes() != references_bytes:
++            raise ValueError("Frozen evaluation-reference bytes changed.")
++        base._verify_reference_table(evaluator)
++
++        history_by_epoch = {
++            int(row["epoch"]): row
++            for row in history
++            if _int_or_none(row.get("epoch")) is not None
++        }
++        records = [
++            _authenticate_unscheduled_epoch(
++                evaluator, run_dir, meta, history_by_epoch, epoch
++            )
++            for epoch in unexpected_epochs
++        ]
++        backup, manifest_path, originals = _archive_unscheduled_epochs(
++            run_dir, experiment_dir, evaluator, records
++        )
++
++    try:
++        # The repository's original recovery routine remains responsible for
++        # reconstructing only missing scheduled evaluations from authenticated
++        # per-epoch actor snapshots, and for final audit/sealing.
++        result = base._repair(
++            run_dir, meta, checkpoint, history, final_epoch, final_steps,
++            cfg, protocol, train_env, eval_env,
++        )
++    except Exception:
++        if originals is not None:
++            _restore_originals(originals)
++        raise
++
++    sealed_path = run_dir / "run_metadata.json"
++    sealed = base._json(sealed_path)
++    sealed["finalization_recovery_version"] = 3
++    sealed["finalization_recovery_script_sha256"] = sha_file(Path(__file__))
++    sealed["quarantined_unscheduled_evaluation_epochs"] = unexpected_epochs
++    if backup is not None:
++        sealed["quarantined_unscheduled_evaluation_backup"] = str(
++            backup.relative_to(experiment_dir)
++        )
++        sealed["quarantined_unscheduled_evaluation_manifest_sha256"] = (
++            sha_file(manifest_path)
++        )
++    else:
++        sealed["quarantined_unscheduled_evaluation_backup"] = None
++        sealed["quarantined_unscheduled_evaluation_manifest_sha256"] = None
++    base._atomic_json(sealed_path, sealed)
++    verify_completed_run(run_dir, base._json(sealed_path))
++
++    result["quarantined_unscheduled_evaluation_epochs"] = unexpected_epochs
++    result["quarantine_backup_directory"] = (
++        str(backup) if backup is not None else None
++    )
++    return result
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser(
++        description="Fail-closed recovery for managed native-SB3 SAC runs."
++    )
++    parser.add_argument("--run", type=Path, required=True)
++    parser.add_argument(
++        "--diagnose", action="store_true",
++        help="Read-only diagnosis (the default if --repair is not supplied)."
++    )
++    parser.add_argument(
++        "--repair", action="store_true",
++        help="Authenticate/quarantine off-grid records, recover and finalize."
++    )
++    args = parser.parse_args(argv)
++    run_dir = args.run.resolve()
++    if run_dir.parent.name != "runs":
++        parser.error("--run must point to <experiment>/runs/sac_seedN")
++
++    experiment_dir = run_dir.parent.parent
++    lock_path = experiment_dir.parent / f".{experiment_dir.name}.training.lock"
++    from mbpo.audit_support import exclusive_lock
++
++    with exclusive_lock(lock_path):
++        train_env = eval_env = None
++        try:
++            (
++                root, experiment_dir, manager_cfg, cfg, meta, protocol,
++                train_env, eval_env,
++            ) = base._load_context(run_dir)
++            checkpoint, history, final_epoch, final_steps = (
++                base._checkpoint_context(
++                    run_dir, meta, cfg, protocol, train_env
++                )
++            )
++            if final_epoch != int(manager_cfg["epochs"]):
++                raise ValueError(
++                    f"Checkpoint is at episode {final_epoch}, but the frozen "
++                    f"experiment budget is {manager_cfg['epochs']}."
++                )
++
++            base_report = base._diagnose(
++                run_dir, meta, checkpoint, history, final_epoch
++            )
++            report = _grid_report(run_dir, meta, final_epoch)
++            report.update({
++                key: value for key, value in base_report.items()
++                if key not in report
++            })
++            report["training_status_on_disk"] = meta.get("training_status")
++            report["checkpoint_epoch"] = int(checkpoint["epoch"])
++            report["checkpoint_env_steps"] = int(checkpoint["env_steps"])
++            report["episodes_csv_rows"] = len(history)
++            report["final_updates"] = int(checkpoint["agent"]["updates"])
++            from mbpo.audit_support import sha_file
++            report["latest_checkpoint_sha256"] = sha_file(run_dir / "latest.pt")
++            report["config_sha256"] = meta.get("config_sha256")
++            report["scenario_protocol_sha256"] = meta.get("scenario_protocol_sha256")
++            report["resolved_mdp_sha256"] = meta.get("resolved_mdp_sha256")
++            print(json.dumps(report, indent=2, sort_keys=True))
++
++            if not args.repair:
++                print("\nRead-only diagnosis complete. No files were changed.")
++                return 0
++
++            result = _repair_v3(
++                run_dir, root, experiment_dir, manager_cfg, cfg, meta, protocol,
++                train_env, eval_env, checkpoint, history, final_epoch, final_steps,
++                report,
++            )
++            print("\nRECOVERY RESULT")
++            print(json.dumps(result, indent=2, sort_keys=True))
++            return 0
++        except Exception as exc:
++            print(
++                f"RECOVERY STOPPED: {type(exc).__name__}: {exc}",
++                file=sys.stderr,
++            )
++            traceback.print_exc()
++            return 2
++        finally:
++            try:
++                if train_env is not None:
++                    train_env.close()
++            finally:
++                if eval_env is not None:
++                    eval_env.close()
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+
+diff --git a/mbpo/audit_release.py b/mbpo/audit_release.py
+--- a/mbpo/audit_release.py
++++ b/mbpo/audit_release.py
+@@ -1,1 +1,8 @@
+         snapshot = f"policy_snapshots/sac_seed{seed}_epoch{e:05d}.pt"
++        # A hash-matching filename/marker is not sufficient: authenticate every
++        # scheduled actor snapshot against the frozen run, epoch, steps and updates.
++        check_snapshot(
++            root / snapshot, str(meta["algorithm"]), int(meta["seed"]),
++            e, e * h, int(history[e - 1]["updates"]),
++            str(meta["config_sha256"]), str(meta["scenario_protocol_sha256"]),
++            str(meta["resolved_mdp_sha256"]),
++        )
+         marker = f"periodic_evaluation/complete_{e:05d}.json"
