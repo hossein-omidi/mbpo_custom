@@ -367,148 +367,21 @@ def audit_block_history(protocol, seed, rows, horizon, *, expected_epochs=None):
     return fixed
 
 
-
-def build_year_heldout_protocol_from_rows(
-    rows: list[dict], *, manifest_sha256: str, heldout_year: int,
-    split_seed: int = 2026, validation_days_per_month: int = 1,
-    preferred_validation_ids=(), evaluation_interval_episodes: int = 50,
-    target_fraction: float = 0.90, sustain_checkpoints: int = 2,
-    bootstrap_replicates: int = 2000,
-) -> dict:
-    # Train/validate on all non-held-out years; test only on the held-out year.
-    import datetime as _dt
-    if type(heldout_year) is not int:
-        raise ValueError("heldout_year must be an integer source year")
-    year = heldout_year
-    by_id = {}
-    for raw in rows:
-        row = dict(raw)
-        source_year = int(row.get("source_year", row.get("year")))
-        month, day = int(row["month"]), int(row["day"])
-        _dt.date(source_year, month, day)
-        sid = str(row.get("scenario_id") or row.get("id") or
-                  f"{source_year:04d}-{month:02d}-{day:02d}")
-        if sid in by_id:
-            raise ValueError(f"Duplicate scenario ID in year-held-out manifest: {sid}")
-        row.update(scenario_id=sid, source_year=source_year, month=month)
-        by_id[sid] = row
-    if not by_id:
-        raise ValueError("Empty scenario manifest")
-    heldout = [row for row in by_id.values() if row["source_year"] == year]
-    development = [row for row in by_id.values() if row["source_year"] != year]
-    if not heldout or not development:
-        raise ValueError(f"Held-out year {year} or development years are absent")
-    heldout_months = {int(row["month"]) for row in heldout}
-    if heldout_months != set(range(1, 13)):
-        missing = sorted(set(range(1, 13)) - heldout_months)
-        raise ValueError(f"Held-out year {year} lacks calendar-month coverage: {missing}")
-    dev_ids = {row["scenario_id"] for row in development}
-    preferred = [str(x) for x in preferred_validation_ids if str(x) in dev_ids]
-    dev = build_scenario_protocol_from_rows(
-        development, manifest_sha256=manifest_sha256, split_seed=split_seed,
-        validation_days_per_month=validation_days_per_month,
-        test_days_per_month=1, preferred_validation_ids=preferred,
-        evaluation_interval_episodes=evaluation_interval_episodes,
-        target_fraction=target_fraction, sustain_checkpoints=sustain_checkpoints,
-        bootstrap_replicates=bootstrap_replicates)
-    train_ids = sorted(list(dev["train_ids"]) + list(dev["test_ids"]))
-    validation_ids = list(dev["validation_ids"])
-    test_ids = sorted(row["scenario_id"] for row in heldout)
-    if any(not any(int(by_id[sid]["month"]) == month for sid in train_ids)
-           for month in range(1, 13)):
-        raise ValueError("Year-held-out development data must retain at least one TRAIN day in every month")
-    if any(not any(int(by_id[sid]["month"]) == month for sid in validation_ids)
-           for month in range(1, 13)):
-        raise ValueError("Year-held-out development data must retain at least one VALIDATION day in every month")
-    all_ids = set(by_id)
-    if (set(train_ids) & set(validation_ids) or set(train_ids) & set(test_ids)
-            or set(validation_ids) & set(test_ids)
-            or set(train_ids) | set(validation_ids) | set(test_ids) != all_ids):
-        raise RuntimeError("Year-held-out split is not disjoint and exhaustive")
-    try:
-        from mbpo.env.nsrdb_weather import scenario_row_weight
-        weights = np.asarray([scenario_row_weight(by_id[sid]) for sid in train_ids], dtype=float)
-    except ImportError:
-        def fallback_weight(row):
-            for key in ("probability", "weight", "sample_weight"):
-                if row.get(key) is None:
-                    continue
-                try:
-                    value = float(row[key])
-                except (TypeError, ValueError):
-                    continue
-                if math.isfinite(value) and value >= 0.0:
-                    return value
-            return 1.0
-        weights = np.asarray([fallback_weight(by_id[sid]) for sid in train_ids], dtype=float)
-    if not np.isfinite(weights).all() or (weights < 0).any():
-        raise ValueError("Year-held-out training weights must be finite and nonnegative")
-    if weights.sum() <= 0:
-        weights = np.ones(len(train_ids), dtype=float)
-    weights = weights / weights.sum()
-    body = {
-        "protocol_version": "pv_nsrdb_year_heldout_v1",
-        "split_strategy": "year_heldout",
-        "heldout_year": year,
-        "development_years": sorted({row["source_year"] for row in development}),
-        "split_seed": int(split_seed),
-        "manifest_sha256": str(manifest_sha256),
-        "validation_days_per_month": int(validation_days_per_month),
-        "test_days_per_month": 0,
-        "preferred_validation_ids": preferred,
-        "evaluation_interval_episodes": int(evaluation_interval_episodes),
-        "target_fraction": float(target_fraction),
-        "sustain_checkpoints": int(sustain_checkpoints),
-        "bootstrap_replicates": int(bootstrap_replicates),
-        "train_ids": train_ids,
-        "validation_ids": validation_ids,
-        "test_ids": test_ids,
-        "train_source_years": [int(by_id[sid]["source_year"]) for sid in train_ids],
-        "validation_source_years": [int(by_id[sid]["source_year"]) for sid in validation_ids],
-        "test_source_years": [int(by_id[sid]["source_year"]) for sid in test_ids],
-        "train_probabilities": [float(x) for x in weights],
-        "month_counts": {
-            str(month): {
-                "train": sum(int(by_id[sid]["month"]) == month for sid in train_ids),
-                "validation": sum(int(by_id[sid]["month"]) == month for sid in validation_ids),
-                "test": sum(int(by_id[sid]["month"]) == month for sid in test_ids),
-            } for month in range(1, 13)},
-        "heldout_year_test_days": len(test_ids),
-    }
-    body["protocol_sha256"] = canonical_json_sha256(body)
-    return body
-
-
-
 def build_scenario_protocol(manifest_path: str | Path, protocol_config: dict) -> dict:
     from mbpo.env.nsrdb_weather import load_scenario_manifest
     manifest_path = Path(manifest_path).resolve()
     manifest = load_scenario_manifest(manifest_path)
-    common = dict(
-        manifest_sha256=file_sha256(manifest_path),
+    body = build_scenario_protocol_from_rows(
+        manifest["scenarios"], manifest_sha256=file_sha256(manifest_path),
         split_seed=int(protocol_config.get("split_seed", 2026)),
         validation_days_per_month=int(protocol_config.get("validation_days_per_month", 1)),
+        test_days_per_month=int(protocol_config.get("test_days_per_month", 2)),
         preferred_validation_ids=protocol_config.get("preferred_validation_ids", ()),
         evaluation_interval_episodes=int(protocol_config.get("evaluation_interval_episodes", 50)),
         target_fraction=float(protocol_config.get("target_fraction", 0.90)),
         sustain_checkpoints=int(protocol_config.get("sustain_checkpoints", 2)),
         bootstrap_replicates=int(protocol_config.get("bootstrap_replicates", 2000)),
     )
-    heldout_env = os.environ.get("PV_YEAR_HELDOUT_YEAR")
-    if heldout_env is not None:
-        try:
-            heldout_year = int(heldout_env)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("PV_YEAR_HELDOUT_YEAR must be an integer source year") from exc
-        if str(heldout_year) != str(heldout_env).strip():
-            raise ValueError("PV_YEAR_HELDOUT_YEAR must be a canonical integer")
-        body = build_year_heldout_protocol_from_rows(
-            manifest["scenarios"], heldout_year=heldout_year, **common)
-    else:
-        body = build_scenario_protocol_from_rows(
-            manifest["scenarios"],
-            test_days_per_month=int(protocol_config.get("test_days_per_month", 2)),
-            **common)
     return configure_training_blocks(body, protocol_config.get("training_blocks"))
 
 
@@ -558,7 +431,7 @@ def prepare_run_metadata(
             "gross_DC_kWh_no_actuator_consumption"
             if float(resolved_mdp.get("movement_penalty", 0.0)) == 0.0
             else "DC_kWh_less_configured_movement_cost"),
-        "evaluation_protocol_version": protocol.get("protocol_version", PROTOCOL_VERSION),
+        "evaluation_protocol_version": PROTOCOL_VERSION,
         "evaluation_interval_episodes": int(protocol["evaluation_interval_episodes"]),
         "target_fraction": float(protocol["target_fraction"]),
         "sustain_checkpoints": int(protocol["sustain_checkpoints"]),
@@ -660,7 +533,7 @@ class PeriodicEvaluator:
         self.references_path = self.eval_dir / "evaluation_references.csv"
         self._ensure_references()
         write_json_atomic(self.eval_dir / "protocol.json", {
-            "protocol_version": protocol.get("protocol_version", PROTOCOL_VERSION),
+            "protocol_version": PROTOCOL_VERSION,
             "scenario_protocol_sha256": protocol["protocol_sha256"],
             "validation_scenario_ids": self.validation_ids,
             "evaluation_interval_episodes": int(protocol["evaluation_interval_episodes"]),

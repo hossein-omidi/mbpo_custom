@@ -28,8 +28,7 @@ def train_plan(args,root=PROJECT_ROOT,dry_run=False):
     cfg=initialize_experiment(args.name,seeds=specified,epochs=args.epochs,
         uncertainty_file=uncertainty_file,device=args.device or 'cpu',
         model_epochs=args.model_epochs,model_max_train_samples=args.model_max_train_samples,
-        root=root,dry_run=dry_run,
-        year_heldout_year=getattr(args,'year_heldout',None),**selection)
+        root=root,dry_run=dry_run,**selection)
     reference=getattr(args,'readiness_reference',None)
     if reference is not None:
         from mbpo.audit_support import runtime_identity,dataset_identity
@@ -131,8 +130,6 @@ def build_parser():
     p.add_argument('--algorithm',choices=('paired','sac'),default='paired',help='Use sac for a standalone native SAC experiment; paired preserves the original manager')
     p.add_argument('--seeds',default=None,help='0:4 inclusive, or 0,2,4; default on first run 0:4')
     p.add_argument('--epochs',type=int,default=None,help='Default on first run: 2000; frozen thereafter')
-    p.add_argument('--year-heldout',type=int,default=None,
-                   help='Optional standalone-SAC generalization experiment: exclude this NSRDB source year from training/validation and use all its days only for final test')
     p.add_argument('--uncertainty-spec',default=None,help='Explicit uncertainty specification for a new experiment')
     p.add_argument('--use-default-hypothetical-uncertainty',action='store_true',
                    help='Explicitly opt into the repository 5%% hypothetical sensitivity specification')

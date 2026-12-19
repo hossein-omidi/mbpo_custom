@@ -47,7 +47,6 @@ class EpisodeLogger(Logger):
         'train/target_mean': 'target_mean',
         'train/critic_grad_norm': 'critic_grad_norm',
         'train/actor_grad_norm': 'actor_grad_norm',
-        'train/q_disagreement': 'q_disagreement',
     }
 
     def __init__(self):
@@ -108,7 +107,7 @@ def instrument_sac_training(model):
                      if log_ent_coef is not None else float(model.ent_coef_tensor.item()))
             trace = {'batch': batch, 'alpha': alpha, 'log_probs': [], 'q': None,
                      'q_next': None, 'actor_std': None,
-                     'critic_grad_norms': [], 'actor_grad_norms': [], 'q_disagreement': None}
+                     'critic_grad_norms': [], 'actor_grad_norms': []}
             traces.append(trace)
             active[0] = trace
             return batch
@@ -125,10 +124,6 @@ def instrument_sac_training(model):
             trace = active[0]
             if trace is not None and trace['q'] is None:
                 trace['q'] = minimum_twin_q(output)
-                if not isinstance(output, (tuple, list)) or len(output) != 2:
-                    raise RuntimeError('Expected exactly two SB3 critic heads')
-                trace['q_disagreement'] = float(
-                    (output[0].detach() - output[1].detach()).abs().mean().item())
 
         def observe_target(_module, _inputs, output):
             trace = active[0]
@@ -182,13 +177,12 @@ def instrument_sac_training(model):
 
         collected = {key: [] for key in (
             'entropy', 'actor_std', 'q_mean', 'target_mean',
-            'critic_grad_norm', 'actor_grad_norm', 'q_disagreement')}
+            'critic_grad_norm', 'actor_grad_norm')}
         for trace in traces:
             # SB3 2.7.1 calls next-state action_log_prob first, then current-state
             # action_log_prob for the actor loss. Keep these roles in the right order.
             if (len(trace['log_probs']) != 2 or trace['q'] is None
                     or trace['q_next'] is None or trace['actor_std'] is None
-                    or trace['q_disagreement'] is None
                     or not trace['critic_grad_norms'] or not trace['actor_grad_norms']):
                 raise RuntimeError('SB3 2.7.1 SAC.train diagnostic call-order contract changed')
             next_log_prob, current_log_prob = trace['log_probs'][:2]
@@ -205,7 +199,6 @@ def instrument_sac_training(model):
             collected['target_mean'].append(float(bellman_target.mean().item()))
             collected['critic_grad_norm'].append(float(np.mean(trace['critic_grad_norms'])))
             collected['actor_grad_norm'].append(float(np.mean(trace['actor_grad_norms'])))
-            collected['q_disagreement'].append(float(trace['q_disagreement']))
 
         for key, values in collected.items():
             if values:
