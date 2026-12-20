@@ -1,181 +1,221 @@
 #!/usr/bin/env python3
-"""
-Prepare a safe, managed SAC continuation from a verified completed run.
+"""Stage a verified native SAC continuation, or resume an already staged target.
 
-This script DOES NOT start training. It:
-  1. Verifies the source experiment and completed checkpoint.
-  2. Creates a new immutable experiment with a higher absolute episode budget.
-  3. Copies the entire run directory (checkpoint, replay, history, RNG state,
-     scenario split, periodic evaluations and policy snapshots).
-  4. Marks only the copied run as paused so PV_experiments.train --resume
-     continues it. The original experiment is left unchanged.
-Run from the repository root with the original conda environment and policy
-environment variables activated.
+Only use trusted local runs. Preparation exercises the real trainer load without
+learning. --resume-only never initializes a missing experiment or run.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
+import os
 import shutil
+import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 from PV_experiments.core import (
-    PROJECT_ROOT,
-    atomic_json,
-    base_path,
-    config_path,
-    experiment_dir,
-    initialize_experiment,
-    inspect_training_run,
-    load_experiment,
-    read_json,
-    run_path,
+    PROJECT_ROOT, atomic_json, base_path, initialize_experiment,
+    inspect_training_run, load_experiment, read_json, run_path,
 )
-from mbpo.audit_support import sha_file
+from mbpo.audit_support import exclusive_lock, runtime_identity, sha_file
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", default="sac_multiday_relact_v4_1_2cycles_seed0")
-    parser.add_argument("--target", default="sac_multiday_relact_v4_1_extend_7560_seed0")
-    parser.add_argument("--epochs", type=int, default=7560,
-                        help="Absolute final episode count, not additional episodes.")
-    parser.add_argument("--seed", type=int, default=0)
-    args = parser.parse_args()
+def _budget(args, split, epoch):
+    if args.cycles is None:
+        return args.epochs
+    from SAC_workspace.src.training.experiment_protocol import DayBlockSchedule
+    if not split.get("training_blocks"):
+        raise ValueError("No frozen day cycle. Use an explicit absolute --epochs.")
+    schedule = DayBlockSchedule(split, args.seed)
+    width = len(schedule.anchor_ids) * schedule.width
+    if epoch % width:
+        raise ValueError("Source is mid-cycle. Use an explicit absolute --epochs.")
+    target = epoch + args.cycles * width
+    if args.epochs is not None and args.epochs != target:
+        raise ValueError(f"Frozen cycle length {width} implies {target} episodes, not {args.epochs}")
+    return target
 
+
+def _verify_copy(run, meta):
+    if sha_file(run / "latest.pt") != meta["final_checkpoint_sha256"]:
+        raise ValueError("Copied checkpoint differs from the completed source")
+    for name, digest in meta["training_output_sha256"].items():
+        if sha_file(run / name) != digest:
+            raise ValueError(f"Copied training artifact differs: {name}")
+
+
+def _probe(run, spec, meta):
+    """Use the production loader on the private copy, before publishing it."""
+    import torch
+    from mbpo.audit_release import check_final_checkpoint
+    from mbpo.env.trajectory_uncertainty import normalized_spec
+    from SAC_workspace.src.config.config import load_config
+    from SAC_workspace.src.training.trainer import SACTrainer
+
+    check_final_checkpoint(run, meta)
+    config = load_config(weather_uncertainty=normalized_spec(read_json(spec)))
+    convergence = sha_file(PROJECT_ROOT / "multirate_convergence.json")
+    os.environ["PV_AUDIT_EXPECTED_CONVERGENCE"] = convergence
+    trainer = SACTrainer(config, run, seed=meta["seed"], device="cpu", resume=run / "latest.pt")
+    try:
+        model = trainer.agent.model
+        epoch, steps = meta["final_epoch"], meta["final_env_steps"]
+        if (trainer.epoch != epoch or trainer.env_steps != steps or model.num_timesteps != steps
+                or trainer.agent.updates <= 0):
+            raise ValueError("Native SAC counters differ from the parent")
+        rb = model.replay_buffer
+        if rb.size() != min(steps, rb.buffer_size) or rb.pos != steps % rb.buffer_size:
+            raise ValueError("Unexpected replay size or write position")
+        for module in (model.actor, model.critic, model.critic_target):
+            if not all(torch.isfinite(p).all() for p in module.parameters()):
+                raise ValueError("Nonfinite SAC parameters")
+        if not torch.isfinite(model.log_ent_coef).all():
+            raise ValueError("Invalid entropy coefficient")
+        for opt in (model.actor.optimizer, model.critic.optimizer, model.ent_coef_optimizer):
+            if not opt.state or not any(float(s.get("step", 0)) > 0 for s in opt.state.values()):
+                raise ValueError("Missing trained SAC optimizer state")
+        adapter = trainer.native_env
+        if adapter.block_schedule is not None and adapter.completed_episodes != epoch:
+            raise ValueError("Day scheduler restarted")
+        print(f"Native load verified: epoch={epoch}, steps={steps}, "
+              f"updates={trainer.agent.updates}, replay={rb.size()}, pos={rb.pos}")
+        # The old endpoint is a one-off validation, not a training step to undo.
+        # Reconcile ONLY the copied periodic files. Never truncate episodes.csv.
+        interval = int(meta["evaluation_interval_episodes"])
+        if interval != trainer.evaluator.protocol["evaluation_interval_episodes"]:
+            raise ValueError("Evaluation interval changed")
+        if epoch % interval:
+            trainer.evaluator.reconcile(epoch - 1, meta["horizon"])
+            print(f"Excluded parent-only evaluation {epoch} from the child schedule")
+        if sha_file(run / "episodes.csv") != meta["training_output_sha256"]["episodes.csv"]:
+            raise ValueError("History changed during native resume")
+    finally:
+        trainer.env.close()
+        trainer.eval_env.close()
+
+
+def _prepare(args, target):
+    from PV_experiments.standalone_sac import verify_seed
     root = PROJECT_ROOT
-    if args.epochs <= 0 or args.seed < 0:
-        raise SystemExit("ERROR: epochs must be positive and seed nonnegative.")
-    if base_path(args.target, root).exists():
-        raise SystemExit(
-            f"ERROR: target experiment already exists: {base_path(args.target, root)}\n"
-            "Choose a new --target name; this script never overwrites an experiment."
-        )
+    if target.exists() or target.is_symlink():
+        raise FileExistsError(f"Target already exists: {target}. Never overwrite it.")
+    source = load_experiment(args.source, root)
+    if source["training_runtime"] != runtime_identity(root):
+        raise ValueError("Restore the exact training runtime. Do not edit frozen hashes.")
+    old_run, meta, split = verify_seed(source, args.seed, root)
+    epoch = int(meta["final_epoch"])
+    end = _budget(args, split, epoch)
+    if not end or end <= epoch:
+        raise ValueError("The absolute training budget must exceed the parent epoch")
+    spec = old_run.parent.parent / "uncertainty_spec.json"
+    # Same filesystem, private staging. A failed check cannot leave a target
+    # manifest without its checkpoint (the manager treats a missing run as new).
+    with tempfile.TemporaryDirectory(prefix="stage_", dir=target.parent) as tmp:
+        stage = Path(tmp)
+        cfg = initialize_experiment(
+            stage.name, seeds=[args.seed], epochs=end, device="cpu", root=root,
+            uncertainty_file=spec.relative_to(root).as_posix(), algorithms=["sac"],
+            policy_observation_mode=source["policy_observation_mode"])
+        for field in ("training_runtime", "dataset_identity", "uncertainty_sha256",
+                      "policy_observation_mode", "policy_encoder", "policy_observation_shape"):
+            if cfg.get(field) != source.get(field):
+                raise ValueError(f"Continuation contract differs in {field}")
+        run = run_path(cfg, "sac", args.seed, root)
+        shutil.copytree(old_run, run)
+        if read_json(run / "run_metadata.json") != meta:
+            raise ValueError("Source metadata changed during preparation")
+        _verify_copy(run, meta)
+        _probe(run, stage / "uncertainty_spec.json", meta)
+        child = dict(meta, training_status="paused")
+        for key in list(child):
+            if key.startswith(("finalization_recover", "quarantined_off_schedule_")) or key in (
+                "finished_utc", "training_loop_seconds", "training_output_sha256",
+                "final_checkpoint_sha256", "training_identity_sha256"):
+                child.pop(key)
+        atomic_json(run / "run_metadata.json", child)
+        atomic_json(stage / "continuation_parent.json", dict(
+            source_experiment=args.source, source_seed=args.seed, source_final_epoch=epoch,
+            source_checkpoint_sha256=meta["final_checkpoint_sha256"], target_final_epoch=end,
+            continuation_type="resume_from_verified_native_sac_checkpoint",
+            copied_entire_run_directory=True,
+            history_bytes=(run / "episodes.csv").stat().st_size,
+            history_sha256=meta["training_output_sha256"]["episodes.csv"],
+            excluded_parent_evaluation=epoch if epoch % meta["evaluation_interval_episodes"] else None))
+        cfg["name"] = args.target
+        atomic_json(stage / "experiment.json", cfg)
+        if target.exists():
+            raise FileExistsError(target)
+        stage.rename(target)
+    print(f"Prepared {args.target}: next episode {epoch+1}, final {end}. Training has not started.")
 
-    # Check that the source tree includes the schedule-restoration repair needed
-    # when SB3 reconstructs DummyVecEnv during checkpoint loading.
-    env_source = (root / "SB3_workspace/env.py").read_text(encoding="utf-8")
-    start = env_source.find("def restore_schedule_index")
-    end = env_source.find("def checkpoint_rng", start)
-    section = env_source[start:end] if start >= 0 and end > start else ""
-    if ("self.before_reset = None" not in section
-            or "self.scenario_id = None" not in section
-            or "self.terminal = True" not in section):
-        raise SystemExit(
-            "ERROR: SB3_workspace/env.py does not contain the verified schedule-resume "
-            "state reset. Do not patch source after training blindly; send this file "
-            "and your local git commit for review."
-        )
 
-    old_cfg = load_experiment(args.source, root)
-    if old_cfg.get("algorithms") != ["sac"]:
-        raise SystemExit("ERROR: source experiment is not standalone SAC.")
-    if args.seed not in old_cfg["seeds"]:
-        raise SystemExit(f"ERROR: seed {args.seed} is not in the source experiment.")
+def _resume(args, target):
+    from PV_experiments import train
+    from SB3_workspace.policy import require_cpu_runtime
+    require_cpu_runtime("cpu")
+    cfg = load_experiment(args.target, PROJECT_ROOT)
+    parent = read_json(target / "continuation_parent.json")
+    if (cfg.get("algorithms") != ["sac"] or cfg["seeds"] != [args.seed]
+            or parent["source_seed"] != args.seed or parent["target_final_epoch"] != cfg["epochs"]
+            or parent["source_experiment"] != args.source or args.epochs != cfg["epochs"]):
+        raise ValueError("Wrong continuation parent, seed or target budget")
+    run = run_path(cfg, "sac", args.seed, PROJECT_ROOT)
+    state, meta = inspect_training_run(cfg, "sac", args.seed, PROJECT_ROOT)
+    if state == "completed":
+        print("Already completed and verified")
+        return
+    if not meta or not (run / "latest.pt").is_file() or not (run / "episodes.csv").is_file():
+        raise ValueError("Missing continuation state. Refusing fresh training.")
+    with (run / "episodes.csv").open("rb") as stream:
+        if hashlib.sha256(stream.read(parent["history_bytes"])).hexdigest() != parent["history_sha256"]:
+            raise ValueError("Child no longer contains the verified parent history")
+    import torch
+    ck = torch.load(run / "latest.pt", map_location="cpu", weights_only=False)
+    start = parent["source_final_epoch"]
+    if ck["episode_commit"]["size"] < parent["history_bytes"]:
+        raise ValueError("Checkpoint does not commit the entire parent history")
+    if not start <= ck["epoch"] < cfg["epochs"]:
+        raise ValueError("Checkpoint outside resume range. Diagnose finalization if at target.")
+    if ck["epoch"] == start and sha_file(run / "latest.pt") != parent["source_checkpoint_sha256"]:
+        raise ValueError("Starting checkpoint is not the verified parent")
+    print(f"Resuming {args.target} at episode {ck['epoch']+1}", flush=True)
+    del ck
+    # main() already holds the same training lock used by train.run().
+    cli = train.build_parser().parse_args([
+        "--algorithm", "sac", "--name", args.target, "--seeds", str(args.seed),
+        "--device", "cpu", "--epochs", str(cfg["epochs"]), "--resume"])
+    train._run_locked(cli, PROJECT_ROOT)
 
-    state, old_meta = inspect_training_run(old_cfg, "sac", args.seed, root)
-    if state != "completed":
-        raise SystemExit(f"ERROR: source run is not verified completed (state={state!r}).")
-    old_epoch = int(old_meta["final_epoch"])
-    if old_epoch != int(old_cfg["epochs"]):
-        raise SystemExit("ERROR: source final epoch differs from its frozen experiment budget.")
-    if int(old_meta["final_env_steps"]) != old_epoch * int(old_meta["horizon"]):
-        raise SystemExit("ERROR: source checkpoint episode/transition accounting is inconsistent.")
-    if args.epochs <= old_epoch:
-        raise SystemExit(
-            f"ERROR: target epochs ({args.epochs}) must exceed source epoch ({old_epoch})."
-        )
 
-    old_run = run_path(old_cfg, "sac", args.seed, root)
-    checkpoint = old_run / "latest.pt"
-    if not checkpoint.is_file():
-        raise SystemExit(f"ERROR: checkpoint missing: {checkpoint}")
-
-    # Reuse the exact frozen uncertainty assumptions from the source experiment.
-    frozen_spec = (experiment_dir(old_cfg, root) / "uncertainty_spec.json")
-    spec_relative = frozen_spec.relative_to(root).as_posix()
-
-    new_cfg = initialize_experiment(
-        args.target,
-        seeds=[args.seed],
-        epochs=args.epochs,
-        uncertainty_file=spec_relative,
-        device="cpu",
-        root=root,
-        algorithms=["sac"],
-        policy_observation_mode=old_cfg["policy_observation_mode"],
-    )
-
-    # Refuse continuation if any source/data/policy contract differs.
-    for field in (
-        "training_runtime",
-        "dataset_identity",
-        "uncertainty_sha256",
-        "policy_observation_mode",
-        "policy_encoder",
-        "policy_observation_shape",
-    ):
-        if new_cfg.get(field) != old_cfg.get(field):
-            raise SystemExit(
-                f"ERROR: continuation contract differs in {field}; "
-                "the original checkpoint must not be resumed under changed sources/settings."
-            )
-
-    new_run = run_path(new_cfg, "sac", args.seed, root)
-    if new_run.exists():
-        raise SystemExit(f"ERROR: destination run already exists: {new_run}")
-    new_run.parent.mkdir(parents=True, exist_ok=True)
-
-    # Copy the COMPLETE run, not only latest.pt. The resume/evaluator protocol
-    # also needs episodes.csv, config/provenance, split, replay and old snapshots.
-    shutil.copytree(old_run, new_run)
-
-    copied_meta_path = new_run / "run_metadata.json"
-    copied_meta = read_json(copied_meta_path)
-    if copied_meta.get("training_status") != "completed":
-        raise SystemExit("ERROR: copied source metadata unexpectedly changed.")
-    if int(copied_meta.get("final_epoch", -1)) != old_epoch:
-        raise SystemExit("ERROR: copied source run metadata has the wrong final epoch.")
-
-    # The checkpoint remains at old_epoch. Mark only this COPY resumable.
-    copied_meta["training_status"] = "paused"
-    for key in (
-        "finished_utc",
-        "training_loop_seconds",
-        "training_output_sha256",
-        "final_checkpoint_sha256",
-        "training_identity_sha256",
-    ):
-        copied_meta.pop(key, None)
-    atomic_json(copied_meta_path, copied_meta)
-
-    atomic_json(
-        experiment_dir(new_cfg, root) / "continuation_parent.json",
-        {
-            "source_experiment": args.source,
-            "source_seed": args.seed,
-            "source_final_epoch": old_epoch,
-            "source_checkpoint_sha256": sha_file(checkpoint),
-            "target_final_epoch": args.epochs,
-            "continuation_type": "resume_from_verified_native_sac_checkpoint",
-            "copied_entire_run_directory": True,
-        },
-    )
-
-    print("\nCONTINUATION PREPARED — TRAINING HAS NOT STARTED")
-    print(f"Source experiment : {args.source}")
-    print(f"Source checkpoint: {checkpoint}")
-    print(f"Resume epoch      : {old_epoch}")
-    print(f"Target experiment : {args.target}")
-    print(f"Target final epoch: {args.epochs}")
-    print(f"Additional episodes: {args.epochs - old_epoch}")
-    print(f"New run directory : {new_run}")
-    print("\nNext, run the manager dry-run, then remove --dry-run to start training:")
-    print(
-        f"python -m PV_experiments.train --algorithm sac --name {args.target} "
-        f"--seeds {args.seed} --epochs {args.epochs} --device cpu "
-        f"--uncertainty-spec outputs/paper_experiments/{args.target}/uncertainty_spec.json "
-        f"--resume --dry-run"
-    )
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", required=True)
+    parser.add_argument("--target", required=True)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--epochs", type=int, help="Absolute final episode budget")
+    parser.add_argument("--cycles", type=int, help="Additional complete frozen day cycles")
+    parser.add_argument("--resume-only", action="store_true", help="Run an already prepared target")
+    args = parser.parse_args()
+    if args.source == args.target or args.seed < 0:
+        parser.error("Use distinct names and a nonnegative seed")
+    if args.cycles is None and args.epochs is None:
+        parser.error("Provide --epochs or --cycles")
+    if args.resume_only and (args.epochs is None or args.cycles is not None):
+        parser.error("--resume-only requires --epochs and no --cycles")
+    if args.cycles is not None and args.cycles < 1:
+        parser.error("--cycles must be positive")
+    if Path.cwd().resolve() != PROJECT_ROOT:
+        parser.error("Run from repository root")
+    target = base_path(args.target, PROJECT_ROOT)
+    source = base_path(args.source, PROJECT_ROOT)
+    with ExitStack() as locks:
+        for folder in ([target] if args.resume_only else sorted([source, target])):
+            locks.enter_context(exclusive_lock(folder.parent / f".{folder.name}.training.lock"))
+        if args.resume_only:
+            _resume(args, target)
+        else:
+            _prepare(args, target)
 
 
 if __name__ == "__main__":
