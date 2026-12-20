@@ -20,7 +20,8 @@ from SB3_workspace.workflow import restore_exploration_rng
 from SB3_workspace.policy import require_cpu_runtime
 from SAC_workspace.src.training.experiment_protocol import (
     PeriodicEvaluator, build_scenario_protocol, persist_scenario_protocol,
-    prepare_run_metadata, finish_run_metadata, canonical_json_sha256,
+    prepare_run_metadata, start_training_session, finish_run_metadata,
+    canonical_json_sha256,
 )
 
 
@@ -169,11 +170,59 @@ class SACTrainer:
                         self.env_steps, self.env.horizon, updates=self.agent.updates)
         self.evaluator.reconcile(self.epoch, self.env.horizon)
 
+    def _archive_inherited_evaluations(self, until, interval):
+        """Retain authenticated former finals outside the active reporting grid."""
+        import io
+        import tempfile
+        from mbpo.audit_support import atomic_bytes
+        directory = self.evaluator.eval_dir
+        tables = {}
+        for name in ('evaluations.csv', 'evaluation_days.csv'):
+            path = directory / name
+            if not path.exists():
+                return  # completion checks will reject a missing table
+            original = path.read_bytes()
+            reader = csv.DictReader(io.StringIO(original.decode('utf-8'), newline=''))
+            tables[path] = (original, reader.fieldnames, list(reader))
+        extra = {int(r['epoch']) for _, _, rows in tables.values() for r in rows
+                 if 0 < int(r['epoch']) < until and int(r['epoch']) % interval}
+        if not extra:
+            return
+        meta = json.loads((self.outdir / "run_metadata.json").read_text(encoding="utf-8"))
+        if not extra.issubset(set(meta.get("former_final_epochs", []))):
+            raise ValueError("Unexpected off-schedule evaluation without completed parent")
+        with self._episode_path.open(newline='', encoding='utf-8') as stream:
+            history = {int(r['epoch']): int(r['updates']) for r in csv.DictReader(stream)}
+        for epoch in sorted(extra):
+            if not self.evaluator.has_evaluation(epoch=epoch, env_steps=epoch*self.env.horizon):
+                raise ValueError(f'Invalid inherited evaluation at {epoch}')
+        for row in tables[directory / 'evaluations.csv'][2]:
+            epoch = int(row['epoch'])
+            if epoch in extra and int(row['updates']) != history[epoch]:
+                raise ValueError('Inherited evaluation update mismatch')
+        backup = Path(tempfile.mkdtemp(prefix='former_finals_', dir=directory))
+        replacements = {}
+        for path, (original, fields, rows) in tables.items():
+            atomic_bytes(backup / path.name, original)
+            output = io.StringIO(newline='')
+            writer = csv.DictWriter(output, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(r for r in rows if int(r['epoch']) not in extra)
+            replacements[path] = output.getvalue().encode()
+        # Preserve actor files and markers in place. The active grid is CSV-based.
+        atomic_bytes(backup / 'epochs.json', json.dumps(sorted(extra)).encode())
+        try:
+            for path, data in replacements.items():
+                atomic_bytes(path, data)
+        except BaseException:
+            for path, (original, _, _) in tables.items():
+                atomic_bytes(path, original)
+            raise
+
     def train(self, epochs=None, *, pause_after=None):
         until = self.cfg.algo['epochs'] if epochs is None else int(epochs)
         if until < self.epoch:
             raise ValueError('Requested final epoch precedes current epoch')
-        started = time.perf_counter()
         completed = False
         eval_interval = int(self.cfg.protocol['evaluation_interval_episodes'])
         checkpoint_interval = int(self.cfg.algo['checkpoint_interval'])
@@ -181,6 +230,8 @@ class SACTrainer:
             if not self.epoch < pause_after < until or pause_after % eval_interval or pause_after % checkpoint_interval:
                 raise ValueError('Pause must be a future scheduled checkpoint and evaluation boundary before the final epoch')
         paused = False
+        start_training_session(self.outdir, starting_epoch=self.epoch)
+        started = time.perf_counter()
         try:
             if (self.epoch > 0 and (self.epoch % eval_interval == 0 or self.epoch == until)
                     and not self.evaluator.has_evaluation(epoch=self.epoch, env_steps=self.env_steps)):
@@ -202,13 +253,17 @@ class SACTrainer:
                 if pause_after is not None and self.epoch == pause_after:
                     break
             self.save()
+            if pause_after is None:
+                self._archive_inherited_evaluations(until, eval_interval)
             paused = pause_after is not None and self.epoch == pause_after
             completed = not paused
         finally:
-            finish_run_metadata(self.outdir, final_epoch=self.epoch, env_steps=self.env_steps,
-                                training_seconds=time.perf_counter() - started,
-                                status='completed' if completed else ('paused' if paused else 'failed'))
-            self.env.close()
-            if self.eval_env is not None:
-                self.eval_env.close()
+            try:
+                finish_run_metadata(self.outdir, final_epoch=self.epoch, env_steps=self.env_steps,
+                                    training_seconds=time.perf_counter() - started,
+                                    status='completed' if completed else ('paused' if paused else 'failed'))
+            finally:
+                self.env.close()
+                if self.eval_env is not None:
+                    self.eval_env.close()
 

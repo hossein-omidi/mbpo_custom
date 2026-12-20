@@ -176,6 +176,41 @@ def _validate_periodic_consistency(run_dir, meta, split, daily, stage, days):
             raise ValueError("Final periodic aggregate and MC draw-zero aggregate differ")
 
 
+def _validate_nested_statistics(paired, summary):
+    """Cross-check the uncertainty measures used in the report against raw pairs."""
+    import numpy as np
+    series = {m: paired[m] for m in METHODS}
+    series.update({'sac_minus_'+m: paired.sac-paired[m] for m in METHODS[1:]})
+    for name, values in series.items():
+        block = 'methods' if name in METHODS else 'paired_net_energy_differences'
+        saved = summary[block][name]
+        x = values.unstack('draw')
+        k, m = x.shape
+        if m < 2 or not np.isfinite(x.to_numpy()).all():
+            raise ValueError('Need complete paired draws for SD')
+        u = x.mean(axis=1)
+        v = x.var(axis=1, ddof=1)
+        within = float(v.mean())
+        between = float(u.var(ddof=0))
+        expected = dict(n_historical_days=k, draws_per_day=m,
+                        mean_net_kwh=float(u.mean()),
+                        within_day_unbiased_variance_kwh2=within,
+                        between_day_variance_kwh2=between,
+                        between_day_untruncated_correction_kwh2=between-(1-1/k)*within/m,
+                        within_day_uncertainty_variance_kwh2=within*(m-1)/m,
+                        total_descriptive_sd_kwh=float(values.std(ddof=0)),
+                        mc_se_mean_fixed_days_kwh=np.sqrt(within/(k*m)))
+        for key, value in expected.items():
+            if not np.isclose(saved[key], value, rtol=1e-8, atol=1e-12):
+                raise ValueError(f'Nested statistic mismatch for {name} / {key}')
+        for sid in x.index:
+            day = saved['each_day'][sid]
+            if not np.allclose([day['mean'], day['sd_descriptive'], day['mc_se_mean']],
+                               [u[sid], np.sqrt(v[sid]), np.sqrt(v[sid]/m)],
+                               rtol=1e-8, atol=1e-10):
+                raise ValueError(f'Daily statistics mismatch for {name} / {sid}')
+
+
 def validate_tables(out, meta, split, stage, draws, run_dir=None):
     """Validate complete paired grids, energy identities and trace/summary agreement."""
     import numpy as np
@@ -208,6 +243,10 @@ def validate_tables(out, meta, split, stage, draws, run_dir=None):
     for _, block in daily.groupby(['scenario_id','draw']):
         if len(block[['weather_sha256','initial_tilt_deg','initial_azimuth_deg','diffuse_steps']].drop_duplicates()) != 1:
             raise ValueError('Controllers do not share the same weather realization and initial pose')
+    if (daily.weather_sha256.isna().any() or
+            not daily.weather_sha256.str.fullmatch('[0-9a-f]{64}').all() or
+            not np.isfinite(daily[['initial_tilt_deg','initial_azimuth_deg']].to_numpy(float)).all()):
+        raise ValueError('Invalid paired weather fingerprint or initial pose')
     if set(summary['methods']) != set(METHODS):
         raise ValueError('Unexpected controller registry')
     means = daily.groupby('method').net_kwh.mean()
@@ -218,6 +257,7 @@ def validate_tables(out, meta, split, stage, draws, run_dir=None):
     for method in METHODS[1:]:
         if not np.isclose((paired.sac-paired[method]).mean(),summary['paired_net_energy_differences']['sac_minus_'+method]['mean_net_kwh'],rtol=1e-9,atol=1e-10):
             raise ValueError('Paired summary mismatch')
+    _validate_nested_statistics(paired, summary)
     if set(trace.draw) != {0} or len(trace) != len(days)*len(METHODS)*CLOCK.horizon:
         raise ValueError('Draw-zero trace grid is incomplete')
     keys = ['scenario_id','method','step']

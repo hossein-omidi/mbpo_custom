@@ -138,7 +138,7 @@ def instrument_sac_training(model):
             if trace is None:
                 raise RuntimeError('SB3 SAC requested an action log-probability without a replay batch')
             trace['log_probs'].append(log_prob.detach())
-            if len(trace['log_probs']) == 2:
+            if len(trace['log_probs']) == 1:
                 with torch.no_grad():
                     _, log_std, _ = actor.get_action_dist_params(observations)
                 trace['actor_std'] = float(log_std.exp().mean().item())
@@ -179,13 +179,13 @@ def instrument_sac_training(model):
             'entropy', 'actor_std', 'q_mean', 'target_mean',
             'critic_grad_norm', 'actor_grad_norm')}
         for trace in traces:
-            # SB3 2.7.1 calls next-state action_log_prob first, then current-state
-            # action_log_prob for the actor loss. Keep these roles in the right order.
+            # SB3 2.7.1 calls current-state action_log_prob first, then next-state
+            # action_log_prob for the target. Keep these roles in the right order.
             if (len(trace['log_probs']) != 2 or trace['q'] is None
                     or trace['q_next'] is None or trace['actor_std'] is None
                     or not trace['critic_grad_norms'] or not trace['actor_grad_norms']):
                 raise RuntimeError('SB3 2.7.1 SAC.train diagnostic call-order contract changed')
-            next_log_prob, current_log_prob = trace['log_probs'][:2]
+            current_log_prob, next_log_prob = trace['log_probs'][:2]
             batch = trace['batch']
             discounts = getattr(batch, 'discounts', None)
             if discounts is None:

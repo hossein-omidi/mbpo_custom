@@ -133,5 +133,5 @@ def test_critic_daylight_filter_uses_physical_zenith_not_policy_index_six():
     agent = SimpleNamespace(model=SimpleNamespace(critic=ZeroCritic()), device="cpu")
     state = np.array([0.2, 0.1, 0.3, 0.5, 0.0, 0.2, 0.95], dtype=np.float32)
     action = np.zeros(2, dtype=np.float32)
-    assert critic_grid(agent, [(state, action, 0.2)])
-    assert critic_grid(agent, [(state, action, 0.8)]) == []
+    assert critic_grid(agent, [(state, action, 0.2, 45., 180., 5., 10.)])
+    assert critic_grid(agent, [(state, action, 0.8, 45., 180., 5., 10.)]) == []

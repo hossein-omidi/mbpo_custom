@@ -1,0 +1,231 @@
+"""Seed-0 validation audit. Run from the original repository. Only use --probe with your own trusted local checkpoint."""
+
+import argparse, json, hashlib, io, sys, zipfile, traceback
+from pathlib import Path
+import numpy as np
+import pandas as pd
+
+
+def read(p):
+    return json.loads(p.read_text())
+
+
+def sha(p):
+    with p.open("rb") as f:
+        return (
+            hashlib.file_digest(f, "sha256").hexdigest()
+            if hasattr(hashlib, "file_digest")
+            else hashlib.sha256(f.read()).hexdigest()
+        )
+
+
+def check(ok, msg):
+    if not ok:
+        raise ValueError(msg)
+
+
+def probe(root, r, v, t, meta, rows):
+    sys.path.insert(0, str(Path.cwd()))
+    import torch
+    from stable_baselines3 import SAC
+    from types import SimpleNamespace
+    from SAC_workspace.src.environment.environment import SACEnvironment
+    from SAC_workspace.src.config.config import load_config
+    from SB3_workspace.features import evaluation_environment
+    from SB3_workspace.env import observation_for_policy
+    from mbpo.env.baseline_contract import astronomical_action
+    from mbpo.audit_support import dataset_identity
+
+    torch.set_num_threads(1)
+    cfg = load_config(weather_uncertainty=read(root / "uncertainty_spec.json"))
+    check(
+        dataset_identity() == read(root / "experiment.json")["dataset_identity"],
+        "NSRDB identity differs",
+    )
+    p = r / "latest.pt"
+    check(sha(p) == meta["final_checkpoint_sha256"], "Checkpoint hash mismatch")
+    # PyTorch and SB3 deserialize code. Trusted local runs only.
+    state = torch.load(p, map_location="cpu", weights_only=False)
+    check(state["epoch"] == 20160 and state["seed"] == 0, "Wrong checkpoint")
+    archive = state["agent"]["native_zip"]
+    del state
+    model = SAC.load(io.BytesIO(archive), device="cpu", buffer_size=16)
+    model.policy.set_training_mode(False)
+    algo = read(r / "config.json")["algo"]
+    policy = SimpleNamespace(
+        observation_mode=algo["policy_observation_mode"],
+        policy_encoder=algo["policy_encoder"],
+    )
+    env = evaluation_environment(policy, SACEnvironment(cfg.eval_env))
+    daily = (
+        pd.read_csv(v / "daily_by_draw.csv")
+        .query("draw==0 and method=='sac'")
+        .set_index("scenario_id")
+    )
+    valid = set(read(r / "scenario_split.json")["validation_ids"])
+    try:
+        for sid, step in [
+            ("2019-04-27", 29),
+            ("2019-04-27", 34),
+            ("2019-05-15", 24),
+            ("2021-03-02", 90),
+            ("2020-12-16", 90),
+        ]:
+            check(sid in valid, "Validation only")
+            trace = t[(t.scenario_id == sid) & (t.method == "sac")].sort_values("step")
+            acts = trace[["action_tilt", "action_azimuth"]].to_numpy()
+            k = step - 1
+            for name in [
+                "actor",
+                "hold",
+                "tilt_up",
+                "tilt_down",
+                "sun_tilt",
+                "sun_both",
+                "stop_alias",
+            ]:
+                obs = env.reset(scenario_id=sid, realization_id=0)
+                u = env.unwrapped
+                check(
+                    u._weather_profile_sha256 == daily.loc[sid, "weather_sha256"],
+                    "Weather mismatch",
+                )
+                for a in acts[:k]:
+                    obs = env.step(a)[0]
+                x = observation_for_policy(policy, env, obs)
+                a = model.predict(x, deterministic=True)[0]
+                np.testing.assert_allclose(a, acts[k], rtol=0, atol=2e-5)
+                sun = astronomical_action(u)
+                act = dict(
+                    actor=a,
+                    hold=[0, 0],
+                    tilt_up=[1, a[1]],
+                    tilt_down=[-1, a[1]],
+                    sun_tilt=[sun[0], a[1]],
+                    sun_both=sun,
+                    stop_alias=[0, a[1]],
+                )[name]
+                if name == "stop_alias" and (u.tilt != 0 or a[0] >= 0):
+                    continue
+                act = np.asarray(act, dtype=np.float32)
+                with torch.no_grad():
+                    q1, q2 = model.critic(
+                        torch.as_tensor(x[None], dtype=torch.float32),
+                        torch.as_tensor(act[None]),
+                    )
+                result = dict(
+                    date=sid,
+                    step=step,
+                    command=name,
+                    tilt=u.tilt,
+                    azimuth=u.azimuth,
+                    dni=u._current_weather()["dni"],
+                    a_tilt=act[0],
+                    a_az=act[1],
+                    Q1_scaled=q1.item(),
+                    Q2_scaled=q2.item(),
+                )
+                obs, reward, done, _ = env.step(act)
+                result.update(
+                    next_tilt=u.tilt, next_azimuth=u.azimuth, first_Wh=1000 * reward
+                )
+                total = reward
+                while not done:
+                    x = observation_for_policy(policy, env, obs)
+                    obs, reward, done, _ = env.step(
+                        model.predict(x, deterministic=True)[0]
+                    )
+                    total += reward
+                if name == "actor":
+                    np.testing.assert_allclose(
+                        total, trace.net_kwh.iloc[k:].sum(), rtol=0, atol=2e-5
+                    )
+                rows.append(dict(result, remaining_Wh=1000 * total))
+            print("Probed", sid, step, flush=True)
+    finally:
+        env.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument(
+        "--probe",
+        action="store_true",
+        help="Load only your own trusted latest.pt and run deterministic alternative actions",
+    )
+    parser.add_argument("--out", type=Path, default=Path("pv20160_evidence.zip"))
+    args = parser.parse_args()
+    root = args.root.resolve()
+    r = root / "runs/sac_seed0"
+    v = root / "evaluations/validation/seed0"
+    check(not args.out.exists(), "Use a new --out filename")
+    check(root not in args.out.resolve().parents, "Write outside the experiment")
+    meta = read(r / "run_metadata.json")
+    check(
+        meta["final_epoch"] == 20160 and meta["training_status"] == "completed",
+        "Expected completed 20160",
+    )
+    check(
+        meta["final_checkpoint_sha256"]
+        == read(v / "summary.json")["checkpoint_sha256"],
+        "Evaluation mismatch",
+    )
+    for f, h in read(v / "manager_provenance.json")["files"].items():
+        check(Path(f).name == f and sha(v / f) == h, "Evaluation export mismatch")
+    t = pd.read_csv(v / "trajectories_draw0.csv")
+    check(
+        set(t.draw) == {0}
+        and set(t.scenario_id)
+        == set(read(r / "scenario_split.json")["validation_ids"]),
+        "Unexpected dates",
+    )
+    g = t.pivot(index=["scenario_id", "step"], columns="method", values="net_kwh")
+    z = t[t.method == "sac"].set_index(["scenario_id", "step"]).sort_index().copy()
+    z["loss_Wh"] = 1000 * (g.astronomical - g.sac)
+    z["rolling_hour_Wh"] = z.groupby(level=0).loss_Wh.transform(
+        lambda x: x.rolling(12).sum()
+    )
+    peak = z.loc[z.groupby(level=0).rolling_hour_Wh.idxmax().tolist()]
+    e = pd.read_csv(r / "periodic_evaluation/evaluations.csv")
+    check(
+        set(e.epoch) == set(range(50, 20161, 50)) | {20160} and len(e) == 404,
+        "Unexpected evaluation grid",
+    )
+    e["cycle"] = (e.epoch - 1) // 2520 + 1
+    cycles = e.groupby("cycle").mean_net_energy_kwh.agg(["size", "mean", "std", "max"])
+    print(cycles)
+    rows = []
+    error = None
+    if args.probe:
+        try:
+            probe(root, r, v, t, meta, rows)
+        except Exception:
+            error = traceback.format_exc().replace(str(Path.home()), "~")
+            print(error, file=sys.stderr)
+    with zipfile.ZipFile(args.out, "x", compression=zipfile.ZIP_DEFLATED) as out:
+        out.writestr("cycles_kWh.csv", cycles.to_csv())
+        out.writestr("worst_hour_end.csv", peak.to_csv())
+        out.writestr("draw0_sac.csv", z.to_csv())
+        out.writestr(
+            "status.json",
+            json.dumps(
+                dict(
+                    checkpoint=meta["final_checkpoint_sha256"],
+                    probe=args.probe,
+                    complete=error is None,
+                    rows=len(rows),
+                )
+            ),
+        )
+        if rows:
+            out.writestr("counterfactuals.csv", pd.DataFrame(rows).to_csv(index=False))
+        if error:
+            out.writestr("error.txt", error)
+    print("Created", args.out.resolve())
+    if error:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

@@ -108,6 +108,7 @@ def test_step_detects_stale_geometry():
 def test_config_and_manager_preserve_physics_and_schedule(monkeypatch,tmp_path):
     from SAC_workspace.src.config import config
     from PV_experiments import core
+    monkeypatch.setattr(config,'POLICY_ENCODER','mlp')
     monkeypatch.setattr(config,'POLICY_OBSERVATION_MODE',THERMAL6_GHI)
     old=config.load_config(require_data=False)
     monkeypatch.setattr(config,'POLICY_OBSERVATION_MODE',MODE)

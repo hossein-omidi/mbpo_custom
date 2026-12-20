@@ -200,7 +200,7 @@ def render_learning(cfg,seeds,root,out):
     fig,axes=plt.subplots(2,1,figsize=(9,7),sharex=True)
     for alg in ('sac','mbpo'):
         g=d[d.algorithm==alg].sort_values('env_steps');line(axes[0],g.env_steps.to_numpy(),g.mean_net_energy_kwh.to_numpy(),alg,g.sd_across_training_seed_means_kwh.to_numpy())
-    axes[0].axhline(target,color='k',ls='--',lw=.9,label='Predefined target');axes[0].legend();axes[0].set_ylabel('Mean validation net energy (kWh/day)')
+    axes[0].axhline(target,color='k',ls='--',lw=.9,label='Predefined target');axes[0].legend();axes[0].set_ylabel('Mean validation net energy (kWh/episode)')
     diff=diff.sort_values('env_steps');x=diff.env_steps.to_numpy();y=diff.mean_difference_net_energy_kwh.to_numpy();sd=diff.sd_across_paired_training_seed_means_kwh.to_numpy();axes[1].plot(x,y,color='#009E73');axes[1].fill_between(x,y-sd,y+sd,color='#009E73',alpha=.15);axes[1].axhline(0,color='k',ls='--',lw=.8);axes[1].set(xlabel='Real PV simulator transitions',ylabel='MBPO − SAC (kWh/day)')
     for ax in axes:style(ax)
     figs.save(fig,'L01_learning_efficiency','Which method learns a useful policy after fewer simulator interactions?','Mean ± sample SD of training-seed means on the same frozen validation days and realization 0. Paired difference formed before averaging.','learning_curve_descriptive_sd.csv and paired_difference_descriptive_sd.csv')
@@ -246,7 +246,7 @@ def render_sac_learning(cfg,seeds,root,out):
     a=np.stack(frames);mean=a.mean(axis=0);sd=a.std(axis=0,ddof=1) if len(seeds)>1 else None
     fig,ax=plt.subplots(figsize=(8,4.8));line(ax,grid,mean,'sac',sd)
     ax.axhline(ref[0,0],label='Fixed (draw 0)',ls=':',color='0.4');ax.axhline(ref[0,1],label='Astronomical (draw 0)',ls='--',color='0.2')
-    ax.set(xlabel='Real simulator transitions',ylabel='Mean validation net energy (kWh/day)');style(ax);ax.legend()
+    ax.set(xlabel='Real simulator transitions',ylabel='Mean validation net energy (kWh/episode)');style(ax);ax.legend()
     save_csv(out,'sac_validation_learning.csv',dict(env_steps=grid,mean_net_energy_kwh=mean,sd_seed_means_kwh=sd if sd is not None else np.full_like(mean,np.nan),fixed_net_kwh=np.full_like(mean,ref[0,0]),astronomical_net_kwh=np.full_like(mean,ref[0,1])))
     figs.save(fig,'L01_sac_validation_learning','Does the deterministic policy improve on the same held-out days?','Equal fixed validation days, realization zero; mean across training seeds, sample SD if multiple seeds. No test tuning or MBPO comparison.','periodic_evaluation/evaluations.csv and evaluation_references.csv');figs.finish();return sources
 

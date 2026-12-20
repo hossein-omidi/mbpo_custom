@@ -124,6 +124,220 @@ def test_dependency_manifest_identity_tracks_all_modern_environment_inputs(tmp_p
     assert before != after
 
 
+def test_recovery_replaces_impossible_training_timer_with_logged_lower_bound():
+    from PV_experiments.recover_sac_finalization import _reconciled_training_time
+
+    history = [
+        {"episode_seconds": "4.5"},
+        {"episode_seconds": "5.5"},
+    ]
+    evaluations = [{"evaluation_seconds": "2.0"}]
+    duration, source, original, reconciliation = _reconciled_training_time(
+        {"training_loop_seconds": 8.686195731},
+        history,
+        evaluations,
+    )
+
+    assert duration == pytest.approx(12.0)
+    assert original == pytest.approx(8.686195731)
+    assert "lower bound" in source
+    assert "shorter than the committed-duration lower bound" in source
+    assert reconciliation["missing_evaluation_duration_rows"] == 0
+
+
+def test_recovery_keeps_consistent_original_training_timer():
+    from PV_experiments.recover_sac_finalization import _reconciled_training_time
+
+    duration, source, original, _ = _reconciled_training_time(
+        {
+            "training_loop_seconds": 20.0,
+            "training_timing_source": "sum_of_measured_training_sessions",
+            "training_timing_complete": True,
+            "cumulative_training_seconds": 20.0, "final_epoch": 2,
+            "training_sessions": [dict(starting_epoch=0, final_epoch=2,
+                                       training_session_seconds=20.0, status="completed")],
+        },
+        [{"episode_seconds": "4.5"}, {"episode_seconds": "5.5"}],
+        [{"evaluation_seconds": "2.0"}],
+    )
+
+    assert duration == 20.0
+    assert original == 20.0
+    assert source == "complete_measured_training_session_sum_meets_logged_duration_lower_bound"
+
+
+def test_recovery_does_not_trust_large_unverified_legacy_timer():
+    from PV_experiments.recover_sac_finalization import _reconciled_training_time
+
+    duration, source, original, _ = _reconciled_training_time(
+        {"training_loop_seconds": 500.0},
+        [{"episode_seconds": "4.5"}, {"episode_seconds": "5.5"}],
+        [{"evaluation_seconds": "2.0"}],
+    )
+
+    assert duration == pytest.approx(12.0)
+    assert original == 500.0
+    assert "unverified legacy timer" in source
+
+
+def test_recovery_rejects_missing_or_invalid_episode_timing():
+    from PV_experiments.recover_sac_finalization import _reconciled_training_time
+
+    with pytest.raises(RuntimeError, match="training-time lower bound"):
+        _reconciled_training_time(
+            {"training_loop_seconds": 20.0},
+            [{"episode_seconds": ""}],
+            [],
+        )
+
+
+def test_recovery_labels_missing_evaluation_durations_and_keeps_lower_bound():
+    from PV_experiments.recover_sac_finalization import _reconciled_training_time
+
+    duration, source, _, reconciliation = _reconciled_training_time(
+        {"training_loop_seconds": 20.0},
+        [{"episode_seconds": "4.0"}],
+        [{"evaluation_seconds": ""}, {"evaluation_seconds": "2.0"}],
+    )
+
+    assert duration == pytest.approx(6.0)
+    assert "omits 1 missing evaluation durations" in source
+    assert reconciliation["missing_evaluation_duration_rows"] == 1
+
+
+def test_recovery_preserves_reconstructed_timing_provenance():
+    from PV_experiments.recover_sac_finalization import _reconciled_training_time
+
+    source = (
+        "sum_of_committed_episode_and_periodic_evaluation_seconds; "
+        "excludes unlogged orchestration/checkpoint overhead; "
+        "original timer inconsistent with logged-duration lower bound"
+    )
+    duration, recovered_source, original, reconciliation = _reconciled_training_time(
+        {
+            "training_loop_seconds": 12.0,
+            "training_loop_seconds_source": source,
+            "original_training_loop_seconds_before_recovery": 8.686,
+        },
+        [{"episode_seconds": "4.5"}, {"episode_seconds": "5.5"}],
+        [{"evaluation_seconds": "2.0"}],
+    )
+
+    assert duration == 12.0
+    assert recovered_source == source
+    assert original == 8.686
+    assert reconciliation["recovered_seconds_preserved"] == 12.0
+
+
+def test_training_metadata_accumulates_measured_sessions(tmp_path):
+    import json
+    from SAC_workspace.src.training.experiment_protocol import (
+        finish_run_metadata,
+        start_training_session,
+    )
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    metadata_path = run_dir / "run_metadata.json"
+    metadata_path.write_text(json.dumps({"training_status": "in_progress"}))
+
+    start_training_session(run_dir, starting_epoch=0)
+    finish_run_metadata(
+        run_dir, final_epoch=10, env_steps=100, training_seconds=5.0, status="paused"
+    )
+    start_training_session(run_dir, starting_epoch=10)
+    finish_run_metadata(
+        run_dir, final_epoch=20, env_steps=200, training_seconds=2.5, status="completed"
+    )
+
+    metadata = json.loads(metadata_path.read_text())
+    assert metadata["training_session_seconds"] == 2.5
+    assert metadata["cumulative_training_seconds"] == 7.5
+    assert metadata["training_loop_seconds"] == 7.5
+    assert metadata["training_timing_source"] == "sum_of_measured_training_sessions"
+    assert metadata["training_timing_complete"] is True
+    assert [row["starting_epoch"] for row in metadata["training_sessions"]] == [0, 10]
+
+
+def test_legacy_resume_marks_cumulative_timing_incomplete(tmp_path):
+    import json
+    from SAC_workspace.src.training.experiment_protocol import (
+        finish_run_metadata,
+        start_training_session,
+    )
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    metadata_path = run_dir / "run_metadata.json"
+    metadata_path.write_text(json.dumps({
+        "training_status": "failed",
+        "final_epoch": 10,
+        "training_loop_seconds": 8.6,
+    }))
+
+    start_training_session(run_dir, starting_epoch=10)
+    finish_run_metadata(
+        run_dir, final_epoch=20, env_steps=200, training_seconds=5.0, status="paused"
+    )
+
+    metadata = json.loads(metadata_path.read_text())
+    assert metadata["legacy_training_loop_seconds_before_session_ledger"] == 8.6
+    assert metadata["cumulative_training_seconds"] == 5.0
+    assert metadata["training_timing_complete"] is False
+
+
+def test_unclosed_training_session_marks_timing_incomplete(tmp_path):
+    import json
+    from SAC_workspace.src.training.experiment_protocol import (
+        finish_run_metadata,
+        start_training_session,
+    )
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    metadata_path = run_dir / "run_metadata.json"
+    metadata_path.write_text(json.dumps({"training_status": "in_progress"}))
+
+    start_training_session(run_dir, starting_epoch=0)
+    start_training_session(run_dir, starting_epoch=0)
+    finish_run_metadata(
+        run_dir, final_epoch=1, env_steps=10, training_seconds=2.0, status="failed"
+    )
+
+    metadata = json.loads(metadata_path.read_text())
+    assert metadata["unaccounted_training_sessions"] == 1
+    assert metadata["training_timing_complete"] is False
+
+
+def test_recovery_does_not_record_reconstructed_time_as_a_measured_session(tmp_path):
+    import json
+    from SAC_workspace.src.training.experiment_protocol import (
+        finish_run_metadata,
+        start_training_session,
+    )
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    metadata_path = run_dir / "run_metadata.json"
+    metadata_path.write_text(json.dumps({"training_status": "in_progress"}))
+    start_training_session(run_dir, starting_epoch=0)
+
+    finish_run_metadata(
+        run_dir,
+        final_epoch=10,
+        env_steps=100,
+        training_seconds=12.0,
+        status="completed",
+        record_training_session=False,
+    )
+
+    metadata = json.loads(metadata_path.read_text())
+    assert "training_sessions" not in metadata
+    assert metadata["training_loop_seconds"] == 12.0
+    assert metadata["unaccounted_training_sessions"] == 1
+    assert metadata["training_timing_complete"] is False
+
+
 def test_dynamics_ensemble_checkpoint_restores_networks_optimizers_and_rng():
     from MBPO_workspace.src.dynamics import DynamicsEnsemble
 

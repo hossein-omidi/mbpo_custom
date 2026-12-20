@@ -194,13 +194,10 @@ def run_native_episode(owner, mbpo):
     # Native collect_rollouts, replay.sample, train, action sampling, and reset.
     # Episode-sized chunks preserve the existing post-update transaction and
     # final-checkpoint protocol. Constant LR: no per-chunk schedule distortion.
-    if mbpo:
+    # Both replay backends use SB3 SAC and enforce the same per-update diagnostics.
+    with instrument_sac_training(model):
         model.learn(total_timesteps=horizon, reset_num_timesteps=False,
                     callback=callback, progress_bar=False)
-    else:
-        with instrument_sac_training(model):
-            model.learn(total_timesteps=horizon, reset_num_timesteps=False,
-                        callback=callback, progress_bar=False)
     owner.env_steps = int(model.num_timesteps)
     update_delta = owner.agent.updates-before_updates
     if owner.env_steps != before_steps+horizon or len(callback.infos) != horizon or not callback.done or update_delta != expected_updates:

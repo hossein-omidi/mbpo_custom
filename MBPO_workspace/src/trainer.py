@@ -28,7 +28,8 @@ from MBPO_workspace.src.dynamics import DynamicsEnsemble,StructuredFakeEnv
 from MBPO_workspace.src.ensemble_tools import calibration_ready, calibration_counts, model_acceptance_passes
 from SAC_workspace.src.training.experiment_protocol import (
     PeriodicEvaluator, build_scenario_protocol, persist_scenario_protocol,
-    prepare_run_metadata, finish_run_metadata, canonical_json_sha256,
+    prepare_run_metadata, start_training_session, finish_run_metadata,
+    canonical_json_sha256,
 )
 
 
@@ -357,7 +358,6 @@ class MBPOTrainer:
         target = self.cfg.sac.algo['epochs'] if epochs is None else int(epochs)
         if target < self.epoch:
             raise ValueError('Cannot train backwards')
-        started = time.perf_counter()
         completed = False
         eval_interval = int(self.cfg.sac.protocol['evaluation_interval_episodes'])
         checkpoint_interval = int(self.cfg.sac.algo['checkpoint_interval'])
@@ -365,6 +365,8 @@ class MBPOTrainer:
             if not self.epoch < pause_after < target or pause_after % eval_interval or pause_after % checkpoint_interval:
                 raise ValueError('Pause must be a future scheduled checkpoint and evaluation boundary before the final epoch')
         paused = False
+        start_training_session(self.outdir, starting_epoch=self.epoch)
+        started = time.perf_counter()
         try:
             if (self.epoch > 0 and (self.epoch % eval_interval == 0 or self.epoch == target)
                     and not self.evaluator.has_evaluation(epoch=self.epoch, env_steps=self.env_steps)):
@@ -391,10 +393,12 @@ class MBPOTrainer:
             paused = pause_after is not None and self.epoch == pause_after
             completed = not paused
         finally:
-            finish_run_metadata(self.outdir, final_epoch=self.epoch, env_steps=self.env_steps,
-                                training_seconds=time.perf_counter() - started,
-                                status='completed' if completed else ('paused' if paused else 'failed'))
-            self.env.close()
-            if self.eval_env is not None:
-                self.eval_env.close()
+            try:
+                finish_run_metadata(self.outdir, final_epoch=self.epoch, env_steps=self.env_steps,
+                                    training_seconds=time.perf_counter() - started,
+                                    status='completed' if completed else ('paused' if paused else 'failed'))
+            finally:
+                self.env.close()
+                if self.eval_env is not None:
+                    self.eval_env.close()
 

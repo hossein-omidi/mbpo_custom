@@ -68,6 +68,7 @@ def test_native_replay_terminal_and_cross_mode_rejection():
 
 def test_config_is_observation_only(monkeypatch):
     from SAC_workspace.src.config import config
+    monkeypatch.setattr(config,'POLICY_ENCODER','mlp')
     monkeypatch.setattr(config,'POLICY_OBSERVATION_MODE',THERMAL6_GHI)
     base=config.load_config(require_data=False)
     monkeypatch.setattr(config,'POLICY_OBSERVATION_MODE',THERMAL6_DIFFUSE)

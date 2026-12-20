@@ -58,17 +58,23 @@ def test_stage6_pause_is_not_a_completed_or_shortened_experiment(monkeypatch,tmp
         from MBPO_workspace.src import trainer as module
         cls=module.MBPOTrainer
     events=[]
+    (tmp_path / "run_metadata.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(module,'finish_run_metadata',lambda *a,**kw: events.append(('finish',kw['final_epoch'],kw['status'])))
     reference=SimpleNamespace(algo={'epochs':4,'checkpoint_interval':2,'batch_size':4},protocol={'evaluation_interval_episodes':2})
     owner=SimpleNamespace(cfg=reference if algorithm=='sac' else SimpleNamespace(sac=reference),
                           epoch=0,env_steps=0,outdir=tmp_path,
                           agent=SimpleNamespace(updates=0),
                           env=SimpleNamespace(close=lambda:None),eval_env=None)
+    # Use the real trainer's methods alongside the numerical loop fixture.
+    if algorithm == 'sac':
+        trainer = cls.__new__(cls)
+        trainer.__dict__.update(vars(owner))
+        owner = trainer
     completed_evaluations=set()
     def evaluate(agent,*,epoch,env_steps,updates):
         completed_evaluations.add(epoch);events.append(('evaluate',epoch))
         return dict(mean_net_energy_kwh=.09,n_scenarios=1,evaluation_seconds=.1)
-    owner.evaluator=SimpleNamespace(evaluate=evaluate,has_evaluation=lambda *,epoch,env_steps:epoch in completed_evaluations)
+    owner.evaluator=SimpleNamespace(eval_dir=tmp_path/"periodic_evaluation",evaluate=evaluate,has_evaluation=lambda *,epoch,env_steps:epoch in completed_evaluations)
     def train_episode():
         owner.epoch+=1;owner.env_steps+=2;owner.agent.updates+=2
         events.append(('train',owner.epoch))

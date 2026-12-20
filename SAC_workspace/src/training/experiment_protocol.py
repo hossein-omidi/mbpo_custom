@@ -468,12 +468,104 @@ def prepare_run_metadata(
     return metadata
 
 
+def verified_session_total(meta, final_epoch):
+    """Return a measured total only for a contiguous, independently summed ledger."""
+    rows = meta.get("training_sessions")
+    if (not isinstance(rows, list) or not rows
+            or meta.get("training_timing_source") != "sum_of_measured_training_sessions"
+            or meta.get("training_timing_complete") is not True
+            or meta.get("active_training_session") is not None
+            or meta.get("unaccounted_training_sessions", 0)):
+        return None
+    elapsed, cursor = 0., 0
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        start, end = row.get("starting_epoch"), row.get("final_epoch")
+        seconds = row.get("training_session_seconds")
+        if (type(start) is not int or type(end) is not int or start != cursor
+                or end < start or row.get("status") not in ("completed", "paused", "failed")
+                or type(seconds) not in (int, float) or not np.isfinite(seconds) or seconds < 0):
+            return None
+        elapsed += seconds
+        cursor = end
+    if cursor != final_epoch or meta.get("final_epoch") != cursor or not np.isfinite(elapsed):
+        return None
+    for field in ("training_loop_seconds", "cumulative_training_seconds"):
+        value = meta.get(field)
+        if type(value) not in (int, float) or not np.isclose(value, elapsed, rtol=1e-12, atol=1e-8):
+            return None
+    return elapsed
+
+
+def start_training_session(run_dir: str | Path, *, starting_epoch: int) -> None:
+    path = Path(run_dir) / "run_metadata.json"
+    if not path.is_file():
+        raise FileNotFoundError(f"Training metadata is required before starting a session: {path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("active_training_session") is not None:
+        data["training_timing_complete"] = False
+        data["unaccounted_training_sessions"] = (
+            int(data.get("unaccounted_training_sessions", 0)) + 1
+        )
+    if "training_timing_complete" not in data:
+        prior_run = data.get("final_epoch") is not None
+        data["training_timing_complete"] = not prior_run
+        if prior_run and data.get("training_loop_seconds") is not None:
+            data["legacy_training_loop_seconds_before_session_ledger"] = data[
+                "training_loop_seconds"
+            ]
+    if (starting_epoch or data.get("training_sessions")) and verified_session_total(data, starting_epoch) is None:
+        data["training_timing_complete"] = False
+    if data.get("training_status") == "completed" and data.get("final_epoch") == starting_epoch:
+        former = data.setdefault("former_final_epochs", [])
+        if starting_epoch not in former:
+            former.append(starting_epoch)
+    data["training_status"] = "in_progress"
+    for key in ("training_output_sha256", "final_checkpoint_sha256", "finished_utc"):
+        data.pop(key, None)
+    data["active_training_session"] = {
+        "starting_epoch": int(starting_epoch),
+        "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    write_json_atomic(path, data)
+
+
 def finish_run_metadata(run_dir: str | Path, *, final_epoch: int, env_steps: int,
-                        training_seconds: float, status: str = "completed") -> None:
+                        training_seconds: float, status: str = "completed",
+                        record_training_session: bool = True) -> None:
     path = Path(run_dir) / "run_metadata.json"
     if not path.is_file():
         return
     data = json.loads(path.read_text(encoding="utf-8"))
+    if not np.isfinite(training_seconds) or training_seconds < 0:
+        raise ValueError("Invalid training duration")
+    active_session = data.pop("active_training_session", None)
+    if active_session is not None and not record_training_session:
+        data["training_timing_complete"] = False
+        data["unaccounted_training_sessions"] = (
+            int(data.get("unaccounted_training_sessions", 0)) + 1
+        )
+        active_session = None
+    if active_session is not None:
+        sessions = data.setdefault("training_sessions", [])
+        if not isinstance(sessions, list):
+            raise ValueError("Training-session timing ledger must be a list.")
+        sessions.append({
+            "starting_epoch": int(active_session["starting_epoch"]),
+            "final_epoch": int(final_epoch),
+            "training_session_seconds": float(training_seconds),
+            "status": str(status),
+            "started_utc": active_session["started_utc"],
+            "finished_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        })
+        data["training_session_seconds"] = float(training_seconds)
+        data["cumulative_training_seconds"] = float(sum(
+            float(session["training_session_seconds"]) for session in sessions
+        ))
+        data["training_timing_source"] = "sum_of_measured_training_sessions"
+        training_seconds = data["cumulative_training_seconds"]
+        data["training_loop_seconds_source"] = data["training_timing_source"]
     data.update({"training_status": status, "final_epoch": int(final_epoch),
                  "final_env_steps": int(env_steps),
                  "training_loop_seconds": float(training_seconds),
@@ -481,10 +573,20 @@ def finish_run_metadata(run_dir: str | Path, *, final_epoch: int, env_steps: int
     if status == 'completed' and (Path(run_dir)/'training_identity.json').is_file():
         from mbpo.audit_support import sha_file
         from mbpo.audit_release import completed_training_files, check_final_checkpoint
-        check_final_checkpoint(run_dir,data)
-        data['training_output_sha256']=completed_training_files(run_dir,data)
-        data['final_checkpoint_sha256']=sha_file(Path(run_dir)/'latest.pt')
-        data['training_identity_sha256']=sha_file(Path(run_dir)/'training_identity.json')
+        try:
+            check_final_checkpoint(run_dir, data)
+            inventory = completed_training_files(run_dir, data)
+            checkpoint_hash = sha_file(Path(run_dir) / 'latest.pt')
+            identity_hash = sha_file(Path(run_dir) / 'training_identity.json')
+        except Exception:
+            if record_training_session:
+                data['training_status'] = 'failed'
+                if active_session is not None:
+                    sessions[-1]['status'] = 'failed'
+                write_json_atomic(path, data)
+            raise
+        data.update(training_output_sha256=inventory, final_checkpoint_sha256=checkpoint_hash,
+                    training_identity_sha256=identity_hash)
     write_json_atomic(path, data)
 
 

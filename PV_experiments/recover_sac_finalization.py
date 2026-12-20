@@ -623,6 +623,122 @@ def _diagnose(run_dir: Path, meta: dict, checkpoint, history, final_epoch: int):
     return report
 
 
+def _reconciled_training_time(meta, history, evaluations, off_schedule_records=()):
+    """Reconcile a wall-clock timer against durations retained in the run logs."""
+    missing_episode_durations = 0
+    missing_evaluation_durations = 0
+    try:
+        episode_seconds = []
+        for row in history:
+            value = row.get("episode_seconds")
+            if value in (None, ""):
+                missing_episode_durations += 1
+            else:
+                episode_seconds.append(float(value))
+        evaluation_seconds = []
+        for row in evaluations:
+            value = row.get("evaluation_seconds")
+            if value in (None, ""):
+                missing_evaluation_durations += 1
+            else:
+                evaluation_seconds.append(float(value))
+        evaluation_seconds.extend(
+            float(row["evaluation_seconds"]) for row in off_schedule_records
+        )
+    except (TypeError, ValueError, KeyError) as exc:
+        raise RuntimeError(
+            "Cannot reconstruct a defensible training-time lower bound from committed logs."
+        ) from exc
+    logged_times = np.asarray(episode_seconds + evaluation_seconds, dtype=float)
+    if (
+        len(episode_seconds) != len(history)
+        or not np.isfinite(logged_times).all()
+        or np.any(logged_times < 0)
+    ):
+        raise RuntimeError(
+            "Cannot reconstruct a defensible training-time lower bound from committed logs."
+        )
+    lower_bound = float(sum(episode_seconds) + sum(evaluation_seconds))
+    if not np.isfinite(lower_bound):
+        raise RuntimeError(
+            "Cannot reconstruct a defensible training-time lower bound from committed logs."
+        )
+
+    reconciliation = {
+        "committed_episode_rows": len(history),
+        "episode_durations_included": len(episode_seconds),
+        "missing_episode_duration_rows": missing_episode_durations,
+        "periodic_evaluation_rows": len(evaluations),
+        "evaluation_durations_included": len(evaluation_seconds) - len(off_schedule_records),
+        "missing_evaluation_duration_rows": missing_evaluation_durations,
+        "off_schedule_evaluation_durations_included": len(off_schedule_records),
+        "logged_duration_lower_bound_seconds": lower_bound,
+    }
+
+    original = meta.get(
+        "original_training_loop_seconds_before_recovery",
+        meta.get("training_loop_seconds"),
+    )
+    prior_source = str(meta.get("training_loop_seconds_source", ""))
+    prior_recovered = (
+        "sum_of_committed_episode_and_periodic_evaluation_seconds" in prior_source
+    )
+    if prior_recovered:
+        recovered_seconds = meta.get("training_loop_seconds")
+        try:
+            recovered_seconds = float(recovered_seconds)
+        except (TypeError, ValueError):
+            recovered_seconds = lower_bound
+        if not np.isfinite(recovered_seconds):
+            recovered_seconds = lower_bound
+        recovered_seconds = max(recovered_seconds, lower_bound)
+        reconciliation["recovered_seconds_preserved"] = recovered_seconds
+        return (
+            recovered_seconds,
+            prior_source,
+            original,
+            reconciliation,
+        )
+
+    try:
+        original_seconds = float(meta.get("training_loop_seconds"))
+    except (TypeError, ValueError):
+        original_seconds = float("nan")
+    from SAC_workspace.src.training.experiment_protocol import verified_session_total
+    measured_session_sum = verified_session_total(meta, len(history)) is not None
+    if (
+        measured_session_sum
+        and not missing_episode_durations
+        and not missing_evaluation_durations
+        and np.isfinite(original_seconds)
+        and original_seconds >= lower_bound
+    ):
+        return (
+            original_seconds,
+            "complete_measured_training_session_sum_meets_logged_duration_lower_bound",
+            original,
+            reconciliation,
+        )
+
+    source = (
+        "sum_of_committed_episode_and_periodic_evaluation_seconds; "
+        "excludes unlogged orchestration/checkpoint overhead"
+    )
+    if missing_evaluation_durations:
+        source += f"; lower bound omits {missing_evaluation_durations} missing evaluation durations"
+    if off_schedule_records:
+        source += "; includes authenticated off-schedule evaluation durations"
+    if original is not None:
+        if measured_session_sum and np.isfinite(original_seconds) and original_seconds < lower_bound:
+            source += "; measured session sum inconsistent with logged-duration lower bound"
+        elif np.isfinite(original_seconds) and original_seconds < lower_bound:
+            source += "; original timer is shorter than the committed-duration lower bound"
+        else:
+            source += "; unverified legacy timer not accepted as cumulative session accounting"
+    reconciliation["original_timer_seconds"] = original
+    return lower_bound, source, original, reconciliation
+
+
 def _build_evaluator(run_dir, meta, cfg, protocol, train_env, eval_env):
     from SB3_workspace.workflow import attach_native
     from SAC_workspace.src.training.experiment_protocol import PeriodicEvaluator
@@ -816,6 +932,7 @@ def _repair(run_dir: Path, meta: dict, checkpoint, history, final_epoch: int,
     from mbpo.audit_support import sha_file
     from SAC_workspace.src.training.experiment_protocol import finish_run_metadata
 
+    recovery_started = time.perf_counter()
     temp_meta = dict(meta)
     temp_meta["final_epoch"] = int(final_epoch)
     temp_meta["final_env_steps"] = int(final_steps)
@@ -973,44 +1090,25 @@ def _repair(run_dir: Path, meta: dict, checkpoint, history, final_epoch: int,
         if not training_files:
             raise RuntimeError("Training artifact audit returned an empty inventory.")
 
-        # Use committed timing components if the original wall-clock timer was
-        # not persisted. This is a lower bound; it is explicitly labelled as such.
-        if (
-            meta.get("training_status") == "completed"
-            and meta.get("training_loop_seconds") is not None
-        ):
-            training_seconds = float(meta["training_loop_seconds"])
-            timing_source = "original_training_loop_timer"
-        else:
-            episode_seconds = [
-                float(row["episode_seconds"])
-                for row in history
-                if row.get("episode_seconds") not in (None, "")
-            ]
-            eval_seconds = [
-                float(row["evaluation_seconds"])
-                for row in _rows(evaluator.eval_dir / "evaluations.csv")
-                if row.get("evaluation_seconds") not in (None, "")
-            ]
-            logged_times = np.asarray(episode_seconds + eval_seconds, dtype=float)
-            if (
-                len(episode_seconds) != len(history)
-                or not np.isfinite(logged_times).all()
-                or np.any(logged_times < 0)
-            ):
-                raise RuntimeError(
-                    "Cannot reconstruct a defensible training-time lower bound from committed logs."
-                )
-            training_seconds = float(sum(episode_seconds) + sum(eval_seconds))
-            timing_source = (
-                "sum_of_committed_episode_and_periodic_evaluation_seconds; "
-                "excludes unlogged orchestration/checkpoint overhead"
+        # Restored evaluations belong to recovery, never to the training clock.
+        training_evaluations = _rows(evaluator.eval_dir / "evaluations.csv")
+        restored_epochs = set(repaired_epochs) | set(meta.get("reconstructed_evaluation_epochs", []))
+        for row in training_evaluations:
+            if int(row["epoch"]) in restored_epochs:
+                row["evaluation_seconds"] = None
+        (
+            training_seconds,
+            timing_source,
+            original_training_seconds,
+            timing_reconciliation,
+        ) = (
+            _reconciled_training_time(
+                meta,
+                history,
+                training_evaluations,
+                off_schedule_records,
             )
-            if off_schedule_records:
-                training_seconds += sum(
-                    float(row["evaluation_seconds"]) for row in off_schedule_records
-                )
-                timing_source += "; includes authenticated off-schedule evaluation durations"
+        )
 
         finish_run_metadata(
             run_dir,
@@ -1018,17 +1116,26 @@ def _repair(run_dir: Path, meta: dict, checkpoint, history, final_epoch: int,
             env_steps=final_steps,
             training_seconds=training_seconds,
             status="completed",
+            record_training_session=False,
         )
         sealed = _json(run_dir / "run_metadata.json")
         sealed["finalization_recovered"] = True
         sealed["finalization_recovery_script_sha256"] = sha_file(Path(__file__))
         sealed["finalization_recovery_utc"] = datetime.now(timezone.utc).isoformat()
         sealed["finalization_recovery_original_status"] = meta.get("training_status")
+        if original_training_seconds is not None:
+            sealed["original_training_loop_seconds_before_recovery"] = (
+                original_training_seconds
+            )
         sealed["finalization_recovery_method"] = (
             "authenticated_per_epoch_actor_snapshots_and_original_periodic_evaluator"
         )
+        if not timing_source.startswith("complete_measured_"):
+            sealed["training_timing_complete"] = False
         sealed["training_loop_seconds_source"] = timing_source
-        sealed["reconstructed_evaluation_epochs"] = repaired_epochs
+        sealed["training_timing_reconciliation"] = timing_reconciliation
+        sealed["reconstructed_evaluation_epochs"] = sorted(restored_epochs)
+        sealed["recovery_seconds_before_metadata_write"] = time.perf_counter() - recovery_started
         sealed["quarantined_off_schedule_evaluation_epochs"] = unexpected_epochs
         sealed["quarantined_off_schedule_evaluation_records"] = off_schedule_records
         sealed["quarantined_off_schedule_evaluation_backup"] = (
