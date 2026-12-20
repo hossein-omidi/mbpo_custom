@@ -1,10 +1,10 @@
 # Integrated diagnostics for experiment/v2
 
-Base commit 4fd21750ae9dad1d39ed9b1288a85f16c1a94688, CPU SB3 2.7.1. Run from the repository root in the project environment. The working directory name is unrestricted.
+Base commit 36b33953adedac83cd036abfbdca76073bdc63e0, CPU SB3 2.7.1. Run from the repository root in the project environment. The working directory name is unrestricted.
 
 ## Before training
 
-This patch replaces the timing and logging patches. Apply it once to their original base. Use the dev worktree for new runs with fresh output identifiers. Training source hashes change. Keep any existing run, checkpoint and its original worktree together. Do not disable the identity checks or use the patched worktree to resume an earlier unpatched run.
+The base already includes timing and logging changes. Apply the motion critic update only once. Use the dev worktree for new runs with fresh output identifiers. Training source hashes change. Keep any existing run, checkpoint and its original worktree together. Do not disable the identity checks or use the patched worktree to resume an earlier unpatched run.
 
 Run the offline checks from the workspace root.
 
@@ -42,3 +42,18 @@ python -m PV_experiments.diagnostics.headroom "$RUN" "$PWD/headroom_validation.c
 - No reward, policy inputs, GRU shape, actuator mapping, tracker baseline, optimizer or training budget changes. No retraining or dataset downloads occur during patch application.
 
 To undo an uncommitted application, use git apply --reverse --check followed by git apply --reverse with the original patch path. Preserve any later edits first.
+
+## Weather GRU motion critic experiment
+
+This revision changes the online and target SAC critics for the standalone weather GRU. Start a new experiment name and a fresh replay buffer. Earlier GRU critics are incompatible with this loader. Keep earlier experiment sources with their archives.
+
+At a given boundary, let p be the current mechanical pose, L and U the physical stops, s the positive maximum change per decision and a the normalized command. Each critic sees clip(a, (L-p)/s, (U-p)/s), computed from the latest frame and the plant scales. Replay stores the requested command. SAC entropy, alpha adaptation and tanh log probabilities remain in command space. This is valid while equal executed motion gives identical dynamics and rewards. Revisit the mapping if you introduce commanded-effort penalties, backlash or command memory. Normalized observations have float32 precision.
+
+Compare with the previous integrated source on matched training seeds, dates, weather draws and episode budgets. Track net Wh, morning losses, stop occupancy, ineffective outward commands and within-state critic differences. Interior actions retain identity gradients. Fully clipped directions have zero Q gradient, so measure recovery from stops. The change removes representational differences for equivalent motions. Energy improvements are an experiment.
+
+
+## Evidence archive
+
+Run `python pv20160.py "$RUN" --seed 0 --out ../motion_evidence.zip` from the training worktree after full validation. RUN is the managed experiment root. The historical script name is retained for compatibility. It now reads the completed epoch, schedule, horizon and training block length from the selected run. The last cycle may be partial. The summary is based on checkpoint scores on draw zero. Its standard deviation describes fluctuations across checkpoints.
+
+Add `--probe` only for a trusted local checkpoint with the matching source, NSRDB catalog and the original validation dates. The five diagnostic choices remain fixed to reproduce the earlier investigation. They are offline comparisons and never enter learning. Q-values are in scaled soft-return units. The observed deterministic returns are in Wh. Use a different output filename for every run.

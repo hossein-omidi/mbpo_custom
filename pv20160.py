@@ -1,4 +1,4 @@
-"""Seed-0 validation audit. Run from the original repository. Only use --probe with your own trusted local checkpoint."""
+"""Validation audit. Run from the repository used for training. Only use --probe with your own trusted local checkpoint."""
 
 import argparse, json, hashlib, io, sys, zipfile, traceback
 from pathlib import Path
@@ -43,10 +43,16 @@ def probe(root, r, v, t, meta, rows):
         "NSRDB identity differs",
     )
     p = r / "latest.pt"
-    check(sha(p) == meta["final_checkpoint_sha256"], "Checkpoint hash mismatch")
-    # PyTorch and SB3 deserialize code. Trusted local runs only.
-    state = torch.load(p, map_location="cpu", weights_only=False)
-    check(state["epoch"] == 20160 and state["seed"] == 0, "Wrong checkpoint")
+    # Trusted local checkpoints only. Reuse the same identity checks as evaluation.
+    from mbpo.audit_release import load_verified_checkpoint
+
+    state, _ = load_verified_checkpoint(
+        p,
+        "sac",
+        expected_seed=meta["seed"],
+        expected_epoch=meta["final_epoch"],
+        expected_sha=meta["final_checkpoint_sha256"],
+    )
     archive = state["agent"]["native_zip"]
     del state
     model = SAC.load(io.BytesIO(archive), device="cpu", buffer_size=16)
@@ -146,9 +152,34 @@ def probe(root, r, v, t, meta, rows):
         env.close()
 
 
+def cycle_statistics(e, meta, split):
+    from SAC_workspace.src.training.experiment_protocol import DayBlockSchedule
+
+    end = meta["final_epoch"]
+    interval = split["evaluation_interval_episodes"]
+    check(
+        interval > 0 and interval == meta["evaluation_interval_episodes"],
+        "Cadence mismatch",
+    )
+    expected = sorted(set(range(interval, end + 1, interval)) | {end})
+    check(
+        sorted(e.epoch.tolist()) == expected
+        and (e.seed == meta["seed"]).all()
+        and (e.algorithm == "sac").all()
+        and (e.env_steps == e.epoch * meta["horizon"]).all()
+        and np.isfinite(e.mean_net_energy_kwh).all(),
+        "Unexpected evaluation grid",
+    )
+    schedule = DayBlockSchedule(split, meta["seed"])
+    length = len(schedule.anchor_ids) * (schedule.focus + schedule.rehearsal)
+    cycles = ((e.epoch - 1) // length + 1).rename("cycle")
+    return e.groupby(cycles).mean_net_energy_kwh.agg(["size", "mean", "std", "max"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
+    parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
         "--probe",
         action="store_true",
@@ -157,27 +188,43 @@ def main():
     parser.add_argument("--out", type=Path, default=Path("pv20160_evidence.zip"))
     args = parser.parse_args()
     root = args.root.resolve()
-    r = root / "runs/sac_seed0"
-    v = root / "evaluations/validation/seed0"
+    r = root / "runs" / f"sac_seed{args.seed}"
+    v = root / "evaluations/validation" / f"seed{args.seed}"
     check(not args.out.exists(), "Use a new --out filename")
     check(root not in args.out.resolve().parents, "Write outside the experiment")
     meta = read(r / "run_metadata.json")
     check(
-        meta["final_epoch"] == 20160 and meta["training_status"] == "completed",
-        "Expected completed 20160",
+        meta["final_epoch"] > 0
+        and meta["training_status"] == "completed"
+        and meta["algorithm"] == "sac"
+        and meta["seed"] == args.seed,
+        "Expected a completed SAC run for this seed",
     )
     check(
         meta["final_checkpoint_sha256"]
         == read(v / "summary.json")["checkpoint_sha256"],
         "Evaluation mismatch",
     )
-    for f, h in read(v / "manager_provenance.json")["files"].items():
+    summary = read(v / "summary.json")
+    split = read(r / "scenario_split.json")
+    check(
+        summary["seed"] == args.seed
+        and summary["stage"] == "validation"
+        and summary["protocol_sha256"]
+        == split["protocol_sha256"]
+        == meta["scenario_protocol_sha256"],
+        "Validation identity mismatch",
+    )
+    files = read(v / "manager_provenance.json")["files"]
+    check(
+        {"summary.json", "trajectories_draw0.csv", "daily_by_draw.csv"} <= set(files),
+        "Missing evaluation fingerprint",
+    )
+    for f, h in files.items():
         check(Path(f).name == f and sha(v / f) == h, "Evaluation export mismatch")
     t = pd.read_csv(v / "trajectories_draw0.csv")
     check(
-        set(t.draw) == {0}
-        and set(t.scenario_id)
-        == set(read(r / "scenario_split.json")["validation_ids"]),
+        set(t.draw) == {0} and set(t.scenario_id) == set(split["validation_ids"]),
         "Unexpected dates",
     )
     g = t.pivot(index=["scenario_id", "step"], columns="method", values="net_kwh")
@@ -188,12 +235,13 @@ def main():
     )
     peak = z.loc[z.groupby(level=0).rolling_hour_Wh.idxmax().tolist()]
     e = pd.read_csv(r / "periodic_evaluation/evaluations.csv")
+    cycles = cycle_statistics(e, meta, split)
+    last = e.loc[e.epoch == meta["final_epoch"], "mean_net_energy_kwh"].item()
+    observed = z.groupby(level=0).net_kwh.sum().mean()
     check(
-        set(e.epoch) == set(range(50, 20161, 50)) | {20160} and len(e) == 404,
-        "Unexpected evaluation grid",
+        np.isclose(last, observed, rtol=1e-8, atol=1e-10),
+        "Final draw-zero energy mismatch",
     )
-    e["cycle"] = (e.epoch - 1) // 2520 + 1
-    cycles = e.groupby("cycle").mean_net_energy_kwh.agg(["size", "mean", "std", "max"])
     print(cycles)
     rows = []
     error = None
@@ -212,6 +260,8 @@ def main():
             json.dumps(
                 dict(
                     checkpoint=meta["final_checkpoint_sha256"],
+                    seed=args.seed,
+                    final_epoch=meta["final_epoch"],
                     probe=args.probe,
                     complete=error is None,
                     rows=len(rows),

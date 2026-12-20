@@ -13,7 +13,12 @@ from stable_baselines3.common.monitor import Monitor
 from mbpo.geometry10 import ACTION_SEMANTICS, STATE_DIM, ACTION_DIM, check_batch
 from . import BACKEND, SB3_VERSION
 from .replay import MixedReplay
-from .env import policy_bounds
+from stable_baselines3.sac.policies import SACPolicy
+from stable_baselines3.common.policies import ContinuousCritic
+from mbpo.geometry10 import (
+    TILT_MAX_DEG, TILT_MIN_DEG, AZIMUTH_HALF_RANGE_DEG, requested_delta_from_action,
+)
+from .env import THERMAL6_SOLAR_RELATIVE, policy_features, policy_bounds
 from .features import (normalize_encoder, policy_input_bounds, check_policy_input,
                        wrap_policy_environment, encoder_policy_kwargs, check_model_encoder)
 
@@ -221,6 +226,60 @@ def instrument_sac_training(model):
                 pass
 
 
+def _action_scales(env):
+    """Resolve the same degrees per unit command used by the physical plant."""
+    base = env.physical.unwrapped
+    return tuple(map(float, requested_delta_from_action(
+        np.ones(ACTION_DIM), max_delta_tilt_deg=getattr(base, 'max_delta_tilt', None),
+        max_delta_azimuth_deg=getattr(base, 'max_delta_azimuth', None))))
+
+
+class ExecutedMotionCritic(ContinuousCritic):
+    """Factor both Q functions through the normalized executed increments.
+
+    The command distribution and its log probability stay in the SB3 action space.
+    The last observation frame gives the current pose even in replay batches.
+    """
+    def __init__(self, *, action_scales, **kwargs):
+        super().__init__(**kwargs)
+        names = policy_features(THERMAL6_SOLAR_RELATIVE)
+        self.tilt_index = names.index('panel_tilt_norm')
+        self.azimuth_index = names.index('panel_azimuth_bounded_norm')
+        self.action_scales = tuple(action_scales)
+        tilt_step, az_step = self.action_scales
+        self.tilt_units = (TILT_MAX_DEG - TILT_MIN_DEG) / tilt_step
+        self.azimuth_units = AZIMUTH_HALF_RANGE_DEG / az_step
+
+    def executed(self, obs, actions):
+        tilt = obs[:, -1, self.tilt_index].clamp(0., 1.)
+        az = obs[:, -1, self.azimuth_index].clamp(-1., 1.)
+        # Compute distance to each stop in command units. Interior inputs
+        # are passed through bit-for-bit, including the exact zero command.
+        lower = torch.stack((-tilt*self.tilt_units, (-1.-az)*self.azimuth_units), dim=1)
+        upper = torch.stack(((1.-tilt)*self.tilt_units, (1.-az)*self.azimuth_units), dim=1)
+        return torch.clamp(actions, min=lower, max=upper)
+
+    def forward(self, obs, actions):
+        return super().forward(obs, self.executed(obs, actions))
+
+    def q1_forward(self, obs, actions):
+        return super().q1_forward(obs, self.executed(obs, actions))
+
+
+class MotionSACPolicy(SACPolicy):
+    """SB3 creates both online and target critics with this factory."""
+    def __init__(self, *args, action_scales, **kwargs):
+        self.action_scales = tuple(action_scales)
+        super().__init__(*args, **kwargs)
+
+    def make_critic(self, features_extractor=None):
+        kwargs = self._update_features_extractor(self.critic_kwargs, features_extractor)
+        return ExecutedMotionCritic(action_scales=self.action_scales, **kwargs).to(self.device)
+
+    def _get_constructor_parameters(self):
+        return dict(super()._get_constructor_parameters(), action_scales=self.action_scales)
+
+
 class NativePolicy:
     """Thin prediction/checkpoint adapter for the retained PV evaluator.
 
@@ -270,7 +329,11 @@ class NativePolicy:
             policy_kwargs = {'net_arch':{'pi':list(hidden_sizes),'qf':list(hidden_sizes)},
                              'activation_fn':torch.nn.ReLU, 'n_critics':2}
             policy_kwargs.update(encoder_policy_kwargs(observation_mode, self.policy_encoder))
-            self.model = SAC('MlpPolicy', self.train_env, learning_rate=float(lr),
+            policy_class = 'MlpPolicy'
+            if self.policy_encoder is not None:
+                policy_class = MotionSACPolicy
+                policy_kwargs['action_scales'] = _action_scales(env)
+            self.model = SAC(policy_class, self.train_env, learning_rate=float(lr),
                 buffer_size=int(replay_size), learning_starts=int(start_steps), batch_size=int(batch_size),
                 tau=float(tau), gamma=float(gamma), train_freq=(1,'step'), gradient_steps=int(updates_per_step),
                 target_update_interval=1, ent_coef=f'auto_{alpha_init}', target_entropy=float(target_entropy),
@@ -317,6 +380,14 @@ class NativePolicy:
                 not np.array_equal(self.model.observation_space.high, high)):
             raise ValueError("Native archive observation contract mismatch")
         check_model_encoder(self.model, self.observation_mode, self.policy_encoder)
+        if self.policy_encoder is not None:
+            for critic in (self.model.critic, self.model.critic_target):
+                if not isinstance(critic, ExecutedMotionCritic):
+                    raise ValueError("Expected executed-motion critics. Use a fresh experiment.")
+                if self.train_env is not None:
+                    expected = _action_scales(self.train_env.unwrapped)
+                    if critic.action_scales != expected:
+                        raise ValueError("Checkpoint and environment movement scales differ")
         self.model.set_logger(self.logger)
         actual = self.actor.state_dict()
         if self.updates != state['updates'] or set(actual) != set(state['actor']) or any(not torch.equal(v.detach().cpu(), state['actor'][k].cpu()) for k,v in actual.items()):
