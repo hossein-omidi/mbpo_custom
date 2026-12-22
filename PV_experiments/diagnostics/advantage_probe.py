@@ -186,6 +186,7 @@ def main(argv=None):
                     checkpoint_sha256=meta["final_checkpoint_sha256"],
                     probe_seed=args.probe_seed,
                     critic_architecture=agent.critic_architecture or "motion",
+                    sac_variant=agent.sac_variant or "control",
                 )
                 rows.append(row)
             print("Probed", sid, flush=True)

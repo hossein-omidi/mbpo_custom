@@ -14,7 +14,7 @@ from stable_baselines3.common.buffers import ReplayBuffer
 from mbpo.audit_support import envelope_counts
 from .env import PVEnv, validate_reference_grid
 from .policy import NativePolicy, instrument_sac_training
-from .replay import MixedReplay
+from .replay import MixedReplay, PairedReplay
 
 def restore_exploration_rng(owner, state):
     """Restore the RNG on the *loaded model's active action space*.
@@ -73,7 +73,7 @@ def attach_native(owner, device, mbpo):
     if mbpo:
         m = owner.cfg.model
         kwargs = dict(real_ratio=m.real_ratio, model_capacity=min(m.model_pool_capacity, m.model_retain_epochs*m.rollout_batch_size*m.rollout_length), reward_scale=a['reward_scale'], scenario_seed=owner.seed+1, model_seed=owner.seed+2, validation_fraction=m.model_holdout_fraction, max_model_reuse_per_episode=m.model_max_reuse_per_episode, updates_per_episode=int(owner.env.horizon)*int(a['updates_per_step']))
-    owner.agent = NativePolicy(hidden_sizes=a['hidden_sizes'], lr=a['lr'], gamma=a['gamma'], tau=a['tau'], reward_scale=a['reward_scale'], alpha_init=a['alpha_init'], target_entropy=a['target_entropy'], min_alpha=a['min_alpha'], device=device, env=owner.native_env, replay_size=a['replay_size'], start_steps=a['start_steps'], batch_size=a['batch_size'], updates_per_step=a['updates_per_step'], mbpo_kwargs=kwargs, observation_mode=mode, policy_encoder=a.get('policy_encoder'), critic_architecture=a.get('critic_architecture'))
+    owner.agent = NativePolicy(hidden_sizes=a['hidden_sizes'], lr=a['lr'], gamma=a['gamma'], tau=a['tau'], reward_scale=a['reward_scale'], alpha_init=a['alpha_init'], target_entropy=a['target_entropy'], min_alpha=a['min_alpha'], device=device, env=owner.native_env, replay_size=a['replay_size'], start_steps=a['start_steps'], batch_size=a['batch_size'], updates_per_step=a['updates_per_step'], mbpo_kwargs=kwargs, observation_mode=mode, policy_encoder=a.get('policy_encoder'), critic_architecture=a.get('critic_architecture'), sac_variant=a.get('sac_variant'))
     # Native SB3 warm-up uses action_space.sample(). Preserve the separate,
     # paired exploration generator (the physical scenario stream is independent).
     owner.agent.model.action_space.seed(int(owner.seed)+int((owner.cfg.sac if mbpo else owner.cfg).protocol['split_seed'])+29)
@@ -89,8 +89,8 @@ def bind_replay(owner, mbpo):
         owner.real_pool = rb.real_view()
         owner.model_pool = rb.model_pool
     else:
-        if type(rb) is not ReplayBuffer:
-            raise ValueError('Model-free SAC must use unmodified SB3 ReplayBuffer')
+        if type(rb) is not (PairedReplay if getattr(owner.agent, 'paired', False) else ReplayBuffer):
+            raise ValueError('SAC replay class differs from its frozen variant')
         owner.buffer = rb
     owner.exploration_rng = owner.agent.model.action_space.np_random
 
@@ -265,6 +265,11 @@ def run_native_episode(owner, mbpo):
             mean_real_batch=float(np.mean(nr)) if nr else float('nan'),mean_model_batch=float(np.mean(nm)) if nm else float('nan'))
     row['episode_seconds'] = float(time.perf_counter()-started)
     row.update(metrics)
+    if isinstance(rb, PairedReplay):
+        row.update(paired_branches=rb.branches, paired_updates=rb.pair_updates)
+        for key in ('paired_mse', 'paired_zero_mse'):
+            values = owner.agent.logger.pair_metrics.get(key)
+            row[key] = float(np.mean(values)) if values else float('nan')
     from mbpo.env.tracking_diagnostics import motion_diagnostics
     row.update(motion_diagnostics(callback.infos))
     if mbpo:

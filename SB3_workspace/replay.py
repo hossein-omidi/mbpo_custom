@@ -1,4 +1,4 @@
-"""MBPO-only extension of SB3 replay. No replacement SAC sampler or loss."""
+"""Native replay extensions for separate MBPO and paired SAC experiments."""
 import numpy as np
 import torch
 from stable_baselines3.common.buffers import ReplayBuffer as NativeReplay
@@ -181,3 +181,84 @@ class MixedReplay(NativeReplay):
         self.batch_counts.append((nreal, nmodel))
         self.sampling_pool_sizes.append(pool_size)
         return batch
+
+
+class PairedReplay(NativeReplay):
+    """One optional alternative per real slot. SB3 samples the real ring unchanged."""
+
+    def __init__(self, *args, reward_scale, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.n_envs != 1 or self.optimize_memory_usage or len(self.obs_shape) != 2:
+            raise ValueError("Paired replay requires one explicit temporal PV stream")
+        self.reward_scale = float(reward_scale)
+        self.paired = np.zeros(self.buffer_size, dtype=bool)
+        self.alternative = np.zeros_like(self.actions[:, 0])
+        self.frame = np.zeros_like(self.observations[:, 0, -1])
+        self.other_reward = np.zeros_like(self.rewards[:, 0])
+        streams = np.random.SeedSequence([torch.initial_seed(), 7919]).spawn(2)
+        self.branch_rng, self.noise_rng = map(np.random.default_rng, streams)
+        self.pending = None
+        self.indices = None
+        self.branches = self.pair_updates = 0
+
+    def add(self, obs, next_obs, action, reward, done, infos):
+        j = self.pos
+        self.paired[j] = False
+        if self.pending is not None:
+            alt, frame, r, terminal, meta = self.pending
+            real = infos[0]
+            if (bool(done[0]) != terminal or real.get("TimeLimit.truncated", False)
+                    or any(real.get(k) != v for k, v in meta.items())
+                    or not np.array_equal(obs[0, 1:], next_obs[0, :-1])
+                    or not np.isclose(reward[0], self.reward_scale * real["physical_reward_kwh"],
+                                      rtol=2e-6, atol=1e-7)):
+                raise RuntimeError("Paired weather, reward scale, history or horizon mismatch")
+            self.alternative[j], self.frame[j] = alt, frame
+            self.other_reward[j] = self.reward_scale * r
+            self.paired[j] = True
+            self.pending = None
+            self.branches += 1
+        super().add(obs, next_obs, action, reward, done, infos)
+
+    def _get_samples(self, batch_inds, env=None):
+        if env is not None:
+            raise ValueError("Paired targets require unnormalized replay")
+        self.indices = batch_inds[self.paired[batch_inds]]
+        return super()._get_samples(batch_inds, env)
+
+    def check_pairs(self, steps, updates):
+        """Check the side arrays and counters at a managed checkpoint boundary."""
+        n = self.buffer_size
+        # Before the first wrap, every branch must still have a live flag.
+        # After wrap, at most one pair per overwritten slot can be missing.
+        if (self.pending is not None or self.pos != steps % n or self.full != (steps >= n)
+                or self.paired.shape != (n,) or self.paired.dtype != np.bool_
+                or self.n_envs != 1 or self.action_dim != 2
+                or not isinstance(self.branch_rng, np.random.Generator)
+                or not isinstance(self.noise_rng, np.random.Generator)
+                or self.branch_rng is self.noise_rng
+                or self.alternative.shape != self.actions[:, 0].shape
+                or self.frame.shape != self.observations[:, 0, -1].shape
+                or self.other_reward.shape != (n,) or self.paired[self.size():].any()
+                or not 0 <= self.branches - int(self.paired.sum()) <= max(0, steps - n)
+                or self.timeouts[self.paired].any()
+                or not 0 <= self.pair_updates <= updates
+                or any(not np.isfinite(x[self.paired]).all()
+                       for x in (self.alternative, self.frame, self.other_reward))
+                or (np.abs(self.alternative[self.paired]) > 1).any()):
+            raise ValueError("Invalid paired replay contents")
+
+    def pair_batch(self):
+        j, self.indices = self.indices, None
+        if j is None:
+            raise RuntimeError("Expected a fresh native replay sample")
+        if not len(j):
+            return None
+        following = self.next_observations[j, 0]
+        other = following.copy()
+        other[:, -1] = self.frame[j]
+        noise = self.noise_rng.standard_normal((len(j), self.action_dim), dtype=np.float32)
+        return tuple(self.to_torch(x) for x in (
+            self.observations[j, 0], self.actions[j, 0], self.alternative[j],
+            np.concatenate((following, other)), self.rewards[j] - self.other_reward[j, None],
+            self.dones[j], noise))

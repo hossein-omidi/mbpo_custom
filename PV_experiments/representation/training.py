@@ -92,6 +92,18 @@ def render_sac_optimizer_health(cfg,frames,seeds,root,figs,out):
         ("q_mean", "Mean minimum twin-Q value"),
         ("target_mean", "Mean entropy-adjusted Bellman target"),
     )
+    paired = cfg.get("sac_variant") in ("paired", "both")
+    if paired:
+        metrics += (("paired_gain", "TD contrast MSE gain over zero"),)
+        records = []
+        frames = dict(frames)
+        for seed in seeds:
+            f = frames["sac", seed].copy()
+            f["paired_gain"] = f.paired_zero_mse - f.paired_mse
+            frames["sac", seed] = f
+            records.append(f[["epoch", "env_steps", "paired_branches", "paired_updates",
+                              "paired_mse", "paired_zero_mse", "paired_gain"]].assign(seed=seed))
+        save_csv(out, "paired_td_diagnostics.csv", pd.concat(records, ignore_index=True))
     fig, axes = plt.subplots(4, 2, figsize=(11, 12), sharex=True)
     rows = []
     for ax, (field, label) in zip(axes.flat, metrics):
@@ -126,13 +138,17 @@ def render_sac_optimizer_health(cfg,frames,seeds,root,figs,out):
         ax.set_ylabel(label)
         style(ax)
     axes[-1, 0].set_xlabel("Real simulator transitions")
-    axes[-1, 1].set_visible(False)
+    if paired:
+        axes[-1, 1].axhline(0, color="gray", linewidth=.8)
+        axes[-1, 1].set_xlabel("Real simulator transitions")
+    else:
+        axes[-1, 1].set_visible(False)
     save_csv(out, "training_optimizer_health.csv", rows or [
         dict(seed=int(seed), env_steps=np.nan, metric="unavailable", trailing_mean=np.nan)
         for seed in seeds])
     figs.save(fig, "T03_sac_optimizer_health",
               "Are entropy, actor scale, twin critics and optimization gradients healthy?",
-              "25-episode trailing means within seed, then mean ± sample SD across training seeds. Entropy, actor standard deviation and gradient norms are native SB3 diagnostics.",
+              "25-episode trailing means within seed, then mean ± sample SD across training seeds. Where present, contrast gain uses training TD targets. Positive values beat the zero-gap predictor.",
               "episodes.csv")
 
     qframe = _final_checkpoint_q_disagreement(cfg,seeds,root)

@@ -46,6 +46,10 @@ def probe(root, r, v, t, meta, rows):
           "Critic architecture mismatch")
     if architecture is not None:
         cfg.sac.algo["critic_architecture"] = architecture
+    variant = read(r / "config.json")["algo"].get("sac_variant")
+    check(variant == read(root / "experiment.json").get("sac_variant"), "Variant mismatch")
+    if variant:
+        cfg.sac.algo["sac_variant"] = variant
     mc = importlib.import_module("MBPO_workspace.workflows.09_monte_carlo_evaluate")
     policy = mc.load_policy(
         cfg, "sac", r / "latest.pt", read(root / "experiment.json")["device"],

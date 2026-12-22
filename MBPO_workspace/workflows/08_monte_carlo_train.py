@@ -28,8 +28,11 @@ def main(argv=None):
     parser.add_argument('--model-epochs',type=int,default=None)
     parser.add_argument('--model-max-train-samples',type=int,default=None)
     parser.add_argument('--pause-after',type=int,default=None)
+    parser.add_argument('--sac-variant', choices=('paired', 'temporal', 'both'))
     parser.add_argument('--critic-architecture',choices=('dueling',))
     args=parser.parse_args(argv)
+    if args.sac_variant and not args.critic_architecture:
+        parser.error('SAC variants require --critic-architecture dueling')
     if args.device == 'cuda' and args.algorithm != 'sac':
         parser.error('CUDA is for standalone SAC only')
     if args.critic_architecture and args.algorithm != 'sac':
@@ -63,6 +66,8 @@ def main(argv=None):
             validate_critic_architecture(args.critic_architecture,
                 cfg.algo.get('policy_observation_mode','geometry10'), cfg.algo.get('policy_encoder'))
             cfg.algo['critic_architecture'] = args.critic_architecture
+        if args.sac_variant:
+            cfg.algo['sac_variant'] = args.sac_variant
         trainer=SACTrainer(cfg,args.run_dir,seed=args.seed,device=args.device,resume=args.resume)
     else:
         from MBPO_workspace.src.config import load_config

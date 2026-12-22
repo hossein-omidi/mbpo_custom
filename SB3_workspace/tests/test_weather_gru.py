@@ -142,8 +142,10 @@ def test_native_optimization_terminal_replay_and_serialization():
         restored.load_replay_state(bad)
 
 
-@pytest.mark.parametrize("architecture", [None, "dueling"])
-def test_resume_preserves_schedule_weather_and_temporal_replay(architecture):
+@pytest.mark.parametrize("architecture,variant", [
+    (None, None), ("dueling", None), ("dueling", "paired"),
+    ("dueling", "temporal"), ("dueling", "both")])
+def test_resume_preserves_schedule_weather_and_temporal_replay(architecture, variant):
     from SAC_workspace.src.training.experiment_protocol import configure_training_blocks, DayBlockSchedule
     from SB3_workspace.workflow import restore_replay
     class Fixture(PhysicalSolar):
@@ -151,7 +153,7 @@ def test_resume_preserves_schedule_weather_and_temporal_replay(architecture):
     protocol = configure_training_blocks(base(5), settings(focus=1, rehearsal=0, draw=None, pose=False))
     def make():
         e = PVEnv(Fixture(), protocol, np.random.default_rng(17), schedule_seed=7, observation_mode=MODE)
-        a = make_agent(e, critic_architecture=architecture)
+        a = make_agent(e, critic_architecture=architecture, sac_variant=variant)
         a.model.action_space.seed(36)
         return e, a
     torch.manual_seed(71); np.random.seed(71)
@@ -176,6 +178,14 @@ def test_resume_preserves_schedule_weather_and_temporal_replay(architecture):
     assert e2.scenario_id == e.scenario_id == DayBlockSchedule(protocol, 7).at(3)[0]
     for k in ('observations','next_observations','actions','rewards','dones','timeouts'):
         np.testing.assert_array_equal(getattr(a.model.replay_buffer,k)[:9], getattr(b.model.replay_buffer,k)[:9])
+    if variant in ('paired', 'both'):
+        left, right = a.model.replay_buffer, b.model.replay_buffer
+        for key in ('paired', 'alternative', 'frame', 'other_reward'):
+            np.testing.assert_array_equal(getattr(left, key), getattr(right, key))
+        assert left.branches == right.branches
+        assert left.pair_updates == right.pair_updates
+        assert left.noise_rng.bit_generator.state == right.noise_rng.bit_generator.state
+        assert left.branch_rng.bit_generator.state == right.branch_rng.bit_generator.state
     for k,v in b.model.policy.state_dict().items():
         torch.testing.assert_close(v, expected[k], atol=1e-7, rtol=1e-6)
 
@@ -208,10 +218,12 @@ def test_config_and_manifest_contract(monkeypatch, tmp_path):
         core.load_experiment('gru_test',tmp_path)
 
 
-@pytest.mark.parametrize("architecture", [None, "dueling"])
-def test_periodic_validation_uses_same_temporal_input(architecture):
+@pytest.mark.parametrize("architecture,variant", [
+    (None, None), ("dueling", None), ("dueling", "paired"),
+    ("dueling", "temporal"), ("dueling", "both")])
+def test_periodic_validation_uses_same_temporal_input(architecture, variant):
     from SAC_workspace.src.training.experiment_protocol import PeriodicEvaluator
-    agent = make_agent(PVEnv(PhysicalSolar(), observation_mode=MODE), critic_architecture=architecture)
+    agent = make_agent(PVEnv(PhysicalSolar(), observation_mode=MODE), critic_architecture=architecture, sac_variant=variant)
     p, q = PhysicalSolar(), PhysicalSolar()
     p.seed(12); q.seed(12)
     evaluator = PeriodicEvaluator.__new__(PeriodicEvaluator)

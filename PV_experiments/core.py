@@ -138,6 +138,9 @@ def load_experiment(name:str,root:Path=PROJECT_ROOT):
     cfg=read_json(path)
     if cfg.get('schema')!=SCHEMA or cfg.get('name')!=name or cfg.get('observation_mode')!=MODE or cfg.get('state_dim')!=STATE_DIM:
         raise ValueError('Invalid experiment configuration schema or name')
+    from SB3_workspace.variants import variant_settings
+    if cfg.get('variant_settings') != variant_settings(cfg.get('sac_variant'), cfg.get('critic_architecture')):
+        raise ValueError('Frozen SAC variant settings differ')
     algorithms=cfg.get('algorithms',['sac','mbpo'])
     if algorithms not in (['sac'],['sac','mbpo']):raise ValueError('Invalid algorithm registry')
     if algorithms==['sac']:
@@ -172,7 +175,7 @@ def load_experiment(name:str,root:Path=PROJECT_ROOT):
 def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int | None=None,
     uncertainty_file:str | None=None, device:str='cpu',model_epochs:int | None=None,
     model_max_train_samples:int | None=None,root:Path=PROJECT_ROOT,dry_run:bool=False,
-    algorithms=None,policy_observation_mode=None,critic_architecture=None):
+    algorithms=None,policy_observation_mode=None,critic_architecture=None,sac_variant=None):
     require_repo(root)
     algorithms=['sac','mbpo'] if algorithms is None else list(algorithms)
     if algorithms not in (['sac'],['sac','mbpo']):raise ValueError('Invalid algorithm selection')
@@ -193,6 +196,8 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
         from SAC_workspace.src.config.config import configured_policy_encoder
         encoder = configured_policy_encoder(policy_observation_mode)
     from SB3_workspace.policy import validate_critic_architecture
+    from SB3_workspace.variants import variant_settings
+    settings = variant_settings(sac_variant, critic_architecture)
     validate_critic_architecture(critic_architecture, policy_observation_mode, encoder,
                                  mbpo=algorithms != ['sac'])
     path=config_path(name,root)
@@ -201,6 +206,8 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
         cfg=load_experiment(name,root)
         if cfg.get('algorithms',['sac','mbpo'])!=algorithms or cfg.get('policy_observation_mode','geometry10')!=policy_observation_mode:
             raise ValueError('Frozen algorithm or policy observation mode differs; use the original mode or a new experiment name')
+        if cfg.get('sac_variant') != sac_variant:
+            raise ValueError('Frozen SAC variant differs. Repeat original flags or use a new experiment.')
         if cfg.get('critic_architecture') != critic_architecture:
             raise ValueError('Frozen critic architecture differs; repeat original flags or use a fresh name')
         if cfg.get('policy_encoder') != encoder:
@@ -260,6 +267,8 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
         from SB3_workspace.env import policy_features
         if critic_architecture is not None:
             data['critic_architecture'] = critic_architecture
+        if sac_variant:
+            data.update(sac_variant=sac_variant, variant_settings=settings)
         data.update(algorithms=algorithms,policy_observation_mode=policy_observation_mode,
                     policy_observation_features=list(policy_features(policy_observation_mode)))
         if encoder is not None:
@@ -324,6 +333,8 @@ def inspect_training_run(cfg,algorithm,seed,root=PROJECT_ROOT):
         if algorithm!='sac' or meta.get('policy_observation_mode','geometry10')!=mode or meta.get('policy_state_dim',STATE_DIM)!=len(features) or meta.get('policy_observation_features',features if mode=='geometry10' else None)!=features:
             raise ValueError('Run policy observation contract differs from frozen experiment')
         saved=read_json(d/'config.json')
+        if saved['algo'].get('sac_variant') != cfg.get('sac_variant'):
+            raise ValueError('Saved SAC variant differs from frozen experiment')
         if saved['algo'].get('critic_architecture') != cfg.get('critic_architecture'):
             raise ValueError('Saved SAC critic architecture differs from frozen experiment')
         if saved['algo'].get('policy_observation_mode','geometry10')!=mode:

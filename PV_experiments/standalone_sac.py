@@ -226,6 +226,8 @@ def validate_tables(out, meta, split, stage, draws, run_dir=None):
         algo = read_json(Path(run_dir)/'config.json')['algo']
         if summary.get('critic_architecture') != algo.get('critic_architecture'):
             raise ValueError('Evaluation critic architecture differs from training')
+        if summary.get('sac_variant') != algo.get('sac_variant'):
+            raise ValueError('Evaluation SAC variant differs from training')
     if (summary['stage'] != stage or summary['seed'] != meta['seed'] or
             summary['checkpoint_sha256'] != meta['final_checkpoint_sha256'] or
             summary['protocol_sha256'] != meta['scenario_protocol_sha256'] or

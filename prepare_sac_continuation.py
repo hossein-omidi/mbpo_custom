@@ -104,6 +104,7 @@ def main() -> None:
         uncertainty_file=spec_relative,
         device=old_cfg["device"],
         critic_architecture=architecture,
+        sac_variant=old_cfg.get("sac_variant"),
         root=root,
         algorithms=["sac"],
         policy_observation_mode=old_cfg["policy_observation_mode"],
@@ -118,6 +119,7 @@ def main() -> None:
         "policy_encoder",
         "device",
         "critic_architecture",
+        "sac_variant",
         "policy_observation_shape",
     ):
         if new_cfg.get(field) != old_cfg.get(field):
@@ -189,6 +191,8 @@ def main() -> None:
     print(f"Additional episodes: {args.epochs - old_epoch}")
     print(f"New run directory : {new_run}")
     flag = f"--critic-architecture {architecture} " if architecture else ""
+    if old_cfg.get('sac_variant'):
+        flag += f"--sac-variant {old_cfg['sac_variant']} "
     print("\nNext, run the manager dry-run, then remove --dry-run to start training:")
     print(
         f"python -m PV_experiments.train --algorithm sac --name {args.target} "

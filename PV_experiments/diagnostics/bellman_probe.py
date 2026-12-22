@@ -10,7 +10,7 @@ from SB3_workspace.tests.test_weather_gru import PhysicalSolar, MODE, ENCODER, P
 from SB3_workspace.policy import NativePolicy, instrument_sac_training
 
 
-def run(logging, critic_architecture=None):
+def run(logging, critic_architecture=None, variant=None):
     random.seed(36)
     np.random.seed(36)
     torch.manual_seed(36)
@@ -18,7 +18,7 @@ def run(logging, critic_architecture=None):
         env=PVEnv(PhysicalSolar(), observation_mode=MODE),
         observation_mode=MODE,
         policy_encoder=ENCODER,
-        critic_architecture=critic_architecture,
+        critic_architecture=critic_architecture, sac_variant=variant,
         hidden_sizes=(128, 128),
         replay_size=64,
         start_steps=3,
@@ -44,7 +44,9 @@ def run(logging, critic_architecture=None):
         return act, lp
 
     def target(mod, inp, out):
-        records[-1]["q"] = torch.minimum(*out).detach()
+        # Native target runs first, then the optional auxiliary target.
+        if "q" not in records[-1]:
+            records[-1]["q"] = torch.minimum(*out).detach()
 
     def loss(pred, y, *a, **kw):
         records[-1]["ys"].append(y.detach().clone())
@@ -95,8 +97,9 @@ def run(logging, critic_architecture=None):
 
 if __name__ == "__main__":
     torch.set_num_threads(1)
-    for architecture in (None, "dueling"):
-        print("critic architecture", architecture)
-        a, b = run(False, architecture), run(True, architecture)
+    for architecture, variant in ((None, None), ("dueling", None),
+                                  ("dueling","paired"), ("dueling","temporal"), ("dueling","both")):
+        print("critic architecture", architecture, "variant", variant)
+        a, b = run(False, architecture, variant), run(True, architecture, variant)
         assert a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
         print("identical policy, target and log-alpha tensors", len(a))

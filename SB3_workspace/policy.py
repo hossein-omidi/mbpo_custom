@@ -1,5 +1,5 @@
 # THERMAL6_MODE_V2
-"""Native SAC construction, logging and serialization; no SAC equations here."""
+"""Native SAC construction, motion critics, logging and serialization."""
 from contextlib import contextmanager
 from io import BytesIO
 import numpy as np
@@ -12,7 +12,8 @@ from stable_baselines3.common.logger import Logger
 from stable_baselines3.common.monitor import Monitor
 from mbpo.geometry10 import ACTION_SEMANTICS, STATE_DIM, ACTION_DIM, check_batch
 from . import BACKEND, SB3_VERSION
-from .replay import MixedReplay
+from .replay import MixedReplay, PairedReplay
+from .variants import ExperimentSAC, variant_settings
 from stable_baselines3.sac.policies import SACPolicy
 from stable_baselines3.common.policies import ContinuousCritic
 from mbpo.geometry10 import (
@@ -71,10 +72,13 @@ class EpisodeLogger(Logger):
         self.reset_episode()
 
     def reset_episode(self):
+        self.pair_metrics = {}
         self.episode = {v: [] for v in self.names.values()}
 
     def record(self, key, value, exclude=None):
         super().record(key, value, exclude)
+        if key in ('train/paired_mse', 'train/paired_zero_mse'):
+            self.pair_metrics.setdefault(key.split('/')[-1], []).append(float(value))
         if key in self.names:
             val = float(value)
             if not np.isfinite(val):
@@ -169,6 +173,8 @@ def instrument_sac_training(model):
             original_step = optimizer.step
 
             def step(*step_args, **step_kwargs):
+                # Adam leaves gradients intact. Read after paired pre-hooks have run.
+                result = original_step(*step_args, **step_kwargs)
                 trace = active[0]
                 if trace is not None:
                     squared = [parameter.grad.detach().float().pow(2).sum()
@@ -178,7 +184,7 @@ def instrument_sac_training(model):
                     norm = (float(torch.sqrt(torch.stack(squared).sum()).item())
                             if squared else 0.0)
                     trace[trace_key].append(norm)
-                return original_step(*step_args, **step_kwargs)
+                return result
 
             install(optimizer, 'step', step, restorers)
 
@@ -319,6 +325,12 @@ class DuelingQ(torch.nn.Module):
         self.activation = activation_fn()
         self.adv_out = torch.nn.Linear(net_arch[-1], 1, bias=False)
 
+    def difference(self, features, a, b):
+        """Q(h,a) - Q(h,b) for executed motions. Value and centering cancel."""
+        common = self.adv_state(self.state(features))
+        return self.adv_out(self.activation(common + self.adv_action(a))
+                            - self.activation(common + self.adv_action(b)))
+
     def components(self, features, actions, anchors, weights):
         state = self.state(features)
         common = self.adv_state(state)
@@ -420,7 +432,7 @@ class NativePolicy:
                  target_entropy=-2., min_alpha=None, device='cpu', env=None,
                  replay_size=50_000, start_steps=8_000, batch_size=256, updates_per_step=2,
                  mbpo_kwargs=None, observation_mode="geometry10", policy_encoder=None,
-                 critic_architecture=None):
+                 critic_architecture=None, sac_variant=None):
         if sb3.__version__ != SB3_VERSION:
             raise RuntimeError(f'Expected stable-baselines3=={SB3_VERSION}, found {sb3.__version__}')
         if min_alpha is not None:
@@ -432,6 +444,10 @@ class NativePolicy:
         validate_critic_architecture(critic_architecture, observation_mode, self.policy_encoder,
                                      mbpo=mbpo_kwargs is not None)
         self.critic_architecture = critic_architecture
+        settings = variant_settings(sac_variant, critic_architecture)
+        self.sac_variant = sac_variant
+        self.paired = sac_variant in ('paired', 'both')
+        self.algorithm = ExperimentSAC if sac_variant else SAC
         self.observation_shape = policy_input_bounds(observation_mode, self.policy_encoder)[0].shape
         state_dim = self.state_dim if state_dim is None else state_dim
         if observation_mode != "geometry10" and mbpo_kwargs is not None:
@@ -454,6 +470,8 @@ class NativePolicy:
             self.spec['policy_observation_shape'] = list(self.observation_shape)
         if critic_architecture is not None:
             self.spec['critic_architecture'] = critic_architecture
+        if sac_variant:
+            self.spec.update(sac_variant=sac_variant, variant_settings=settings)
         self.device = require_cpu_runtime(device) if mbpo_kwargs is not None else sac_device(device)
         self.model = None
         self.train_env = None
@@ -470,14 +488,17 @@ class NativePolicy:
                 policy_kwargs['action_scales'] = _action_scales(env)
                 if critic_architecture is not None:
                     policy_kwargs['critic_architecture'] = critic_architecture
-            self.model = SAC(policy_class, self.train_env, learning_rate=float(lr),
+            self.model = self.algorithm(policy_class, self.train_env, learning_rate=float(lr),
                 buffer_size=int(replay_size), learning_starts=int(start_steps), batch_size=int(batch_size),
                 tau=float(tau), gamma=float(gamma), train_freq=(1,'step'), gradient_steps=int(updates_per_step),
                 target_update_interval=1, ent_coef=f'auto_{alpha_init}', target_entropy=float(target_entropy),
                 n_steps=1, use_sde=False, optimize_memory_usage=False,
-                replay_buffer_class=MixedReplay if mbpo_kwargs is not None else ReplayBuffer,
-                replay_buffer_kwargs=mbpo_kwargs, policy_kwargs=policy_kwargs,
+                replay_buffer_class=MixedReplay if mbpo_kwargs is not None else (PairedReplay if self.paired else ReplayBuffer),
+                replay_buffer_kwargs=dict(reward_scale=reward_scale) if self.paired else mbpo_kwargs, policy_kwargs=policy_kwargs,
                 seed=None, device=self.device, verbose=0)
+            if sac_variant:
+                self.model.variant = sac_variant
+                self.model.settings = settings.copy()
             check_model_encoder(self.model, self.observation_mode, self.policy_encoder)
             self.model.set_logger(self.logger)
 
@@ -515,7 +536,11 @@ class NativePolicy:
     def load_state_dict(self, state):
         if state.get('backend') != BACKEND or state.get('sb3_version') != SB3_VERSION or state.get('spec') != self.spec or state.get('action_semantics') != ACTION_SEMANTICS or state.get('state_dim') != self.state_dim:
             raise ValueError('Incompatible native SAC checkpoint; start a fresh run')
-        self.model = SAC.load(BytesIO(state['native_zip']), env=self.train_env, device=self.device, force_reset=True)
+        self.model = self.algorithm.load(BytesIO(state['native_zip']), env=self.train_env, device=self.device, force_reset=True)
+        if (getattr(self.model, 'variant', None) != self.sac_variant or
+                getattr(self.model, 'settings', None) != self.spec.get('variant_settings') or
+                (self.paired and self.model.replay_buffer_class is not PairedReplay)):
+            raise ValueError("Checkpoint SAC variant mismatch")
         low, high = policy_input_bounds(self.observation_mode, self.policy_encoder)
         if (self.model.observation_space.shape != self.observation_shape or
                 not np.array_equal(self.model.observation_space.low, low) or
@@ -547,9 +572,13 @@ class NativePolicy:
                   'policy_observation_mode': self.observation_mode}
         if self.policy_encoder is not None:
             result.update(policy_encoder=self.policy_encoder, policy_observation_shape=list(self.observation_shape))
+        if self.sac_variant:
+            result['sac_variant'] = self.sac_variant
         return result
 
     def load_replay_state(self, state):
+        if state.get('sac_variant') != self.sac_variant:
+            raise ValueError('Replay SAC variant mismatch')
         if (state.get('backend') != BACKEND or
                 state.get('action_semantics') != ACTION_SEMANTICS or
                 state.get('policy_observation_mode', 'geometry10') != self.observation_mode):
@@ -563,7 +592,11 @@ class NativePolicy:
             raise ValueError('Native replay observation dimension mismatch')
         if self.observation_mode != 'geometry10':
             low, high = policy_input_bounds(self.observation_mode, self.policy_encoder)
-            if (type(rb) is not ReplayBuffer or rb.optimize_memory_usage or
+            if self.paired:
+                if type(rb) is not PairedReplay or rb.reward_scale != self.spec['reward_scale']:
+                    raise ValueError('Incomplete paired replay')
+                rb.check_pairs(self.model.num_timesteps, self.updates)
+            if (type(rb) is not (PairedReplay if self.paired else ReplayBuffer) or rb.optimize_memory_usage or
                     rb.next_observations is None or rb.next_observations.shape != rb.observations.shape or
                     rb.observation_space.shape != self.observation_shape or
                     not np.array_equal(rb.observation_space.low, low) or

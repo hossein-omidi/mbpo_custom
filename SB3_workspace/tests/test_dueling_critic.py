@@ -143,7 +143,8 @@ def test_native_archive_and_configuration_guard():
         )
 
 
-def test_manager_and_reporting_config(monkeypatch, tmp_path):
+@pytest.mark.parametrize("variant", [None, "paired", "both"])
+def test_manager_and_reporting_config(monkeypatch, tmp_path, variant):
     from SAC_workspace.src.config import config
     from MBPO_workspace.src import config as mbpo_config
     from SAC_workspace.src.training.trainer import config_hash
@@ -160,7 +161,7 @@ def test_manager_and_reporting_config(monkeypatch, tmp_path):
         root=tmp_path,
         dry_run=True,
         uncertainty_file=str(spec),
-        critic_architecture="dueling",
+        critic_architecture="dueling", sac_variant=variant,
     )
     with pytest.raises(ValueError, match="Dueling requires"):
         core.initialize_experiment("bad", **args)
@@ -171,7 +172,16 @@ def test_manager_and_reporting_config(monkeypatch, tmp_path):
     core.atomic_json(path, cfg)
     core.atomic_json(path.parent / "uncertainty_spec.json", {"enabled": True})
     assert core.load_experiment("duel", tmp_path) == cfg
-    with pytest.raises(ValueError, match="Frozen critic"):
+    if variant:
+        core.atomic_json(path, dict(cfg, variant_settings={"weight": 0.0}))
+        with pytest.raises(ValueError, match="variant settings"):
+            core.load_experiment("duel", tmp_path)
+        core.atomic_json(path, cfg)
+    if variant:
+        with pytest.raises(ValueError, match="Frozen SAC variant"):
+            core.initialize_experiment("duel", algorithms=["sac"], root=tmp_path,
+                                       critic_architecture="dueling", dry_run=True)
+    with pytest.raises(ValueError, match="Frozen critic|Frozen SAC variant"):
         core.initialize_experiment(
             "duel", algorithms=["sac"], root=tmp_path, dry_run=True
         )
@@ -185,6 +195,8 @@ def test_manager_and_reporting_config(monkeypatch, tmp_path):
     expected = loader(require_data=False)
     raw = config_hash(expected.sac)
     expected.sac.algo["critic_architecture"] = "dueling"
+    if variant:
+        expected.sac.algo["sac_variant"] = variant
     assert config_hash(phys.sac) == config_hash(expected.sac) != raw
     assert (
         phys.sac.train_env == expected.sac.train_env
@@ -254,7 +266,8 @@ def test_representation_head_accounting():
     assert set(control) == {"mean_abs_q_disagreement", "q1_mean", "q2_mean"}
 
 
-def test_native_managed_collection_preserves_physical_rewards(tmp_path):
+@pytest.mark.parametrize("variant", [None,"paired","temporal","both"])
+def test_native_managed_collection_preserves_physical_rewards(tmp_path, variant):
     from types import SimpleNamespace
     from stable_baselines3.common.buffers import ReplayBuffer
     from SB3_workspace.workflow import run_native_episode
@@ -284,7 +297,7 @@ def test_native_managed_collection_preserves_physical_rewards(tmp_path):
             policy_encoder=ENCODER,
             hidden_sizes=(8, 8),
             replay_size=32,
-            critic_architecture=mode,
+            critic_architecture=mode, sac_variant=variant if mode else None,
             **opts,
         )
         a.model.action_space.seed(36)
@@ -305,7 +318,9 @@ def test_native_managed_collection_preserves_physical_rewards(tmp_path):
     x, y = run_native_episode(raw, False), run_native_episode(duel, False)
     assert x["return_kwh"] == y["return_kwh"]
     b, c = raw.agent.model.replay_buffer, duel.agent.model.replay_buffer
-    assert type(b) is type(c) is ReplayBuffer
+    from SB3_workspace.replay import PairedReplay
+    assert type(b) is ReplayBuffer
+    assert type(c) is (PairedReplay if variant in ("paired","both") else ReplayBuffer)
     for k in (
         "observations",
         "next_observations",
@@ -316,6 +331,9 @@ def test_native_managed_collection_preserves_physical_rewards(tmp_path):
     ):
         np.testing.assert_array_equal(getattr(b, k)[:3], getattr(c, k)[:3])
     row = run_native_episode(duel, False)
+    if variant in ("paired", "both"):
+        assert row["paired_branches"] == c.branches
+        assert row["paired_updates"] == c.pair_updates
     assert duel.agent.updates == 2 and duel.env_steps == 6
     assert row["return_kwh"] == pytest.approx(
         row["gross_energy_kwh"] - row["movement_cost_kwh"]
@@ -396,7 +414,8 @@ def test_native_sac_can_learn_opposite_action_rankings():
             np.random.set_state(saved)
 
 
-def test_cuda_manager_keeps_architecture_and_evaluation_device(monkeypatch, tmp_path):
+@pytest.mark.parametrize("variant", [None, "paired","temporal","both"])
+def test_cuda_manager_keeps_architecture_and_evaluation_device(monkeypatch, tmp_path, variant):
     """Check argv routing without requiring a GPU on the test host."""
     from types import SimpleNamespace
     from PV_experiments import core, standalone_sac, train
@@ -415,9 +434,11 @@ def test_cuda_manager_keeps_architecture_and_evaluation_device(monkeypatch, tmp_
     args = train.build_parser().parse_args([
         "--name", "duel", "--algorithm", "sac", "--device", "cuda", "--seeds", "0",
         "--epochs", "5040", "--critic-architecture", "dueling", "--dry-run",
-        "--uncertainty-spec", str(spec)])
+        "--uncertainty-spec", str(spec)] + (["--sac-variant",variant] if variant else []))
     train._run_locked(args, tmp_path)
     cfg, cmd = calls.pop()
+    assert cfg.get("sac_variant") == variant
+    if variant: assert cmd[cmd.index("--sac-variant")+1] == variant
     assert cmd[cmd.index("--device")+1] == "cuda"
     assert cmd[cmd.index("--critic-architecture")+1] == "dueling"
     monkeypatch.setattr(standalone_sac, "execute", record)

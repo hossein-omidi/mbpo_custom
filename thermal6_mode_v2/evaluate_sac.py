@@ -43,6 +43,8 @@ def main():
     cfg=load_config(weather_uncertainty=frozen['train_env']['weather_uncertainty'])
     if frozen['algo'].get('critic_architecture') is not None:
         cfg.sac.algo['critic_architecture'] = frozen['algo']['critic_architecture']
+    if frozen['algo'].get('sac_variant') is not None:
+        cfg.sac.algo['sac_variant'] = frozen['algo']['sac_variant']
     if build_scenario_protocol(cfg.sac.manifest,cfg.sac.protocol)!=split:raise ValueError('Current scenario protocol differs from frozen run')
     mode=cfg.sac.algo.get('policy_observation_mode','geometry10')
     if mode!=frozen['algo'].get('policy_observation_mode','geometry10'):raise ValueError('Policy observation mode mismatch')
@@ -68,6 +70,8 @@ def main():
         summary=dict(policy_observation_mode=mode,stage=a.stage,seed=meta['seed'],checkpoint_sha256=meta['final_checkpoint_sha256'],protocol_sha256=digest,methods={m:mc.nested_summary(records,m) for m in methods},paired_net_energy_differences={f'sac_minus_{m}':mc.nested_summary(records,lookup,paired=('sac',m)) for m in methods[1:]},scope='Fixed historical days, paired weather draws; one training seed; no population or training-seed confidence interval')
         if agent.critic_architecture is not None:
             summary['critic_architecture'] = agent.critic_architecture
+        if agent.sac_variant is not None:
+            summary['sac_variant'] = agent.sac_variant
         if agent.policy_encoder is not None:
             summary.update(policy_encoder=agent.policy_encoder, policy_observation_shape=list(agent.observation_shape))
         with new_output(a.out) as out:

@@ -218,6 +218,7 @@ def main(argv=None):
     day=p.add_mutually_exclusive_group(required=True);day.add_argument('--day');day.add_argument('--regime',choices=('clear','overcast','variable'))
     p.add_argument('--epochs',type=int,default=300);p.add_argument('--seed',type=int,default=0);p.add_argument('--eval-every',type=int,default=25)
     p.add_argument('--candidates-per-month',type=int,default=4);p.add_argument('--extra-draws',type=int,default=3)
+    p.add_argument('--sac-variant', choices=('paired', 'temporal', 'both'))
     p.add_argument('--critic-architecture',choices=('dueling',))
     p.add_argument('--reward-scale',type=float);p.add_argument('--target-entropy',type=float);p.add_argument('--alpha-init',type=float)
     p.add_argument('--threads',type=int,default=1);p.add_argument('--uncertainty-spec',required=True)
@@ -241,6 +242,9 @@ def main(argv=None):
     cfg=load_config(weather_uncertainty=spec);split=build_scenario_protocol(cfg.manifest,cfg.protocol)
     if a.day and a.day not in split['train_ids']:raise ValueError('Diagnostic day must be in frozen TRAIN partition')
     opts=dict(cfg.algo)
+    if a.sac_variant:
+        if not a.critic_architecture: p.error('Variant requires dueling')
+        opts['sac_variant'] = a.sac_variant
     if a.critic_architecture is not None:
         from SB3_workspace.policy import validate_critic_architecture
         validate_critic_architecture(a.critic_architecture,
@@ -276,7 +280,7 @@ def main(argv=None):
         torch.set_num_threads(a.threads);random.seed(a.seed);np.random.seed(a.seed);torch.manual_seed(a.seed)
         mode=opts.get("policy_observation_mode","geometry10")
         native=PVEnv(physical,observation_mode=mode)
-        agent=NativePolicy(env=native,device='cpu',observation_mode=mode,policy_encoder=opts.get('policy_encoder'),critic_architecture=opts.get('critic_architecture'),**{k:opts[k] for k in ('hidden_sizes','lr','gamma','tau','reward_scale','alpha_init','target_entropy','min_alpha','replay_size','start_steps','batch_size','updates_per_step')})
+        agent=NativePolicy(env=native,device='cpu',observation_mode=mode,policy_encoder=opts.get('policy_encoder'),critic_architecture=opts.get('critic_architecture'), sac_variant=opts.get('sac_variant'),**{k:opts[k] for k in ('hidden_sizes','lr','gamma','tau','reward_scale','alpha_init','target_entropy','min_alpha','replay_size','start_steps','batch_size','updates_per_step')})
         agent.model.action_space.seed(a.seed+cfg.protocol['split_seed']+29)
         atomic_json(out/'diagnostic_metadata.json',dict(status='running',scope='TRAIN same-day overfitting only',scenario_id=sid,training_draw=0,weather_sha256=expected,seed=a.seed,epochs=a.epochs,algo=opts,action_semantics=ACTION_SEMANTICS,protocol_sha256=split['protocol_sha256'],runtime=runtime_identity(ROOT,'training'),diagnostic_sha256=sha_file(Path(__file__)),resolved_mdp=physical.resolved_mdp,preflight_sha256=sha_file(audit)))
         methods=('fixed','astronomical','horizontal');refs=[evaluate(ev,agent,sid,0,m)[0] for m in methods];assert_pair(refs)

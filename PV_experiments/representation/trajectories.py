@@ -149,6 +149,8 @@ def load_physics_config(cfg,root):
     phys=load_config(weather_uncertainty=read_json(uncertainty_path(cfg,root)),model_overrides=overrides)
     if cfg.get('critic_architecture') is not None:
         phys.sac.algo['critic_architecture'] = cfg['critic_architecture']
+    if cfg.get('sac_variant') is not None:
+        phys.sac.algo['sac_variant'] = cfg['sac_variant']
     return phys
 
 

@@ -21,13 +21,13 @@ def test_no_fallback(monkeypatch):
 
 
 @pytest.mark.parametrize('device', ['cpu', 'cuda'])
-@pytest.mark.parametrize('architecture', [None, 'dueling'])
-def test_sac_transfer_and_resume(device, architecture):
+@pytest.mark.parametrize('architecture,variant', [(None, None), ('dueling', None), ('dueling', 'both')])
+def test_sac_transfer_and_resume(device, architecture, variant):
     if device == 'cuda' and not torch.cuda.is_available():
         pytest.skip('requires a CUDA GPU')
     def build(target):
         return make_agent(PVEnv(PhysicalSolar(), observation_mode=MODE), device=target,
-                          critic_architecture=architecture)
+                          critic_architecture=architecture, sac_variant=variant)
     agent = build('cpu')
     agent.model.learn(6)
     for _ in range(2):

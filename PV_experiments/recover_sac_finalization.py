@@ -298,6 +298,8 @@ def _load_context(run_dir: Path):
     saved_config = _json(run_dir / "config.json")
     if manager_cfg.get("critic_architecture") is not None:
         cfg.algo["critic_architecture"] = manager_cfg["critic_architecture"]
+    if manager_cfg.get("sac_variant") is not None:
+        cfg.algo["sac_variant"] = manager_cfg["sac_variant"]
     current_config = json.loads(json.dumps(cfg.to_dict(), sort_keys=True))
     if saved_config != current_config:
         raise ValueError(
