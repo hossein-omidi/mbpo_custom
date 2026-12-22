@@ -23,6 +23,18 @@ from .features import (normalize_encoder, policy_input_bounds, check_policy_inpu
                        wrap_policy_environment, encoder_policy_kwargs, check_model_encoder)
 
 
+def sac_device(device):
+    """Allow explicit CPU or a single visible NVIDIA GPU. Never fall back."""
+    resolved = torch.device(device)
+    if resolved == torch.device('cpu'):
+        return resolved
+    if resolved.type != 'cuda' or resolved.index not in (None, 0):
+        raise ValueError('Standalone SAC supports cpu or cuda (visible GPU 0)')
+    if not torch.version.cuda or not torch.cuda.is_available() or torch.cuda.device_count() != 1:
+        raise RuntimeError('CUDA requested. Expose one working GPU with CUDA_VISIBLE_DEVICES=0')
+    return torch.device('cuda:0')
+
+
 def require_cpu_runtime(device='cpu'):
     """Require the documented CPU-only runtime; never silently fall back to CUDA."""
     resolved = torch.device(device)
@@ -319,7 +331,7 @@ class NativePolicy:
         if self.policy_encoder is not None:
             self.spec['policy_encoder'] = self.policy_encoder
             self.spec['policy_observation_shape'] = list(self.observation_shape)
-        self.device = require_cpu_runtime(device)
+        self.device = require_cpu_runtime(device) if mbpo_kwargs is not None else sac_device(device)
         self.model = None
         self.train_env = None
         self.logger = EpisodeLogger()
@@ -340,7 +352,7 @@ class NativePolicy:
                 n_steps=1, use_sde=False, optimize_memory_usage=False,
                 replay_buffer_class=MixedReplay if mbpo_kwargs is not None else ReplayBuffer,
                 replay_buffer_kwargs=mbpo_kwargs, policy_kwargs=policy_kwargs,
-                seed=None, device=device, verbose=0)
+                seed=None, device=self.device, verbose=0)
             check_model_encoder(self.model, self.observation_mode, self.policy_encoder)
             self.model.set_logger(self.logger)
 

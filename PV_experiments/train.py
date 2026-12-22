@@ -15,7 +15,8 @@ from .core import (PROJECT_ROOT,base_path,initialize_experiment,load_experiment,
                    uncertainty_path,experiment_dir,execute,read_json,
                    command_override,require_files,atomic_json,
                    resolve_uncertainty_input)
-from SB3_workspace.policy import require_cpu_runtime
+from SB3_workspace.policy import require_cpu_runtime, sac_device
+from .core import convergence_path, config_path
 
 
 def train_plan(args,root=PROJECT_ROOT,dry_run=False):
@@ -43,7 +44,10 @@ def train_plan(args,root=PROJECT_ROOT,dry_run=False):
 
 
 def run(args,root=PROJECT_ROOT):
-    require_cpu_runtime(args.device or 'cpu')
+    if getattr(args,'algorithm','paired') == 'sac':
+        sac_device(args.device or 'cpu')
+    else:
+        require_cpu_runtime(args.device or 'cpu')
     from SAC_workspace.src.config.config import POLICY_OBSERVATION_MODE, POLICY_ENCODER
     if getattr(args,'algorithm','paired')!='sac' and (POLICY_OBSERVATION_MODE != 'geometry10' or POLICY_ENCODER != 'mlp'):
         raise ValueError('Thermal6-family modes are SAC-only. Use the native standalone SAC trainer; paired MBPO requires Geometry10.')
@@ -53,7 +57,16 @@ def run(args,root=PROJECT_ROOT):
 
 
 def _run_locked(args,root=PROJECT_ROOT):
+    strict = getattr(args, 'resume_only', False)
+    if strict and not config_path(args.name,root).is_file():
+        raise FileNotFoundError('Resume-only requires an existing experiment.json')
     cfg,seeds=train_plan(args,root,dry_run=args.dry_run)
+    if strict:
+        for seed in seeds:
+            for algorithm in cfg.get('algorithms',['sac','mbpo']):
+                folder = run_path(cfg,algorithm,seed,root)
+                if not (folder/'latest.pt').is_file() or not (folder/'run_metadata.json').is_file():
+                    raise FileNotFoundError(f'Resume-only requires an existing checkpoint and metadata: {folder}')
     print(f"Experiment: {cfg['name']} | seeds={seeds} | epochs={cfg['epochs']} | "
           f"uncertainty SHA256={cfg['uncertainty_sha256'][:16]}…",flush=True)
     print('Uncertainty interpretation:', cfg['uncertainty_interpretation'], flush=True)
@@ -67,7 +80,13 @@ def _run_locked(args,root=PROJECT_ROOT):
     if not args.dry_run:
         audit=experiment_dir(cfg,root)/'preflight'/'environment_audit.json'
         verified=False
-        identity=physical_preflight_identity(root,cfg['uncertainty_sha256'],root/'multirate_convergence.json')
+        report = convergence_path(cfg,root)
+        if cfg['device'] == 'cuda' and not report.exists():
+            if strict or (experiment_dir(cfg,root)/'runs').exists():
+                raise FileNotFoundError('Restore the original CUDA convergence report before resuming')
+            execute(cfg,'cuda_convergence',[sys.executable,'-m','geometry10_multirate_v1.verify_convergence',
+                    '--uncertainty-spec',str(frozen),'--out',str(report)],root=root)
+        identity=physical_preflight_identity(root,cfg['uncertainty_sha256'],report)
         if audit.exists():
             try:
                 data=read_json(audit)
@@ -78,6 +97,8 @@ def _run_locked(args,root=PROJECT_ROOT):
         if not verified and not args.skip_verification:
             command=[sys.executable,'-m','PostProcessing_MC_patch.tools.verify_mc_environment',
                      '--uncertainty-spec',str(frozen),'--out',str(audit)]
+            if cfg['device'] == 'cuda':
+                command += ['--convergence-report',str(report)]
             execute(cfg,'physical_preflight',command,root=root)
             data=read_json(audit)
             if data.get('status')!='passed': raise RuntimeError('Physical preflight did not pass')
@@ -99,8 +120,10 @@ def _run_locked(args,root=PROJECT_ROOT):
                  '--device',cfg['device']]
             if pause_after is not None:cmd+=['--pause-after',str(pause_after)]
             if algorithm=='mbpo':cmd+=command_override(cfg)
+            if strict and state != 'incomplete':
+                raise RuntimeError('Resume-only refuses fresh training')
             if state=='incomplete':
-                if not args.resume:
+                if not (args.resume or strict):
                     raise RuntimeError(f'{algorithm} seed {seed} has incomplete files at {directory}. '
                                        'Use --resume with matching latest.pt or inspect the failed run; no files were deleted.')
                 required=[directory/name for name in (
@@ -133,9 +156,10 @@ def build_parser():
     p.add_argument('--uncertainty-spec',default=None,help='Explicit uncertainty specification for a new experiment')
     p.add_argument('--use-default-hypothetical-uncertainty',action='store_true',
                    help='Explicitly opt into the repository 5%% hypothetical sensitivity specification')
-    p.add_argument('--device',choices=('cpu',),default=None,help='CPU-only modern training runtime')
+    p.add_argument('--device',choices=('cpu','cuda'),default=None,help='CUDA for standalone SAC only')
     p.add_argument('--model-epochs',type=int,default=None)
     p.add_argument('--model-max-train-samples',type=int,default=None)
+    p.add_argument('--resume-only',action='store_true',help='Never initialize missing experiments or runs')
     p.add_argument('--resume',action='store_true',help='Resume incomplete runs from matching latest.pt')
     p.add_argument('--pause-after',type=int,default=None,help='Pause at a scheduled checkpoint before frozen final epoch')
     p.add_argument('--dry-run',action='store_true',help='Show training commands only; do not create files')

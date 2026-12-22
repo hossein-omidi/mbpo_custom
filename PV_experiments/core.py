@@ -160,8 +160,8 @@ def load_experiment(name:str,root:Path=PROJECT_ROOT):
         raise ValueError('Frozen uncertainty specification changed or was removed. Never silently mix experimental assumptions.')
     if cfg.get('dataset_identity') is not None and cfg['dataset_identity']!=dataset_identity(root):
         raise ValueError('Current data differ from frozen experiment')
-    if cfg.get('device') != 'cpu':
-        raise ValueError('Managed experiments are CPU-only; use a new CPU experiment name')
+    if cfg.get('device') != 'cpu' and not (algorithms == ['sac'] and cfg.get('device') == 'cuda'):
+        raise ValueError('Invalid experiment device')
     if cfg.get('dependency_manifest_sha256') != dependency_manifest_identity(root):
         raise ValueError('Modern dependency manifests changed; use a new immutable experiment name')
     return cfg
@@ -172,10 +172,10 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
     model_max_train_samples:int | None=None,root:Path=PROJECT_ROOT,dry_run:bool=False,
     algorithms=None,policy_observation_mode=None):
     require_repo(root)
-    if device not in (None, 'cpu'):
-        raise ValueError('Managed PV experiments are CPU-only; use --device cpu')
     algorithms=['sac','mbpo'] if algorithms is None else list(algorithms)
     if algorithms not in (['sac'],['sac','mbpo']):raise ValueError('Invalid algorithm selection')
+    if device not in (None, 'cpu') and not (device == 'cuda' and algorithms == ['sac']):
+        raise ValueError('Only standalone SAC can use CUDA')
     if policy_observation_mode is None:
         if algorithms == ['sac']:
             # Keep the config module as the single source of truth for standalone SAC.
@@ -202,8 +202,8 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
             raise ValueError('Existing experiment predates source/data provenance; use a new experiment name')
         if cfg.get('training_runtime')!=runtime_identity(root) or cfg.get('dataset_identity')!=dataset_identity(root):
             raise ValueError('Experiment source/dataset changed; use a new experiment name')
-        if cfg.get('device') != 'cpu' or device not in (None, 'cpu'):
-            raise ValueError('Managed experiments are CPU-only; use a new experiment name')
+        if cfg.get('device') != (device or 'cpu'):
+            raise ValueError('Device differs from the frozen experiment')
         for field,value in [('epochs',epochs),('model_epochs',model_epochs),
                             ('model_max_train_samples',model_max_train_samples)]:
             if value is not None and cfg.get(field)!=value:
@@ -272,6 +272,13 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
     return data
 
 
+def convergence_path(cfg, root=PROJECT_ROOT):
+    # CUDA has a different torch runtime. Keep the CPU certificate intact.
+    if cfg.get('device') == 'cuda':
+        return base_path(cfg['name'], root) / 'multirate_convergence.json'
+    return root / 'multirate_convergence.json'
+
+
 def experiment_dir(cfg,root=PROJECT_ROOT):return base_path(cfg['name'],root)
 
 
@@ -323,7 +330,7 @@ def inspect_training_run(cfg,algorithm,seed,root=PROJECT_ROOT):
             raise ValueError(f'Run source/dataset/convergence identity differs from frozen experiment: {d}')
         if meta.get('convergence_report_sha256') is not None:
             from mbpo.audit_support import sha_file
-            if meta.get('convergence_report_sha256') != sha_file(root/'multirate_convergence.json'):
+            if meta.get('convergence_report_sha256') != sha_file(convergence_path(cfg,root)):
                 raise ValueError(f'Run was trained under a different multirate convergence certificate: {d}')
         resolved_path=d/'resolved_mdp.json'
         if resolved_path.is_file() and meta.get('clock_contract') != read_json(resolved_path).get('interval_physics'):
@@ -418,7 +425,7 @@ def _execute_locked(cfg,kind,command,root,seed,directory,log,job_path,lock_fd):
                 child_env['PV_AUDIT_EXPECTED_RUNTIME']=digest(cfg['training_runtime'])
                 child_env['PV_AUDIT_EXPECTED_DATASET']=canonical(cfg['dataset_identity'])
                 from mbpo.audit_support import sha_file
-                child_env['PV_AUDIT_EXPECTED_CONVERGENCE']=sha_file(root/'multirate_convergence.json')
+                child_env['PV_AUDIT_EXPECTED_CONVERGENCE']=sha_file(convergence_path(cfg,root))
             proc=subprocess.Popen(command,cwd=root,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                                   text=True,bufsize=1,pass_fds=(lock_fd,),env=child_env)
             assert proc.stdout is not None

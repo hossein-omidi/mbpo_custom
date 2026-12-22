@@ -17,7 +17,7 @@ from SAC_workspace.src.config.config import SACConfig, write_snapshot
 from SAC_workspace.src.environment.environment import SACEnvironment
 from SB3_workspace.workflow import attach_native, run_native_episode, restore_replay
 from SB3_workspace.workflow import restore_exploration_rng
-from SB3_workspace.policy import require_cpu_runtime
+from SB3_workspace.policy import sac_device
 from SAC_workspace.src.training.experiment_protocol import (
     PeriodicEvaluator, build_scenario_protocol, persist_scenario_protocol,
     prepare_run_metadata, start_training_session, finish_run_metadata,
@@ -26,8 +26,7 @@ from SAC_workspace.src.training.experiment_protocol import (
 
 
 def seed_all(seed, device='cpu'):
-    if torch.device(device).type != 'cpu':
-        raise ValueError('The modern PV training workflow is CPU-only')
+    sac_device(device)
     random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
 
 
@@ -37,8 +36,7 @@ def config_hash(cfg):
 
 class SACTrainer:
     def __init__(self, cfg: SACConfig, outdir, seed=0, device='cpu', resume=None):
-        require_cpu_runtime(device)
-        seed_all(seed, device='cpu')
+        seed_all(seed, device=device)
         self.cfg, self.seed = cfg, int(seed)
         self.outdir = Path(outdir).resolve()
         self.outdir.mkdir(parents=True, exist_ok=True)
@@ -157,8 +155,14 @@ class SACTrainer:
         self.scenario_rng.bit_generator.state = ckpt['scenario_rng']
         restore_exploration_rng(self, ckpt['exploration_rng'])
         torch.set_rng_state(ckpt['torch_rng'])
-        if self.agent.device.type == 'cuda' and ckpt.get('torch_cuda_rng') is not None:
+        if self.agent.model.num_timesteps != self.env_steps:
+            raise ValueError('Native SAC timestep count differs from checkpoint')
+        if self.agent.device.type == 'cuda':
+            if not isinstance(ckpt.get('torch_cuda_rng'), list) or len(ckpt['torch_cuda_rng']) != 1:
+                raise ValueError('CUDA resume needs a CUDA checkpoint. Stage a CPU migration first.')
             torch.cuda.set_rng_state_all(ckpt['torch_cuda_rng'])
+        elif ckpt.get('torch_cuda_rng') is not None:
+            raise ValueError('Cannot silently switch a CUDA training run to CPU')
         np.random.set_state(ckpt['numpy_rng'])
         random.setstate(ckpt['python_rng'])
         rng = self.env.unwrapped.np_random
@@ -169,6 +173,8 @@ class SACTrainer:
         recover_history(self._episode_path, ckpt.get('episode_commit'), self.epoch,
                         self.env_steps, self.env.horizon, updates=self.agent.updates)
         self.evaluator.reconcile(self.epoch, self.env.horizon)
+        print(f'Restored SAC on {self.agent.device}: epoch={self.epoch} steps={self.env_steps} '
+              f'updates={self.agent.updates} replay={self.buffer.size()}', flush=True)
 
     def _archive_inherited_evaluations(self, until, interval):
         """Retain authenticated former finals outside the active reporting grid."""

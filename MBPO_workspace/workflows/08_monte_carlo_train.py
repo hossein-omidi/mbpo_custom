@@ -23,12 +23,14 @@ def main(argv=None):
     parser.add_argument('--run-dir',required=True)
     parser.add_argument('--seed',type=int,default=0)
     parser.add_argument('--epochs',type=int,default=None,help='Absolute final epoch (not extra episodes)')
-    parser.add_argument('--device',choices=('cpu',),default='cpu')
+    parser.add_argument('--device',choices=('cpu','cuda'),default='cpu')
     parser.add_argument('--resume',default=None,help='Trusted checkpoint created by this exact configuration')
     parser.add_argument('--model-epochs',type=int,default=None)
     parser.add_argument('--model-max-train-samples',type=int,default=None)
     parser.add_argument('--pause-after',type=int,default=None)
     args=parser.parse_args(argv)
+    if args.device == 'cuda' and args.algorithm != 'sac':
+        parser.error('CUDA is for standalone SAC only')
     spec=normalized_spec(json.loads(Path(args.uncertainty_spec).read_text(encoding='utf-8')))
     if not spec['enabled']:
         parser.error('Uncertainty-augmented training requires enabled=true in assumptions')
