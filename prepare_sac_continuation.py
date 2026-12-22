@@ -22,7 +22,7 @@ from PV_experiments.core import (
     PROJECT_ROOT,
     atomic_json,
     base_path,
-    config_path,
+    convergence_path,
     experiment_dir,
     initialize_experiment,
     inspect_training_run,
@@ -30,7 +30,7 @@ from PV_experiments.core import (
     read_json,
     run_path,
 )
-from mbpo.audit_support import sha_file
+from mbpo.audit_support import sha_file, runtime_identity
 
 
 def main() -> None:
@@ -94,12 +94,16 @@ def main() -> None:
     frozen_spec = (experiment_dir(old_cfg, root) / "uncertainty_spec.json")
     spec_relative = frozen_spec.relative_to(root).as_posix()
 
+    if runtime_identity(root) != old_cfg["training_runtime"]:
+        raise ValueError("Restore the original training source and dependencies before extending")
+    architecture = old_cfg.get("critic_architecture")
     new_cfg = initialize_experiment(
         args.target,
         seeds=[args.seed],
         epochs=args.epochs,
         uncertainty_file=spec_relative,
-        device="cpu",
+        device=old_cfg["device"],
+        critic_architecture=architecture,
         root=root,
         algorithms=["sac"],
         policy_observation_mode=old_cfg["policy_observation_mode"],
@@ -112,6 +116,8 @@ def main() -> None:
         "uncertainty_sha256",
         "policy_observation_mode",
         "policy_encoder",
+        "device",
+        "critic_architecture",
         "policy_observation_shape",
     ):
         if new_cfg.get(field) != old_cfg.get(field):
@@ -119,6 +125,13 @@ def main() -> None:
                 f"ERROR: continuation contract differs in {field}; "
                 "the original checkpoint must not be resumed under changed sources/settings."
             )
+
+    if old_cfg["device"] == "cuda":
+        # CUDA certificates are per experiment and bound to the run identity.
+        report = convergence_path(new_cfg, root)
+        shutil.copyfile(convergence_path(old_cfg, root), report)
+        if sha_file(report) != old_meta["convergence_report_sha256"]:
+            raise ValueError("Copied CUDA certificate differs from the original run")
 
     new_run = run_path(new_cfg, "sac", args.seed, root)
     if new_run.exists():
@@ -138,6 +151,12 @@ def main() -> None:
 
     # The checkpoint remains at old_epoch. Mark only this COPY resumable.
     copied_meta["training_status"] = "paused"
+    # A parent final such as 5040 is off the child's 50-episode grid.
+    # The trainer verifies its snapshot and marker before archiving the rows.
+    if old_epoch % int(old_meta["evaluation_interval_episodes"]):
+        copied_meta["former_final_epochs"] = sorted(
+            set(old_meta.get("former_final_epochs", [])) | {old_epoch}
+        )
     for key in (
         "finished_utc",
         "training_loop_seconds",
@@ -169,12 +188,13 @@ def main() -> None:
     print(f"Target final epoch: {args.epochs}")
     print(f"Additional episodes: {args.epochs - old_epoch}")
     print(f"New run directory : {new_run}")
+    flag = f"--critic-architecture {architecture} " if architecture else ""
     print("\nNext, run the manager dry-run, then remove --dry-run to start training:")
     print(
         f"python -m PV_experiments.train --algorithm sac --name {args.target} "
-        f"--seeds {args.seed} --epochs {args.epochs} --device cpu "
+        f"--seeds {args.seed} --epochs {args.epochs} --device {new_cfg['device']} {flag}"
         f"--uncertainty-spec outputs/paper_experiments/{args.target}/uncertainty_spec.json "
-        f"--resume --dry-run"
+        f"--resume-only --dry-run"
     )
 
 

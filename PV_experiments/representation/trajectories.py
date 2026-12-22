@@ -146,7 +146,10 @@ def load_physics_config(cfg,root):
     from MBPO_workspace.src.config import load_config
     from PV_experiments.core import uncertainty_path
     overrides={k:cfg[k] for k in ('model_epochs','model_max_train_samples') if cfg.get(k) is not None}
-    return load_config(weather_uncertainty=read_json(uncertainty_path(cfg,root)),model_overrides=overrides)
+    phys=load_config(weather_uncertainty=read_json(uncertainty_path(cfg,root)),model_overrides=overrides)
+    if cfg.get('critic_architecture') is not None:
+        phys.sac.algo['critic_architecture'] = cfg['critic_architecture']
+    return phys
 
 
 def collect(cfg,split,data,stage,scope,root,out):

@@ -151,7 +151,9 @@ def load_experiment(name:str,root:Path=PROJECT_ROOT):
             raise ValueError('Invalid frozen SAC temporal observation shape')
         if encoder is None and 'policy_observation_shape' in cfg:
             raise ValueError('Unexpected temporal observation shape for instantaneous policy')
-    elif cfg.get('policy_encoder') is not None or 'policy_observation_shape' in cfg:
+        from SB3_workspace.policy import validate_critic_architecture
+        validate_critic_architecture(cfg.get('critic_architecture'), mode, encoder)
+    elif cfg.get('policy_encoder') is not None or 'policy_observation_shape' in cfg or cfg.get('critic_architecture') is not None:
         raise ValueError('Paired experiments cannot use a temporal policy encoder')
     if sorted(cfg.get('seeds',[]))!=cfg.get('seeds') or not cfg['seeds']:
         raise ValueError('Invalid experiment seed plan')
@@ -170,7 +172,7 @@ def load_experiment(name:str,root:Path=PROJECT_ROOT):
 def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int | None=None,
     uncertainty_file:str | None=None, device:str='cpu',model_epochs:int | None=None,
     model_max_train_samples:int | None=None,root:Path=PROJECT_ROOT,dry_run:bool=False,
-    algorithms=None,policy_observation_mode=None):
+    algorithms=None,policy_observation_mode=None,critic_architecture=None):
     require_repo(root)
     algorithms=['sac','mbpo'] if algorithms is None else list(algorithms)
     if algorithms not in (['sac'],['sac','mbpo']):raise ValueError('Invalid algorithm selection')
@@ -190,12 +192,17 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
     if algorithms == ['sac']:
         from SAC_workspace.src.config.config import configured_policy_encoder
         encoder = configured_policy_encoder(policy_observation_mode)
+    from SB3_workspace.policy import validate_critic_architecture
+    validate_critic_architecture(critic_architecture, policy_observation_mode, encoder,
+                                 mbpo=algorithms != ['sac'])
     path=config_path(name,root)
     requested=sorted(seeds) if seeds is not None else None
     if path.exists():
         cfg=load_experiment(name,root)
         if cfg.get('algorithms',['sac','mbpo'])!=algorithms or cfg.get('policy_observation_mode','geometry10')!=policy_observation_mode:
             raise ValueError('Frozen algorithm or policy observation mode differs; use the original mode or a new experiment name')
+        if cfg.get('critic_architecture') != critic_architecture:
+            raise ValueError('Frozen critic architecture differs; repeat original flags or use a fresh name')
         if cfg.get('policy_encoder') != encoder:
             raise ValueError('Frozen policy encoder differs; use the original encoder or a new experiment name')
         if cfg.get('training_runtime') is None or cfg.get('dataset_identity') is None:
@@ -251,6 +258,8 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
     }
     if algorithms==['sac']:
         from SB3_workspace.env import policy_features
+        if critic_architecture is not None:
+            data['critic_architecture'] = critic_architecture
         data.update(algorithms=algorithms,policy_observation_mode=policy_observation_mode,
                     policy_observation_features=list(policy_features(policy_observation_mode)))
         if encoder is not None:
@@ -315,6 +324,8 @@ def inspect_training_run(cfg,algorithm,seed,root=PROJECT_ROOT):
         if algorithm!='sac' or meta.get('policy_observation_mode','geometry10')!=mode or meta.get('policy_state_dim',STATE_DIM)!=len(features) or meta.get('policy_observation_features',features if mode=='geometry10' else None)!=features:
             raise ValueError('Run policy observation contract differs from frozen experiment')
         saved=read_json(d/'config.json')
+        if saved['algo'].get('critic_architecture') != cfg.get('critic_architecture'):
+            raise ValueError('Saved SAC critic architecture differs from frozen experiment')
         if saved['algo'].get('policy_observation_mode','geometry10')!=mode:
             raise ValueError('Saved SAC configuration differs from frozen policy mode')
         if (meta.get('policy_encoder') != cfg.get('policy_encoder') or

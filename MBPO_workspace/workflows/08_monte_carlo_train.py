@@ -28,9 +28,12 @@ def main(argv=None):
     parser.add_argument('--model-epochs',type=int,default=None)
     parser.add_argument('--model-max-train-samples',type=int,default=None)
     parser.add_argument('--pause-after',type=int,default=None)
+    parser.add_argument('--critic-architecture',choices=('dueling',))
     args=parser.parse_args(argv)
     if args.device == 'cuda' and args.algorithm != 'sac':
         parser.error('CUDA is for standalone SAC only')
+    if args.critic_architecture and args.algorithm != 'sac':
+        parser.error('Dueling critic is standalone SAC only')
     spec=normalized_spec(json.loads(Path(args.uncertainty_spec).read_text(encoding='utf-8')))
     if not spec['enabled']:
         parser.error('Uncertainty-augmented training requires enabled=true in assumptions')
@@ -55,6 +58,11 @@ def main(argv=None):
         from SAC_workspace.src.config.config import load_config
         from SAC_workspace.src.training.trainer import SACTrainer
         cfg=load_config(weather_uncertainty=spec)
+        if args.critic_architecture:
+            from SB3_workspace.policy import validate_critic_architecture
+            validate_critic_architecture(args.critic_architecture,
+                cfg.algo.get('policy_observation_mode','geometry10'), cfg.algo.get('policy_encoder'))
+            cfg.algo['critic_architecture'] = args.critic_architecture
         trainer=SACTrainer(cfg,args.run_dir,seed=args.seed,device=args.device,resume=args.resume)
     else:
         from MBPO_workspace.src.config import load_config

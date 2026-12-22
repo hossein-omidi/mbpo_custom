@@ -1,4 +1,4 @@
-"""CPU numerical fixture for experiment/v2 at 4fd21750 and SB3 2.7.1. Run with PYTHONPATH=."""
+"""CPU numerical fixture for experiment/v2 and SB3 2.7.1. Run with PYTHONPATH=."""
 
 import random
 from contextlib import nullcontext
@@ -10,7 +10,7 @@ from SB3_workspace.tests.test_weather_gru import PhysicalSolar, MODE, ENCODER, P
 from SB3_workspace.policy import NativePolicy, instrument_sac_training
 
 
-def run(logging):
+def run(logging, critic_architecture=None):
     random.seed(36)
     np.random.seed(36)
     torch.manual_seed(36)
@@ -18,6 +18,7 @@ def run(logging):
         env=PVEnv(PhysicalSolar(), observation_mode=MODE),
         observation_mode=MODE,
         policy_encoder=ENCODER,
+        critic_architecture=critic_architecture,
         hidden_sizes=(128, 128),
         replay_size=64,
         start_steps=3,
@@ -94,6 +95,8 @@ def run(logging):
 
 if __name__ == "__main__":
     torch.set_num_threads(1)
-    a, b = run(False), run(True)
-    assert a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
-    print("identical policy, target and log-alpha tensors", len(a))
+    for architecture in (None, "dueling"):
+        print("critic architecture", architecture)
+        a, b = run(False, architecture), run(True, architecture)
+        assert a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
+        print("identical policy, target and log-alpha tensors", len(a))

@@ -11,7 +11,7 @@ export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MPLBACKEND=Agg
 export PV_POLICY_OBSERVATION_MODE=thermal6_solar_relative PV_POLICY_ENCODER=weather_gru
 unset PYTHONOPTIMIZE
 python -m pytest -q --tb=short \
-    SB3_workspace/tests/test_{day_block_schedule_v2,geometry10_action_slew,logging_regression,motion_critic,native_runtime,thermal6_diffuse_mode,thermal6_ghi_mode,thermal6_mode,thermal6_solar_relative_mode,weather_gru}.py \
+    SB3_workspace/tests/test_{day_block_schedule_v2,geometry10_action_slew,logging_regression,motion_critic,dueling_critic,sac_device,native_runtime,thermal6_diffuse_mode,thermal6_ghi_mode,thermal6_mode,thermal6_solar_relative_mode,weather_gru}.py \
     MBPO_workspace/tests/test_{stage5_training_recovery,stage6_readiness}.py \
     SAC_workspace/tests/test_{session_integrity,standalone_sac_reporting}.py
 python -m PV_experiments.diagnostics.bellman_probe

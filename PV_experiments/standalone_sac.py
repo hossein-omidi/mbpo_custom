@@ -222,6 +222,10 @@ def validate_tables(out, meta, split, stage, draws, run_dir=None):
     daily = pd.read_csv(out/FILES[1], dtype={'scenario_id':str, 'method':str, 'weather_sha256':str})
     trace = pd.read_csv(out/FILES[2], dtype={'scenario_id':str, 'method':str})
     summary = read_json(out/FILES[0])
+    if run_dir is not None:
+        algo = read_json(Path(run_dir)/'config.json')['algo']
+        if summary.get('critic_architecture') != algo.get('critic_architecture'):
+            raise ValueError('Evaluation critic architecture differs from training')
     if (summary['stage'] != stage or summary['seed'] != meta['seed'] or
             summary['checkpoint_sha256'] != meta['final_checkpoint_sha256'] or
             summary['protocol_sha256'] != meta['scenario_protocol_sha256'] or
@@ -356,7 +360,7 @@ def evaluate_managed(args, cfg, seeds, root):
             sealed_data(cfg,seed,args.mode,root,verified,draws=draws)
             print('SKIP verified evaluation:',out); continue
         cmd = [sys.executable,'-m','thermal6_mode_v2.evaluate_sac','--run',str(run),
-               '--out',str(out),'--stage',args.mode,'--draws',str(draws),'--trusted-local-checkpoint']
+               '--out',str(out),'--device',cfg['device'],'--stage',args.mode,'--draws',str(draws),'--trusted-local-checkpoint']
         if args.mode=='test': cmd.append('--confirm-test')
         execute(cfg,'evaluate_sac_'+args.mode,cmd,root=root,seed=seed,dry_run=args.dry_run)
         if not args.dry_run:

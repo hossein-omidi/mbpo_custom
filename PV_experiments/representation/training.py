@@ -8,6 +8,36 @@ from .motion_diagnostics import render_fit_history, render_probabilistic_gate
 
 
 
+def q_diagnostics(critic, observations, actions):
+    """Describe complete Q values and, when present, their two learned heads."""
+    import torch
+    from SB3_workspace.policy import DuelingMotionCritic
+
+    result = {}
+    with torch.no_grad():
+        if isinstance(critic, DuelingMotionCritic):
+            components = critic.components(observations, actions)
+            estimates = []
+            for i, (value, advantage) in enumerate(components, 1):
+                if not torch.isfinite(value).all() or not torch.isfinite(advantage).all():
+                    raise FloatingPointError("Nonfinite dueling critic component")
+                estimates.append(value + advantage)
+                result.update({
+                    f"q{i}_state_value_mean": float(value.mean()),
+                    f"q{i}_advantage_mean": float(advantage.mean()),
+                    f"q{i}_mean_abs_advantage": float(advantage.abs().mean()),
+                })
+            q1, q2 = estimates
+            result["advantage_reference"] = "weighted quadrature mean over feasible executed motions"
+        else:
+            q1, q2 = critic(observations, actions)
+        if not torch.isfinite(q1).all() or not torch.isfinite(q2).all():
+            raise FloatingPointError("Nonfinite final-checkpoint twin-Q diagnostic")
+        result.update(mean_abs_q_disagreement=float((q1-q2).abs().mean()),
+                      q1_mean=float(q1.mean()),q2_mean=float(q2.mean()))
+    return result
+
+
 def _final_checkpoint_q_disagreement(cfg, seeds, root):
     """Measure Q1−Q2 disagreement on frozen validation policy states.
 
@@ -40,18 +70,12 @@ def _final_checkpoint_q_disagreement(cfg, seeds, root):
                     raise ValueError(f"{sid}: incomplete final-checkpoint Q diagnostic states")
                 observations = np.stack([row[0] for row in states]).astype(np.float32)
                 actions = np.stack([row[1] for row in states]).astype(np.float32)
-                with torch.no_grad():
-                    q1, q2 = agent.model.critic(
-                        torch.as_tensor(observations, dtype=torch.float32, device=agent.model.device),
-                        torch.as_tensor(actions, dtype=torch.float32, device=agent.model.device))
-                q1 = q1.detach().cpu().numpy().reshape(-1)
-                q2 = q2.detach().cpu().numpy().reshape(-1)
-                if not np.isfinite(np.r_[q1,q2]).all():
-                    raise FloatingPointError("Nonfinite final-checkpoint twin-Q diagnostic")
+                diagnostics = q_diagnostics(
+                    agent.model.critic,
+                    torch.as_tensor(observations, dtype=torch.float32, device=agent.model.device),
+                    torch.as_tensor(actions, dtype=torch.float32, device=agent.model.device))
                 rows.append(dict(seed=int(seed),scenario_id=str(sid),
-                    mean_abs_q_disagreement=float(np.mean(np.abs(q1-q2))),
-                    q1_mean=float(np.mean(q1)),q2_mean=float(np.mean(q2)),
-                    n_policy_steps=int(len(q1)),
+                    **diagnostics, n_policy_steps=int(len(actions)),
                     units="SB3 scaled reward units; final checkpoint on deterministic validation states"))
         finally:
             env.close()

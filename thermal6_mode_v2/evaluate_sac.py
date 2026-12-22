@@ -9,6 +9,7 @@ import sys
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--device',choices=('cpu','cuda'),default='cpu')
     p.add_argument('--run',type=Path,required=True)
     p.add_argument('--out',type=Path,required=True)
     p.add_argument('--stage',choices=('smoke','validation','test'),default='validation')
@@ -40,6 +41,8 @@ def main():
     body=dict(split);digest=body.pop('protocol_sha256')
     if digest!=canonical_json_sha256(body) or digest!=meta['scenario_protocol_sha256']:raise ValueError('Invalid frozen partition')
     cfg=load_config(weather_uncertainty=frozen['train_env']['weather_uncertainty'])
+    if frozen['algo'].get('critic_architecture') is not None:
+        cfg.sac.algo['critic_architecture'] = frozen['algo']['critic_architecture']
     if build_scenario_protocol(cfg.sac.manifest,cfg.sac.protocol)!=split:raise ValueError('Current scenario protocol differs from frozen run')
     mode=cfg.sac.algo.get('policy_observation_mode','geometry10')
     if mode!=frozen['algo'].get('policy_observation_mode','geometry10'):raise ValueError('Policy observation mode mismatch')
@@ -48,7 +51,7 @@ def main():
     days=list(split['validation_ids' if a.stage=='smoke' else a.stage+'_ids'])
     if a.stage=='smoke': days=days[:2]
     if not days or len(set(days))!=len(days) or set(days)&set(split['train_ids']):raise ValueError('Invalid independent evaluation partition')
-    agent=mc.load_policy(cfg,'sac',run/'latest.pt','cpu',expected_protocol_sha256=digest,expected_seed=meta['seed'],expected_epoch=meta['final_epoch'],expected_sha=meta['final_checkpoint_sha256'])
+    agent=mc.load_policy(cfg,'sac',run/'latest.pt',a.device,expected_protocol_sha256=digest,expected_seed=meta['seed'],expected_epoch=meta['final_epoch'],expected_sha=meta['final_checkpoint_sha256'])
     env=SACEnvironment(cfg.sac.eval_env)
     methods=('sac','astronomical','fixed','horizontal'); records=[];trajectories=[]
     try:
@@ -63,6 +66,8 @@ def main():
             print('Evaluated',sid,flush=True)
         lookup={(r['scenario_id'],r['draw'],r['method']):r['net_kwh'] for r in records}
         summary=dict(policy_observation_mode=mode,stage=a.stage,seed=meta['seed'],checkpoint_sha256=meta['final_checkpoint_sha256'],protocol_sha256=digest,methods={m:mc.nested_summary(records,m) for m in methods},paired_net_energy_differences={f'sac_minus_{m}':mc.nested_summary(records,lookup,paired=('sac',m)) for m in methods[1:]},scope='Fixed historical days, paired weather draws; one training seed; no population or training-seed confidence interval')
+        if agent.critic_architecture is not None:
+            summary['critic_architecture'] = agent.critic_architecture
         if agent.policy_encoder is not None:
             summary.update(policy_encoder=agent.policy_encoder, policy_observation_shape=list(agent.observation_shape))
         with new_output(a.out) as out:

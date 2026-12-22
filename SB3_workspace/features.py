@@ -115,7 +115,10 @@ def evaluation_environment(policy, physical):
     encoder = getattr(policy, 'policy_encoder', None)
     if encoder is None:
         return physical
-    return TemporalEvaluationEnv(physical, policy.observation_mode, encoder)
+    env = TemporalEvaluationEnv(physical, policy.observation_mode, encoder)
+    if getattr(policy, 'critic_architecture', None) == 'dueling':
+        policy.check_motion_scales(env.adapter)
+    return env
 
 
 class WeatherGRUExtractor(BaseFeaturesExtractor):

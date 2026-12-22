@@ -262,13 +262,19 @@ class ExecutedMotionCritic(ContinuousCritic):
         self.tilt_units = (TILT_MAX_DEG - TILT_MIN_DEG) / tilt_step
         self.azimuth_units = AZIMUTH_HALF_RANGE_DEG / az_step
 
-    def executed(self, obs, actions):
+    def motion_bounds(self, obs):
         tilt = obs[:, -1, self.tilt_index].clamp(0., 1.)
         az = obs[:, -1, self.azimuth_index].clamp(-1., 1.)
         # Compute distance to each stop in command units. Interior inputs
         # are passed through bit-for-bit, including the exact zero command.
         lower = torch.stack((-tilt*self.tilt_units, (-1.-az)*self.azimuth_units), dim=1)
         upper = torch.stack(((1.-tilt)*self.tilt_units, (1.-az)*self.azimuth_units), dim=1)
+        return lower, upper
+
+    def executed(self, obs, actions):
+        if obs.ndim != 3 or actions.shape != (obs.shape[0], ACTION_DIM):
+            raise ValueError("Expected one two-axis command per temporal observation")
+        lower, upper = self.motion_bounds(obs)
         return torch.clamp(actions, min=lower, max=upper)
 
     def forward(self, obs, actions):
@@ -278,18 +284,129 @@ class ExecutedMotionCritic(ContinuousCritic):
         return super().q1_forward(obs, self.executed(obs, actions))
 
 
+def validate_critic_architecture(architecture, observation_mode, encoder, *, mbpo=False):
+    """Absence selects the original critic and preserves its checkpoint spec."""
+    if architecture is None:
+        return
+    if (architecture != 'dueling' or observation_mode != THERMAL6_SOLAR_RELATIVE
+            or encoder is None or mbpo):
+        raise ValueError('Dueling requires standalone solar-relative SAC with a weather GRU')
+
+
+class DuelingQ(torch.nn.Module):
+    """One Q network with shared state features and separate value/advantage heads.
+
+    Split the first advantage layer into state and action projections. This is
+    equivalent to concatenation followed by a linear layer, but the expensive
+    state projection is computed only once for the action and all quadrature
+    nodes. Preserve gradients through the reference integral during critic fitting.
+    """
+    def __init__(self, features_dim, action_dim, net_arch, activation_fn):
+        super().__init__()
+        if len(net_arch) < 2 or any(type(n) is not int or n <= 0 for n in net_arch):
+            raise ValueError('Dueling critic requires at least two positive hidden widths')
+        layers = []
+        width = features_dim
+        for hidden in net_arch[:-1]:
+            layers.extend((torch.nn.Linear(width, hidden), activation_fn()))
+            width = hidden
+        self.state = torch.nn.Sequential(*layers)
+        self.value = torch.nn.Sequential(torch.nn.Linear(width, net_arch[-1]),
+                                         activation_fn(), torch.nn.Linear(net_arch[-1], 1))
+        # A shared constant offset of the advantage output cancels, so omit its bias.
+        self.adv_state = torch.nn.Linear(width, net_arch[-1])
+        self.adv_action = torch.nn.Linear(action_dim, net_arch[-1], bias=False)
+        self.activation = activation_fn()
+        self.adv_out = torch.nn.Linear(net_arch[-1], 1, bias=False)
+
+    def components(self, features, actions, anchors, weights):
+        state = self.state(features)
+        common = self.adv_state(state)
+        raw = self.adv_out(self.activation(common + self.adv_action(actions)))
+        samples = self.adv_out(self.activation(
+            common[:, None, :] + self.adv_action(anchors)))
+        mean = (samples * weights[None, :, None]).sum(dim=1)
+        return self.value(state), raw - mean
+
+    def forward(self, features, actions, anchors, weights):
+        value, advantage = self.components(features, actions, anchors, weights)
+        return value + advantage
+
+
+class DuelingMotionCritic(ExecutedMotionCritic):
+    """Native SB3 twin Q interface with normalized continuous-action advantages.
+
+    The gauge is the weighted mean over a deterministic tensor-product
+    three-point Gauss-Legendre rule on the current feasible motion rectangle.
+    It approximates a uniform integral; the discrete weighted mean is zero
+    exactly up to floating point. It does not constrain the sign or ranking of
+    actions and is independent of the policy, reward, and weather realization.
+    """
+    def __init__(self, *, action_scales, **kwargs):
+        super().__init__(action_scales=action_scales, **kwargs)
+        # Replace the original registered SB3 Q heads before the optimizer exists.
+        self.q_networks = []
+        # Keep the CPU sampling stream aligned with the original SB3 model.
+        # Reseed the private stream to avoid reusing the next actor noise as weights.
+        with torch.random.fork_rng(devices=[]):
+            seed = torch.randint(0, 2**62, (), dtype=torch.int64).item()
+            torch.random.default_generator.manual_seed(seed)
+            for i in range(self.n_critics):
+                net = DuelingQ(kwargs['features_dim'], ACTION_DIM, kwargs['net_arch'],
+                               kwargs.get('activation_fn', torch.nn.ReLU))
+                setattr(self, f'qf{i}', net)
+                self.q_networks.append(net)
+        points, weights = np.polynomial.legendre.leggauss(3)
+        nodes = np.stack(np.meshgrid(points, points, indexing='ij'), axis=-1).reshape(-1, ACTION_DIM)
+        mass = np.outer(weights, weights).ravel() / 4.
+        # Rebuild this fixed rule on load. Stored weights cannot override it.
+        self.register_buffer('quadrature_nodes', torch.as_tensor(nodes, dtype=torch.float32), persistent=False)
+        self.register_buffer('quadrature_weights', torch.as_tensor(mass, dtype=torch.float32), persistent=False)
+
+    def anchors(self, obs):
+        lower, upper = self.motion_bounds(obs)
+        lower, upper = lower.clamp(min=-1.), upper.clamp(max=1.)
+        return ((lower + upper)[:, None, :] +
+                (upper - lower)[:, None, :] * self.quadrature_nodes[None, :, :]) * .5
+
+    def _inputs(self, obs, actions, *, first=False):
+        with torch.set_grad_enabled(torch.is_grad_enabled() and
+                                    not first and not self.share_features_extractor):
+            features = self.extract_features(obs, self.features_extractor)
+        return features, self.executed(obs, actions), self.anchors(obs), self.quadrature_weights
+
+    def components(self, obs, actions):
+        """Diagnostic decomposition; same tensors used by forward()."""
+        inputs = self._inputs(obs, actions)
+        return tuple(net.components(*inputs) for net in self.q_networks)
+
+    def forward(self, obs, actions):
+        inputs = self._inputs(obs, actions)
+        return tuple(net(*inputs) for net in self.q_networks)
+
+    def q1_forward(self, obs, actions):
+        return self.q_networks[0](*self._inputs(obs, actions, first=True))
+
+
 class MotionSACPolicy(SACPolicy):
     """SB3 creates both online and target critics with this factory."""
-    def __init__(self, *args, action_scales, **kwargs):
+    def __init__(self, *args, action_scales, critic_architecture=None, **kwargs):
+        if critic_architecture not in (None, 'dueling'):
+            raise ValueError('Unknown motion critic architecture')
+        self.critic_architecture = critic_architecture
         self.action_scales = tuple(action_scales)
         super().__init__(*args, **kwargs)
 
     def make_critic(self, features_extractor=None):
         kwargs = self._update_features_extractor(self.critic_kwargs, features_extractor)
-        return ExecutedMotionCritic(action_scales=self.action_scales, **kwargs).to(self.device)
+        cls = DuelingMotionCritic if self.critic_architecture == 'dueling' else ExecutedMotionCritic
+        return cls(action_scales=self.action_scales, **kwargs).to(self.device)
 
     def _get_constructor_parameters(self):
-        return dict(super()._get_constructor_parameters(), action_scales=self.action_scales)
+        data = dict(super()._get_constructor_parameters(), action_scales=self.action_scales)
+        if self.critic_architecture is not None:
+            data['critic_architecture'] = self.critic_architecture
+        return data
 
 
 class NativePolicy:
@@ -302,7 +419,8 @@ class NativePolicy:
                  lr=3e-4, gamma=1., tau=.005, reward_scale=100., alpha_init=1.,
                  target_entropy=-2., min_alpha=None, device='cpu', env=None,
                  replay_size=50_000, start_steps=8_000, batch_size=256, updates_per_step=2,
-                 mbpo_kwargs=None, observation_mode="geometry10", policy_encoder=None):
+                 mbpo_kwargs=None, observation_mode="geometry10", policy_encoder=None,
+                 critic_architecture=None):
         if sb3.__version__ != SB3_VERSION:
             raise RuntimeError(f'Expected stable-baselines3=={SB3_VERSION}, found {sb3.__version__}')
         if min_alpha is not None:
@@ -311,6 +429,9 @@ class NativePolicy:
         low, high = policy_bounds(observation_mode)
         self.state_dim = len(low)
         self.policy_encoder = normalize_encoder(observation_mode, policy_encoder)
+        validate_critic_architecture(critic_architecture, observation_mode, self.policy_encoder,
+                                     mbpo=mbpo_kwargs is not None)
+        self.critic_architecture = critic_architecture
         self.observation_shape = policy_input_bounds(observation_mode, self.policy_encoder)[0].shape
         state_dim = self.state_dim if state_dim is None else state_dim
         if observation_mode != "geometry10" and mbpo_kwargs is not None:
@@ -331,6 +452,8 @@ class NativePolicy:
         if self.policy_encoder is not None:
             self.spec['policy_encoder'] = self.policy_encoder
             self.spec['policy_observation_shape'] = list(self.observation_shape)
+        if critic_architecture is not None:
+            self.spec['critic_architecture'] = critic_architecture
         self.device = require_cpu_runtime(device) if mbpo_kwargs is not None else sac_device(device)
         self.model = None
         self.train_env = None
@@ -345,6 +468,8 @@ class NativePolicy:
             if self.policy_encoder is not None:
                 policy_class = MotionSACPolicy
                 policy_kwargs['action_scales'] = _action_scales(env)
+                if critic_architecture is not None:
+                    policy_kwargs['critic_architecture'] = critic_architecture
             self.model = SAC(policy_class, self.train_env, learning_rate=float(lr),
                 buffer_size=int(replay_size), learning_starts=int(start_steps), batch_size=int(batch_size),
                 tau=float(tau), gamma=float(gamma), train_freq=(1,'step'), gradient_steps=int(updates_per_step),
@@ -375,6 +500,11 @@ class NativePolicy:
         action, _ = self.model.predict(self.validate_observation(state), deterministic=deterministic)
         return np.asarray(action, dtype=np.float32)
 
+    def check_motion_scales(self, env):
+        expected = _action_scales(env)
+        if any(c.action_scales != expected for c in (self.model.critic, self.model.critic_target)):
+            raise ValueError("Checkpoint and environment movement scales differ")
+
     def state_dict(self):
         archive = BytesIO()
         self.model.save(archive)
@@ -394,12 +524,16 @@ class NativePolicy:
         check_model_encoder(self.model, self.observation_mode, self.policy_encoder)
         if self.policy_encoder is not None:
             for critic in (self.model.critic, self.model.critic_target):
-                if not isinstance(critic, ExecutedMotionCritic):
-                    raise ValueError("Expected executed-motion critics. Use a fresh experiment.")
-                if self.train_env is not None:
-                    expected = _action_scales(self.train_env.unwrapped)
-                    if critic.action_scales != expected:
-                        raise ValueError("Checkpoint and environment movement scales differ")
+                expected_class = (DuelingMotionCritic if self.critic_architecture == 'dueling'
+                                  else ExecutedMotionCritic)
+                if type(critic) is not expected_class:
+                    raise ValueError("Checkpoint critic architecture differs. Use a fresh experiment.")
+                if self.critic_architecture == 'dueling' and (
+                        len(critic.q_networks) != 2 or
+                        list(self.model.policy.net_arch['qf']) != self.spec['hidden_sizes']):
+                    raise ValueError("Checkpoint twin critic layout differs")
+            if self.train_env is not None:
+                self.check_motion_scales(self.train_env.unwrapped)
         self.model.set_logger(self.logger)
         actual = self.actor.state_dict()
         if self.updates != state['updates'] or set(actual) != set(state['actor']) or any(not torch.equal(v.detach().cpu(), state['actor'][k].cpu()) for k,v in actual.items()):

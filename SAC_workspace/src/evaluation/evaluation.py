@@ -124,7 +124,7 @@ def load_agent(cfg: SACConfig, checkpoint: str | Path, device='cpu') -> SACAgent
                      gamma=cfg.algo['gamma'], tau=cfg.algo['tau'], reward_scale=cfg.algo['reward_scale'],
                      alpha_init=cfg.algo['alpha_init'], target_entropy=cfg.algo['target_entropy'], min_alpha=cfg.algo['min_alpha'], device=device,
                      observation_mode=cfg.algo.get('policy_observation_mode','geometry10'),
-                     policy_encoder=cfg.algo.get('policy_encoder'))
+                     policy_encoder=cfg.algo.get('policy_encoder'), critic_architecture=cfg.algo.get('critic_architecture'))
     agent.load_state_dict(state)
     agent.actor.eval()
     agent.checkpoint_resolved_mdp = data.get('resolved_mdp')

@@ -29,6 +29,7 @@ def train_plan(args,root=PROJECT_ROOT,dry_run=False):
     cfg=initialize_experiment(args.name,seeds=specified,epochs=args.epochs,
         uncertainty_file=uncertainty_file,device=args.device or 'cpu',
         model_epochs=args.model_epochs,model_max_train_samples=args.model_max_train_samples,
+        critic_architecture=getattr(args,'critic_architecture',None),
         root=root,dry_run=dry_run,**selection)
     reference=getattr(args,'readiness_reference',None)
     if reference is not None:
@@ -118,6 +119,8 @@ def _run_locked(args,root=PROJECT_ROOT):
                  '--algorithm',algorithm,'--uncertainty-spec',str(frozen),
                  '--run-dir',str(directory),'--seed',str(seed),'--epochs',str(cfg['epochs']),
                  '--device',cfg['device']]
+            if cfg.get('critic_architecture') is not None:
+                cmd+=['--critic-architecture',cfg['critic_architecture']]
             if pause_after is not None:cmd+=['--pause-after',str(pause_after)]
             if algorithm=='mbpo':cmd+=command_override(cfg)
             if strict and state != 'incomplete':
@@ -150,6 +153,8 @@ def _run_locked(args,root=PROJECT_ROOT):
 def build_parser():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--name',required=True,help='Immutable experiment ID')
+    p.add_argument('--critic-architecture', choices=('dueling',),
+                   help='Opt-in continuous-action dueling critic (standalone solar-relative Weather-GRU SAC).')
     p.add_argument('--algorithm',choices=('paired','sac'),default='paired',help='Use sac for a standalone native SAC experiment; paired preserves the original manager')
     p.add_argument('--seeds',default=None,help='0:4 inclusive, or 0,2,4; default on first run 0:4')
     p.add_argument('--epochs',type=int,default=None,help='Default on first run: 2000; frozen thereafter')

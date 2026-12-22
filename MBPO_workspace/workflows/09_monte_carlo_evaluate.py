@@ -207,7 +207,7 @@ def load_policy(cfg,which,checkpoint,device,expected_protocol_sha256=None, *, ex
           tau=a['tau'],reward_scale=a['reward_scale'],alpha_init=a['alpha_init'],
           target_entropy=a['target_entropy'],min_alpha=a['min_alpha'],device=device,
           observation_mode=a.get('policy_observation_mode','geometry10'),
-          policy_encoder=a.get('policy_encoder'))
+          policy_encoder=a.get('policy_encoder'), critic_architecture=a.get('critic_architecture'))
     agent.load_state_dict(data['agent']);agent.actor.eval()
     agent.loaded_checkpoint_sha256=loaded_sha
     agent.loaded_checkpoint_seed=int(data['seed']); agent.loaded_checkpoint_epoch=int(data['epoch'])

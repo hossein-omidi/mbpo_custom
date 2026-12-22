@@ -1,6 +1,6 @@
 """Validation audit. Run from the repository used for training. Only use --probe with your own trusted local checkpoint."""
 
-import argparse, json, hashlib, io, sys, zipfile, traceback
+import argparse, json, hashlib, sys, zipfile, traceback
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -27,10 +27,9 @@ def check(ok, msg):
 def probe(root, r, v, t, meta, rows):
     sys.path.insert(0, str(Path.cwd()))
     import torch
-    from stable_baselines3 import SAC
-    from types import SimpleNamespace
+    import importlib
     from SAC_workspace.src.environment.environment import SACEnvironment
-    from SAC_workspace.src.config.config import load_config
+    from MBPO_workspace.src.config import load_config
     from SB3_workspace.features import evaluation_environment
     from SB3_workspace.env import observation_for_policy
     from mbpo.env.baseline_contract import astronomical_action
@@ -42,27 +41,21 @@ def probe(root, r, v, t, meta, rows):
         dataset_identity() == read(root / "experiment.json")["dataset_identity"],
         "NSRDB identity differs",
     )
-    p = r / "latest.pt"
-    # Trusted local checkpoints only. Reuse the same identity checks as evaluation.
-    from mbpo.audit_release import load_verified_checkpoint
-
-    state, _ = load_verified_checkpoint(
-        p,
-        "sac",
-        expected_seed=meta["seed"],
-        expected_epoch=meta["final_epoch"],
+    architecture = read(r / "config.json")["algo"].get("critic_architecture")
+    check(architecture == read(root / "experiment.json").get("critic_architecture"),
+          "Critic architecture mismatch")
+    if architecture is not None:
+        cfg.sac.algo["critic_architecture"] = architecture
+    mc = importlib.import_module("MBPO_workspace.workflows.09_monte_carlo_evaluate")
+    policy = mc.load_policy(
+        cfg, "sac", r / "latest.pt", read(root / "experiment.json")["device"],
+        expected_protocol_sha256=meta["scenario_protocol_sha256"],
+        expected_seed=meta["seed"], expected_epoch=meta["final_epoch"],
         expected_sha=meta["final_checkpoint_sha256"],
     )
-    archive = state["agent"]["native_zip"]
-    del state
-    model = SAC.load(io.BytesIO(archive), device="cpu", buffer_size=16)
+    model = policy.model
     model.policy.set_training_mode(False)
-    algo = read(r / "config.json")["algo"]
-    policy = SimpleNamespace(
-        observation_mode=algo["policy_observation_mode"],
-        policy_encoder=algo["policy_encoder"],
-    )
-    env = evaluation_environment(policy, SACEnvironment(cfg.eval_env))
+    env = evaluation_environment(policy, SACEnvironment(cfg.sac.eval_env))
     daily = (
         pd.read_csv(v / "daily_by_draw.csv")
         .query("draw==0 and method=='sac'")
@@ -116,8 +109,8 @@ def probe(root, r, v, t, meta, rows):
                 act = np.asarray(act, dtype=np.float32)
                 with torch.no_grad():
                     q1, q2 = model.critic(
-                        torch.as_tensor(x[None], dtype=torch.float32),
-                        torch.as_tensor(act[None]),
+                        torch.as_tensor(x[None], dtype=torch.float32, device=model.device),
+                        torch.as_tensor(act[None], device=model.device),
                     )
                 result = dict(
                     date=sid,

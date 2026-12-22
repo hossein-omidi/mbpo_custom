@@ -142,7 +142,8 @@ def test_native_optimization_terminal_replay_and_serialization():
         restored.load_replay_state(bad)
 
 
-def test_resume_preserves_schedule_weather_and_temporal_replay():
+@pytest.mark.parametrize("architecture", [None, "dueling"])
+def test_resume_preserves_schedule_weather_and_temporal_replay(architecture):
     from SAC_workspace.src.training.experiment_protocol import configure_training_blocks, DayBlockSchedule
     from SB3_workspace.workflow import restore_replay
     class Fixture(PhysicalSolar):
@@ -150,7 +151,7 @@ def test_resume_preserves_schedule_weather_and_temporal_replay():
     protocol = configure_training_blocks(base(5), settings(focus=1, rehearsal=0, draw=None, pose=False))
     def make():
         e = PVEnv(Fixture(), protocol, np.random.default_rng(17), schedule_seed=7, observation_mode=MODE)
-        a = make_agent(e)
+        a = make_agent(e, critic_architecture=architecture)
         a.model.action_space.seed(36)
         return e, a
     torch.manual_seed(71); np.random.seed(71)
@@ -207,9 +208,10 @@ def test_config_and_manifest_contract(monkeypatch, tmp_path):
         core.load_experiment('gru_test',tmp_path)
 
 
-def test_periodic_validation_uses_same_temporal_input():
+@pytest.mark.parametrize("architecture", [None, "dueling"])
+def test_periodic_validation_uses_same_temporal_input(architecture):
     from SAC_workspace.src.training.experiment_protocol import PeriodicEvaluator
-    agent = make_agent(PVEnv(PhysicalSolar(), observation_mode=MODE))
+    agent = make_agent(PVEnv(PhysicalSolar(), observation_mode=MODE), critic_architecture=architecture)
     p, q = PhysicalSolar(), PhysicalSolar()
     p.seed(12); q.seed(12)
     evaluator = PeriodicEvaluator.__new__(PeriodicEvaluator)

@@ -296,6 +296,8 @@ def _load_context(run_dir: Path):
     from SAC_workspace.src.training.trainer import config_hash
     cfg = load_config(weather_uncertainty=uncertainty)
     saved_config = _json(run_dir / "config.json")
+    if manager_cfg.get("critic_architecture") is not None:
+        cfg.algo["critic_architecture"] = manager_cfg["critic_architecture"]
     current_config = json.loads(json.dumps(cfg.to_dict(), sort_keys=True))
     if saved_config != current_config:
         raise ValueError(
@@ -753,7 +755,7 @@ def _build_evaluator(run_dir, meta, cfg, protocol, train_env, eval_env):
             seed + int(cfg.protocol["split_seed"]) + 17
         ),
     )
-    attach_native(owner, "cpu", False)
+    attach_native(owner, _json(run_dir.parent.parent / "experiment.json")["device"], False)
     evaluator = PeriodicEvaluator(
         eval_env, protocol, run_dir,
         algorithm="sac", seed=seed,
@@ -1228,6 +1230,12 @@ def _run_locked(args, run_dir):
                     "missing epochs have authenticated policy snapshots."
                 )
             return 0
+        # Agreement between two saved manifests alone does not verify active code.
+        from mbpo.audit_support import runtime_identity, sha_file
+        from PV_experiments.core import convergence_path
+        if (runtime_identity(root) != manager_cfg["training_runtime"]
+                or sha_file(convergence_path(manager_cfg, root)) != meta["convergence_report_sha256"]):
+            raise ValueError("Restore the frozen training runtime and certificate before repair")
         result = _repair(
             run_dir, meta, checkpoint, history, final_epoch, final_steps,
             cfg, protocol, train_env, eval_env,
