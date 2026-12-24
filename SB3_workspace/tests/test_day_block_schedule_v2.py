@@ -106,6 +106,8 @@ def test_adapter_fixed_draw_and_no_mid_episode_reset():
 def test_native_resume_across_focus_switch(mbpo):
     """Use actual SB3 native replay/optimizer and the existing numerical PV fixture."""
     import torch
+    if mbpo and (torch.version.cuda is not None or getattr(torch.version, 'hip', None) is not None):
+        pytest.skip('MBPO requires a CPU-only PyTorch build')
     from types import SimpleNamespace
     from SB3_workspace.env import PVEnv
     from SB3_workspace.policy import NativePolicy

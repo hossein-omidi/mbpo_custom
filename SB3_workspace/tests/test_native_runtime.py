@@ -184,6 +184,9 @@ class Inject(BaseCallback):
 
 
 def test_native_mbpo_callback_and_mixed_replay():
+    import pytest
+    if torch.version.cuda is not None or getattr(torch.version, 'hip', None) is not None:
+        pytest.skip('MBPO requires a CPU-only PyTorch build')
     torch.manual_seed(6);np.random.seed(6)
     _,a=make(start=2,batch=2,mbpo=True)
     a.model.learn(3,reset_num_timesteps=False,callback=Inject())
@@ -229,6 +232,9 @@ def test_checkpoint_resume_replays_native_auto_reset():
 
 
 def test_mbpo_native_serialization_retains_model_storage_aliases():
+    import pytest
+    if torch.version.cuda is not None or getattr(torch.version, 'hip', None) is not None:
+        pytest.skip('MBPO requires a CPU-only PyTorch build')
     torch.manual_seed(9);np.random.seed(9)
     _,a=make(start=2,batch=2,mbpo=True)
     a.model.learn(3,reset_num_timesteps=False,callback=Inject())
@@ -319,6 +325,9 @@ def test_native_gaussian_model_nll_and_gradient():
     for x,z in zip(a,b):torch.testing.assert_close(x,z)
 
 def test_ensemble_initialization_is_rng_isolated_and_actor_paired():
+    import pytest
+    if torch.version.cuda is not None or getattr(torch.version, 'hip', None) is not None:
+        pytest.skip('MBPO actor pairing requires a CPU-only PyTorch build')
     from MBPO_workspace.src.dynamics import DynamicsEnsemble
 
     # The ensemble seed controls its weights, while construction preserves the

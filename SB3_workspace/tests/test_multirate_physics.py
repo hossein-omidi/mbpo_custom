@@ -9,12 +9,22 @@ from mbpo.env.pvlib_physics import actuator_movement_cost_kwh
 from MBPO_workspace.src.dynamics import DynamicsEnsemble,StructuredFakeEnv
 
 
-def test_bounded_full_slew_actual_geometry_and_pvlib_path_energy():
-    # The longest mechanical move must pass through south, not wrap north.
-    start=(0.,45.); p=target_orientation_from_action(*start,[1.,1.])
+def test_relative_action_contract():
+    start=(0.,45.)
+    p=target_orientation_from_action(*start,[1.,1.])
     m=target_orientation_from_action(p[0],p[1],[-1.,-1.])
-    np.testing.assert_allclose(p,[90.,315.,90.,270.])
-    np.testing.assert_allclose(m,[0.,45.,-90.,-270.])
+    np.testing.assert_allclose(p,[5.,55.,5.,10.])
+    np.testing.assert_allclose(m,[0.,45.,-5.,-10.])
+    np.testing.assert_allclose(target_orientation_from_action(*start,[-1.,-1.]),[0.,45.,0.,0.])
+    np.testing.assert_allclose(target_orientation_from_action(90.,315.,[1.,1.]),[90.,315.,0.,0.])
+    np.testing.assert_allclose(target_orientation_from_action(30.,180.,[0.,0.]),[30.,180.,0.,0.])
+
+
+def test_bounded_full_slew_actual_geometry_and_pvlib_path_energy():
+    # Exercise the integration kernel directly, not the rate-limited policy.
+    # The longest mechanical move must pass through south, not wrap north.
+    start=(0.,45.); p=(90.,315.,90.,270.)
+    m=(0.,45.,-90.,-270.)
     assert actuator_movement_cost_kwh(*p[2:])==pytest.approx(30*195/3.6e6)
     assert actuator_movement_cost_kwh(*p[2:])==actuator_movement_cost_kwh(*m[2:])
     t=(np.arange(CLOCK.substeps)+.5)*CLOCK.integration_dt_s
