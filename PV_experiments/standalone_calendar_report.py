@@ -394,7 +394,10 @@ def _write_heatmap(matrix, title, xlabel, ylabel, colorbar, path, *, xticks=None
     finite = data.compressed()
     if finite.size == 0:
         raise ValueError(f"No finite cells available for {title}")
-    if finite.min() < 0 < finite.max():
+    if title.startswith("SAC − "):
+        bound = max(float(np.max(np.abs(finite))), 1e-12)
+        im = ax.imshow(data, aspect="auto", interpolation="nearest", origin="upper", cmap="RdBu_r", vmin=-bound, vmax=bound)
+    elif finite.min() < 0 < finite.max():
         norm = TwoSlopeNorm(vmin=float(finite.min()), vcenter=0.0, vmax=float(finite.max()))
         im = ax.imshow(data, aspect="auto", interpolation="nearest", origin="upper", norm=norm)
     else:
@@ -786,7 +789,7 @@ def _self_test():
     print("Standalone calendar aggregation, pairing and seed-inference self-tests: PASS")
 
 
-def main(argv=None):
+def main(argv=None, *, root=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--name", help="Frozen standalone SAC experiment name")
     parser.add_argument("--stage", choices=("validation", "test"), default="validation")
@@ -804,7 +807,7 @@ def main(argv=None):
     if args.stage == "test" and not args.confirm_test:
         parser.error("Held-out test reporting requires --confirm-test after design freeze.")
 
-    root = Path.cwd().resolve()
+    root = Path.cwd().resolve() if root is None else Path(root).resolve()
     exp_dir = root / "outputs" / "paper_experiments" / args.name
     exp = json.loads((exp_dir / "experiment.json").read_text(encoding="utf-8"))
     os.environ["PV_POLICY_OBSERVATION_MODE"] = str(exp["policy_observation_mode"])
@@ -821,16 +824,17 @@ def main(argv=None):
     matplotlib.use("Agg", force=True)
 
     from PV_experiments.core import (
-        load_experiment, selected_seeds, experiment_dir, evaluation_dir, read_json,
+        load_experiment, selected_seeds, parse_seeds, experiment_dir, read_json, validate_name,
     )
-    from PV_experiments.standalone_sac import verify_seed, sealed_data
+    from PV_experiments.standalone_sac import verify_seed, sealed_data, evaluation_dir
     from PV_experiments.representation.trajectories import load_physics_config
     from PV_experiments.representation.dataset import read_dataset
     from mbpo.audit_support import sha_file
     from mbpo.env.simulation_clock import CLOCK
 
     cfg = load_experiment(args.name, root)
-    seeds = selected_seeds(cfg, args.seeds)
+    validate_name(args.tag)
+    seeds = selected_seeds(cfg, parse_seeds(args.seeds))
     if not seeds:
         raise ValueError("No training seeds selected.")
     verified = {seed: verify_seed(cfg, seed, root) for seed in seeds}

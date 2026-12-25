@@ -34,7 +34,11 @@ def run(args,root=None):
         # Independent post-seal audit of the Monte Carlo summary before any
         # figure is published. This uses the existing equal-mixture estimators;
         # it does not rerun simulations or alter evaluation provenance.
-        if not args.dry_run and args.kind in ('all', 'evaluation'):
+        from .core import uncertainty_path
+        enabled = read_json(uncertainty_path(cfg,root))['enabled']
+        # Historical summaries are independently recomputed by sealed_data in
+        # represent_managed; the MC-only audit below is not their estimand.
+        if enabled and not args.dry_run and args.kind in ('all', 'evaluation'):
             if args.stage == 'test' and not args.confirm_test:
                 raise ValueError('Use --confirm-test for final held-out reporting; do not tune against it')
             import numpy as np
