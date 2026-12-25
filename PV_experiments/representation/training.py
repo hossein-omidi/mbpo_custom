@@ -110,13 +110,9 @@ def render_sac_optimizer_health(cfg,frames,seeds,root,figs,out):
         curves, steps = [], None
         for seed in seeds:
             frame = frames["sac", seed]
-            if field not in frame.columns:
-                continue
-            values = pd.to_numeric(frame[field], errors="coerce").rolling(
-                25, min_periods=1).mean().to_numpy(float)
+            raw = pd.to_numeric(frame[field], errors="raise") if field in frame else pd.Series(np.nan,index=frame.index)
+            values = raw.rolling(25, min_periods=1).mean().where(raw.notna()).to_numpy(float)
             x = finite(frame.env_steps)
-            if not np.isfinite(values).any():
-                continue
             if steps is None:
                 steps = x
             elif not np.array_equal(steps, x):
@@ -125,15 +121,21 @@ def render_sac_optimizer_health(cfg,frames,seeds,root,figs,out):
             rows.extend(dict(seed=int(seed), env_steps=int(t), metric=field,
                              trailing_mean=float(v) if np.isfinite(v) else np.nan)
                         for t, v in zip(x, values))
-        if curves:
+        if curves and np.isfinite(np.stack(curves)).all(axis=0).any():
             matrix = np.stack(curves)
             valid = np.isfinite(matrix).all(axis=0)
             mean = matrix[:, valid].mean(axis=0)
             sd = matrix[:, valid].std(axis=0, ddof=1) if matrix.shape[0] > 1 else None
-            line(ax, steps[valid], mean, "sac", sd)
+            full_mean = np.full(len(steps), np.nan)
+            full_mean[valid] = mean
+            line(ax, steps, full_mean, "sac")
+            if sd is not None:
+                full_sd = np.full(len(steps), np.nan)
+                full_sd[valid] = sd
+                ax.fill_between(steps, full_mean-full_sd, full_mean+full_sd, alpha=.12, color="#0072B2")
             ax.legend(fontsize=7)
         else:
-            ax.text(.5, .5, "Not logged in these run files",
+            ax.text(.5, .5, "No common finite observations across all seeds",
                     transform=ax.transAxes, ha="center", va="center")
         ax.set_ylabel(label)
         style(ax)
@@ -167,8 +169,39 @@ def render_sac_optimizer_health(cfg,frames,seeds,root,figs,out):
         "final_checkpoint_q_disagreement.csv")
 
 
+def raw_training_report(frames,seeds,fields,figs,out):
+    if not seeds or len(set(seeds)) != len(seeds):
+        raise ValueError("Need distinct training seeds")
+    grid = finite(frames["sac", seeds[0]].env_steps)
+    if np.any(np.diff(grid) <= 0) or any(not np.array_equal(grid, finite(frames["sac", seed].env_steps)) for seed in seeds):
+        raise ValueError("Raw diagnostic step grids differ or are nonmonotone")
+    rows=[]; summaries=[]
+    for field in fields:
+        fig,ax=plt.subplots(figsize=(9,4.5)); curves=[]
+        for seed in seeds:
+            f=frames['sac',seed]; x=finite(f.env_steps)
+            v=pd.to_numeric(f[field],errors='raise').to_numpy(float) if field in f else np.full(len(x),np.nan)
+            if np.isinf(v).any():raise ValueError('Infinite raw training diagnostic')
+            curves.append(v);ax.plot(x,v,lw=.6,alpha=.35,label=f'Seed {seed}')
+            rows.extend(dict(seed=seed,env_steps=int(t),metric=field,value=y) for t,y in zip(x,v))
+        a=np.stack(curves); valid=np.isfinite(a).all(0); mu=np.full(len(x),np.nan); sd=mu.copy()
+        mu[valid]=a[:,valid].mean(0)
+        if len(seeds)>1:sd[valid]=a[:,valid].std(0,ddof=1)
+        ax.plot(x,mu,color='black',lw=1,label='All-seed mean')
+        if len(seeds)>1:ax.fill_between(x,mu-sd,mu+sd,color='black',alpha=.15,label='± sample seed SD')
+        summaries.extend(dict(env_steps=int(t),metric=field,mean=m,seed_sd=d,n_available=int(n),n_planned=len(seeds)) for t,m,d,n in zip(x,mu,sd,np.isfinite(a).sum(0)))
+        labels = {'return_kwh':'Episode net energy (kWh)', 'entropy':'Policy entropy (nats)', 'actor_std':'Pre-tanh actor SD', 'q_disagreement':'Mean absolute twin-Q difference (scaled reward units)', 'q_mean':'Mean minimum Q (scaled reward units)', 'target_mean':'Mean Bellman target (scaled reward units)', 'actor_grad_norm':'Actor gradient L2 norm', 'critic_grad_norm':'Critic gradient L2 norm'}
+        if not np.isfinite(a).any():
+            ax.text(.5,.5,'Not logged or no optimizer observations',transform=ax.transAxes,ha='center')
+        ax.set(xlabel='Real simulator transitions',ylabel=labels.get(field,field.replace('_',' ')));style(ax);ax.legend(fontsize=7)
+        figs.save(fig,'raw_'+field,'Unsmoothed episode-level training diagnostic','Individual seeds and all-seed mean ± sample SD; gaps retained; different training dates, not controlled evaluation.','raw_training_by_seed.csv')
+    save_csv(out,'raw_training_by_seed.csv',rows);save_csv(out,'raw_training_summary.csv',summaries)
+
+
 def render_training(cfg,seeds,root,out):
     from PV_experiments.core import run_path
+    if not seeds or len(set(seeds)) != len(seeds):
+        raise ValueError('Need distinct training seeds')
     figs=Figures(out); frames={}; sources={}; warmups=set()
     algorithms=cfg.get('algorithms',['sac','mbpo'])
     for alg in algorithms:
@@ -196,7 +229,12 @@ def render_training(cfg,seeds,root,out):
     for ax,field in zip(axes.flat,('return_kwh','critic_loss','actor_loss','alpha')):
         for alg in algorithms:
             a=np.stack([frames[alg,s][field].rolling(25,min_periods=1).mean().to_numpy() for s in seeds]); valid=np.isfinite(a).all(axis=0);steps=frames[alg,seeds[0]].env_steps.to_numpy(); mu=a[:,valid].mean(axis=0);sd=a[:,valid].std(axis=0,ddof=1) if len(seeds)>1 else None
-            line(ax,steps[valid],mu,alg,sd); stats.extend(dict(algorithm=alg,field=field,env_steps=int(t),mean=v,sd_seed_means=(sd[i] if sd is not None else np.nan)) for i,(t,v) in enumerate(zip(steps[valid],mu)))
+            full_mu=np.full(len(steps),np.nan); full_mu[valid]=mu
+            line(ax,steps,full_mu,alg)
+            if sd is not None:
+                full_sd=np.full(len(steps),np.nan); full_sd[valid]=sd
+                ax.fill_between(steps,full_mu-full_sd,full_mu+full_sd,alpha=.12)
+            stats.extend(dict(algorithm=alg,field=field,env_steps=int(t),mean=v,sd_seed_means=(sd[i] if sd is not None else np.nan)) for i,(t,v) in enumerate(zip(steps[valid],mu)))
         if 0<warmup<=steps[-1]:ax.axvline(warmup,color='k',ls=':',lw=.9,label=f'Warm-up end ({warmup:,})' if field=='return_kwh' else '_nolegend_')
         ax.set_ylabel(field.replace('_',' '));style(ax)
         if no_updates and field in ('critic_loss','actor_loss'):
@@ -205,6 +243,8 @@ def render_training(cfg,seeds,root,out):
             ax.set_title('Initial entropy coefficient (not optimized)')
     axes[0,0].legend();axes[-1,0].set_xlabel('Real simulator transitions');axes[-1,1].set_xlabel('Real simulator transitions');save_csv(out,'training_diagnostics.csv',stats);fig.suptitle(('Warm-up only: ' if no_updates else '')+'25-episode trailing means' + (' ± sample seed SD' if len(seeds)>1 else ' — one seed'));figs.save(fig,'T01_optimizer_diagnostics','Are optimization and exploratory returns behaving plausibly?','25-episode rolling means within seed, then sample SD across seed curves; only common finite points. Warm-up boundary from saved configuration; loss smoothing is an episode-level average, not update-weighted. Different sampled days; not policy evaluation. Missing losses before optimization are not zero.','episodes.csv')
     if algorithms==['sac']:
+        raw_fields=['return_kwh','critic_loss','actor_loss','alpha','entropy','actor_std','q_disagreement','actor_grad_norm','critic_grad_norm','q_mean','target_mean']
+        raw_training_report(frames,seeds,raw_fields,figs,out)
         render_sac_optimizer_health(cfg, frames, seeds, root, figs, out)
         figs.finish();return sources
     fig,axes=plt.subplots(2,1,figsize=(9,7),sharex=True); rows=[]
@@ -265,10 +305,30 @@ def render_learning(cfg,seeds,root,out):
     return sources
 
 
+def validated_learning_means(frame,daily,days,seed):
+    """Recompute checkpoint means from the already sealed per-date records."""
+    if len(set(days))!=len(days) or not days or frame.epoch.duplicated().any() or set(frame.epoch)!=set(daily.epoch):
+        raise ValueError('Invalid validation checkpoint/date grid')
+    result=[]
+    blocks = dict(tuple(daily.groupby('epoch', sort=False)))
+    for row in frame.itertuples(index=False):
+        block=blocks[row.epoch]
+        if sorted(block.scenario_id)!=days or not (block.seed==seed).all() or not (block.algorithm=='sac').all() or not (block.env_steps==row.env_steps).all():
+            raise ValueError('Validation checkpoint day/identity mismatch')
+        v=finite(block.net_energy_kwh); g=finite(block.gross_energy_kwh); m=finite(block.movement_cost_kwh)
+        check_close(g-m,v,'Checkpoint energy accounting')
+        if row.n_scenarios!=len(days):raise ValueError('Checkpoint scenario count mismatch')
+        for actual,recorded in ((v.mean(),row.mean_net_energy_kwh),(g.mean(),row.mean_gross_energy_kwh),(m.mean(),row.mean_movement_cost_kwh),(np.median(v),row.median_net_energy_kwh),(v.std(ddof=1) if len(v)>1 else 0.,row.sd_net_energy_kwh)):
+            if not np.isclose(actual,recorded,rtol=1e-8,atol=1e-10):raise ValueError('Checkpoint aggregate mismatch')
+        result.append(v.mean())
+    return np.asarray(result)
+
+
 def render_sac_learning(cfg,seeds,root,out):
     """Frozen validation draw-zero learning curves, no paired MBPO assumption."""
     from PV_experiments.core import run_path
-    figs=Figures(out);frames=[];refs=[];sources={};grid=None
+    if not seeds or len(set(seeds))!=len(seeds):raise ValueError('Need distinct training seeds')
+    figs=Figures(out);frames=[];refs=[];sources={};grid=None; reference_days=None; reference_values=None; by_seed=[]
     for seed in seeds:
         run=run_path(cfg,'sac',seed,root);p=run/'periodic_evaluation'
         frame=pd.read_csv(p/'evaluations.csv');ref=pd.read_csv(p/'evaluation_references.csv')
@@ -279,12 +339,26 @@ def render_sac_learning(cfg,seeds,root,out):
         if grid is None:grid=x
         elif not np.array_equal(grid,x):raise ValueError('Training seeds use different validation grids')
         if set(ref.scenario_id)!=set(meta['validation_scenario_ids']) or ref.scenario_id.duplicated().any():raise ValueError('Reference validation days differ')
-        refs.append([finite(ref.fixed_net_energy_kwh).mean(),finite(ref.dual_axis_net_energy_kwh).mean()]);frames.append(values)
+        days=sorted(meta['validation_scenario_ids'])
+        ref=ref.set_index('scenario_id').loc[days]
+        fields=[f'{prefix}_{field}' for prefix in ('fixed','dual_axis') for field in ('gross_energy_kwh','movement_cost_kwh','net_energy_kwh')]
+        rv=finite(ref[fields].to_numpy())
+        check_close(rv[:,0]-rv[:,1],rv[:,2],'Fixed reference energy accounting')
+        check_close(rv[:,3]-rv[:,4],rv[:,5],'Astronomical reference energy accounting')
+        if reference_days is None:reference_days=days;reference_values=rv
+        elif days!=reference_days or not np.allclose(rv,reference_values,rtol=0,atol=1e-9):raise ValueError('Per-date validation references differ across seeds')
+        daily=pd.read_csv(p/'evaluation_days.csv')
+        values=validated_learning_means(frame,daily,days,seed)
+        refs.append([rv[:,2].mean(),rv[:,5].mean()]);frames.append(values)
+        by_seed.extend(dict(seed=seed,env_steps=int(t),mean_net_energy_kwh=v) for t,v in zip(x,values))
         for f in ('evaluations.csv','evaluation_references.csv','evaluation_days.csv'):sources[f'sac_seed{seed}/{f}']=sha(p/f)
     ref=np.asarray(refs)
     if not np.allclose(ref,ref[0],rtol=0,atol=1e-9):raise ValueError('Fixed validation references differ across training seeds')
     a=np.stack(frames);mean=a.mean(axis=0);sd=a.std(axis=0,ddof=1) if len(seeds)>1 else None
-    fig,ax=plt.subplots(figsize=(8,4.8));line(ax,grid,mean,'sac',sd)
+    fig,ax=plt.subplots(figsize=(8,4.8))
+    for seed,values in zip(seeds,a):ax.plot(grid,values,alpha=.35,lw=.7,label=f'Seed {seed}')
+    line(ax,grid,mean,'sac',sd)
+    save_csv(out,'sac_validation_learning_by_seed.csv',by_seed)
     ax.axhline(ref[0,0],label='Fixed (draw 0)',ls=':',color='0.4');ax.axhline(ref[0,1],label='Astronomical (draw 0)',ls='--',color='0.2')
     ax.set(xlabel='Real simulator transitions',ylabel='Mean validation net energy (kWh/episode)');style(ax);ax.legend()
     save_csv(out,'sac_validation_learning.csv',dict(env_steps=grid,mean_net_energy_kwh=mean,sd_seed_means_kwh=sd if sd is not None else np.full_like(mean,np.nan),fixed_net_kwh=np.full_like(mean,ref[0,0]),astronomical_net_kwh=np.full_like(mean,ref[0,1])))

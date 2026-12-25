@@ -34,11 +34,15 @@ def stratified_tables(daily, seeds, weather):
                         n_days=int(mask.sum()),n_training_seeds=0 if baseline else len(seeds),
                         mean_kwh=float(a.mean()),sampled_total_kwh=float(per_day.sum()),
                         day_sd_kwh=float(per_day.std(ddof=1)) if len(per_day)>1 else np.nan,
-                        seed_sd_kwh=float(per_seed.std(ddof=1)) if len(seeds)>1 and not baseline else np.nan))
+                        seed_sd_kwh=float(per_seed.std(ddof=1)) if len(seeds)>1 and not baseline else np.nan,
+                        sampled_total_seed_sd_kwh=float(a.sum(1).std(ddof=1)) if len(seeds)>1 and not baseline else np.nan))
                     if method.startswith('sac_minus_') and field=='net_kwh':
                         reference=values[method.removeprefix('sac_minus_')][:,mask].mean(1)
                         rows[-1]['relative_gain_pct']=float(np.mean(100*per_seed/reference)) if np.all(reference>0) else np.nan
+                        relative=100*per_seed/reference if np.all(reference>0) else np.full(len(seeds),np.nan)
+                        rows[-1]['relative_gain_seed_sd_pct']=float(relative.std(ddof=1)) if len(seeds)>1 and np.isfinite(relative).all() else np.nan
                         rows[-1]['win_fraction']=float(np.mean(a>1e-9))
+                        rows[-1]['win_fraction_seed_sd']=float((a>1e-9).mean(1).std(ddof=1)) if len(seeds)>1 else np.nan
                         rows[-1]['tie_fraction']=float(np.mean(np.abs(a)<=1e-9))
     day_table=pd.DataFrame({'scenario_id':days,'month':w.month.to_numpy(),
         'season':w.season.to_numpy(),'regime':w.regime.to_numpy(),'diffuse_fraction':fraction})
@@ -57,14 +61,21 @@ def stratified_report(daily,seeds,weather,out):
            'regime':['low_diffuse','mixed','high_diffuse','undefined']}
     def bars(block,axis,field,ylabel,name,question,estimand):
         pivot=block.pivot(index='group',columns='method',values=field).reindex(order[axis])
+        sd_field={'mean_kwh':'seed_sd_kwh','sampled_total_kwh':'sampled_total_seed_sd_kwh',
+                  'relative_gain_pct':'relative_gain_seed_sd_pct','win_fraction':'win_fraction_seed_sd'}[field]
+        spread=block.pivot(index='group',columns='method',values=sd_field).reindex(index=pivot.index,columns=pivot.columns)
         counts=block.groupby('group').n_days.first().reindex(pivot.index,fill_value=0)
         fig,ax=plt.subplots(figsize=(11,4.8)); x=np.arange(len(pivot)); width=.8/len(pivot.columns)
         for j,method in enumerate(pivot.columns):
             y=pivot[method].to_numpy(float); valid=np.isfinite(y)
-            ax.bar(x[valid]+(j-(len(pivot.columns)-1)/2)*width,y[valid],width,label=method.replace('sac_minus_','SAC − '))
+            pos=x+(j-(len(pivot.columns)-1)/2)*width
+            ax.bar(pos[valid],y[valid],width,label=method.replace('sac_minus_','SAC − '))
+            sd=spread[method].to_numpy(float); ok=valid & np.isfinite(sd)
+            if ok.any():ax.errorbar(pos[ok],y[ok],yerr=sd[ok],fmt='none',ecolor='black',capsize=3,lw=.8)
+        ax.set_title('Mean ± sample training-seed SD' if len(seeds)>1 else 'One training seed; seed SD not estimable')
         ax.set(xticks=x,xticklabels=[f'{g}\n(n={n})' for g,n in zip(pivot.index,counts)],ylabel=ylabel,xlabel=axis.capitalize())
         ax.axhline(0,color='gray',lw=.7);ax.legend(fontsize=8);style(ax)
-        figs.save(fig,name,question,estimand,'historical_strata.csv')
+        figs.save(fig,name,question,estimand+' Error bars: sample SD across seed-level estimates, not confidence intervals; absent for baselines and singleton seeds.','historical_strata.csv')
     for axis in ('month','season','regime'):
         block=table[(table.axis==axis)&(table.metric=='net_kwh')]
         for paired in (False,True):

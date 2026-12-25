@@ -296,7 +296,7 @@ def _inference_rows(seed_values, seeds, *, stage, estimand, unit,
 
 
 def _validate_daily_frames(daily_frames, seeds):
-    if len(daily_frames) != len(seeds) or not seeds:
+    if len(daily_frames) != len(seeds) or not seeds or len(set(seeds)) != len(seeds):
         raise ValueError("Need one sealed daily evaluation table per selected seed.")
     first = daily_frames[0]
     days = sorted(first["scenario_id"].astype(str).unique())
@@ -312,7 +312,14 @@ def _validate_daily_frames(daily_frames, seeds):
     for seed, frame in zip(seeds, daily_frames):
         f = frame.copy()
         f["scenario_id"] = f["scenario_id"].astype(str)
-        f["draw"] = pd.to_numeric(f["draw"], errors="raise").astype(int)
+        draw_values = pd.to_numeric(f["draw"], errors="raise").to_numpy(float)
+        if not np.isfinite(draw_values).all() or np.any(draw_values < 0) or np.any(draw_values != np.floor(draw_values)):
+            raise ValueError(f"Seed {seed}: invalid rollout identifiers.")
+        f["draw"] = draw_values.astype(int)
+        if f[["weather_sha256", "initial_tilt_deg", "initial_azimuth_deg"]].isna().any().any():
+            raise ValueError(f"Seed {seed}: missing weather or initial pose.")
+        if not np.isfinite(f[["initial_tilt_deg", "initial_azimuth_deg"]].to_numpy(float)).all():
+            raise ValueError(f"Seed {seed}: nonfinite initial pose.")
         f["method"] = f["method"].astype(str)
         indexed = f.set_index(["scenario_id", "draw", "method"], verify_integrity=True)
         if len(indexed) != len(expected) or not indexed.index.isin(expected).all():
