@@ -1,0 +1,63 @@
+diff --git a/SAC_workspace/src/training/experiment_protocol.py b/SAC_workspace/src/training/experiment_protocol.py
+--- a/SAC_workspace/src/training/experiment_protocol.py
++++ b/SAC_workspace/src/training/experiment_protocol.py
+@@ -119,7 +119,7 @@
+     train_ids: list[str] = []
+     for month in range(1, 13):
+         candidates = by_month[month]
+-        minimum = v_per_month + 2  # validation + at least one test day + at least one training day
++        minimum = v_per_month + t_per_month + 1  # exact holdout counts and at least one training day
+         if len(candidates) < minimum:
+             raise ValueError(
+                 f"Month {month:02d} has {len(candidates)} scenarios; at least {minimum} "
+@@ -137,7 +137,7 @@
+         validation_ids.extend(validation_month)
+ 
+         remaining.sort(key=lambda r: _stable_key(split_seed, f"test-{month}", r["scenario_id"]))
+-        actual_test_count = min(t_per_month, len(remaining) - 1)
++        actual_test_count = t_per_month
+         month_test = remaining[:actual_test_count]
+         test_ids.extend(r["scenario_id"] for r in month_test)
+         selected_test = {r["scenario_id"] for r in month_test}
+diff --git a/SAC_workspace/src/evaluation/plots.py b/SAC_workspace/src/evaluation/plots.py
+--- a/SAC_workspace/src/evaluation/plots.py
++++ b/SAC_workspace/src/evaluation/plots.py
+@@ -40,7 +40,7 @@
+     labels = [f"{LABELS[m]}\n(n={len({p['scenario_id'] for p in method_paths[m]})})" for m in available]
+     gross_stats = [_daily_mean(method_paths[m], 'gross_energy_kwh') for m in available]
+     values = [v[0] for v in gross_stats]
+-    errors = [v[1] if np.isfinite(v[1]) else 0. for v in gross_stats]
++    errors = np.asarray([v[1] for v in gross_stats], dtype=float)
+     ax.bar(labels, values, yerr=errors, capsize=3)
+     ax.set_ylabel('Mean gross PV DC energy (kWh / episode)')
+     gross_title = 'Matched NSRDB scenarios — gross PV DC energy before actuator movement cost'
+@@ -56,7 +56,7 @@
+     feasible_methods = tuple(m for m in available if m != 'dual_axis_instant_ideal')
+     net_stats = [_daily_mean(method_paths[m], 'net_energy_kwh') for m in feasible_methods]
+     vals = [v[0] for v in net_stats]
+-    errors = [v[1] if np.isfinite(v[1]) else 0. for v in net_stats]
++    errors = np.asarray([v[1] for v in net_stats], dtype=float)
+     net_labels = [f"{LABELS[m]}\n(n={len({p['scenario_id'] for p in method_paths[m]})})"
+                   for m in feasible_methods]
+     fig, ax = plt.subplots(figsize=(9.2, 5))
+@@ -137,9 +137,9 @@
+                     [np.mean(v) for v in season_groups.get(season,{}).get(method,{}).values()],
+                     dtype=float)
+                 means.append(float(day_values.mean()) if day_values.size else float('nan'))
+-                sds.append(float(day_values.std(ddof=1)) if day_values.size > 1 else 0.)
++                sds.append(float(day_values.std(ddof=1)) if day_values.size > 1 else float('nan'))
+             offset = (i-(len(feasible_methods)-1)/2)*width
+-            ax.bar(x+offset, means, width, yerr=sds, capsize=2, label=LABELS[method])
++            ax.bar(x+offset, means, width, yerr=np.asarray(sds), capsize=2, label=LABELS[method])
+         ax.set_xticks(x)
+         ax.set_xticklabels([
+             f"{season}\n(n={len(season_groups.get(season,{}).get('sac',{}))})"
+@@ -270,7 +270,7 @@
+                     [np.mean(v) for _, v in sorted(day_groups.items())], dtype=float)
+                 xx.append(i+offset)
+                 yy.append(float(day_means.mean()))
+-                sd.append(float(day_means.std(ddof=1)) if len(day_means) > 1 else 0.)
++                sd.append(float(day_means.std(ddof=1)) if len(day_means) > 1 else float('nan'))
+             if xx:
+                 ax.errorbar(xx, yy, yerr=np.asarray(sd), fmt='o-', capsize=3,
+                             label=f'SAC − {LABELS[method]} (±1 day SD)', color=color)

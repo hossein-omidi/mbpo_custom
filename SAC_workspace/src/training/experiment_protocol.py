@@ -119,7 +119,7 @@ def build_scenario_protocol_from_rows(
     train_ids: list[str] = []
     for month in range(1, 13):
         candidates = by_month[month]
-        minimum = v_per_month + 2  # validation + at least one test day + at least one training day
+        minimum = v_per_month + t_per_month + 1  # exact holdout counts and at least one training day
         if len(candidates) < minimum:
             raise ValueError(
                 f"Month {month:02d} has {len(candidates)} scenarios; at least {minimum} "
@@ -137,7 +137,7 @@ def build_scenario_protocol_from_rows(
         validation_ids.extend(validation_month)
 
         remaining.sort(key=lambda r: _stable_key(split_seed, f"test-{month}", r["scenario_id"]))
-        actual_test_count = min(t_per_month, len(remaining) - 1)
+        actual_test_count = t_per_month
         month_test = remaining[:actual_test_count]
         test_ids.extend(r["scenario_id"] for r in month_test)
         selected_test = {r["scenario_id"] for r in month_test}

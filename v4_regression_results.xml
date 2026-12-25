@@ -1,0 +1,2325 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="7" failures="0" skipped="4" tests="17" time="5.775" timestamp="2026-12-25T15:49:44.351164+03:30" hostname="DESKTOP-254M62S"><testcase classname="test_v3_scientific_regression_corrected" name="test_partition_disjoint" time="0.001"><error message="failed on setup with &quot;FileNotFoundError: [Errno 2] No such file or directory: 'outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/runs/sac_seed0/scenario_split.json'&quot;">@pytest.fixture(scope='module')
+&gt;   def split(): return read(RUN/'scenario_split.json')
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_v3_scientific_regression_corrected.py:17: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+p = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/runs/sac_seed0/scenario_split.json')
+
+&gt;   def read(p): return json.loads(p.read_text())
+                                   ^^^^^^^^^^^^^
+
+test_v3_scientific_regression_corrected.py:15: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/runs/sac_seed0/scenario_split.json')
+encoding = 'locale', errors = None
+
+    def read_text(self, encoding=None, errors=None):
+        """
+        Open the file in text mode, read it, and close the file.
+        """
+        encoding = io.text_encoding(encoding)
+&gt;       with self.open(mode='r', encoding=encoding, errors=errors) as f:
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/pathlib.py:1058: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/runs/sac_seed0/scenario_split.json')
+mode = 'r', buffering = -1, encoding = 'locale', errors = None, newline = None
+
+    def open(self, mode='r', buffering=-1, encoding=None,
+             errors=None, newline=None):
+        """
+        Open the file pointed by this path and return a file object, as
+        the built-in open() function does.
+        """
+        if "b" not in mode:
+            encoding = io.text_encoding(encoding)
+&gt;       return io.open(self, mode, buffering, encoding, errors, newline)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       FileNotFoundError: [Errno 2] No such file or directory: 'outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/runs/sac_seed0/scenario_split.json'
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/pathlib.py:1044: FileNotFoundError</error></testcase><testcase classname="test_v3_scientific_regression_corrected" name="test_training_schedule" time="0.000"><error message="failed on setup with &quot;FileNotFoundError: [Errno 2] No such file or directory: 'outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/runs/sac_seed0/scenario_split.json'&quot;">@pytest.fixture(scope='module')
+&gt;   def split(): return read(RUN/'scenario_split.json')
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_v3_scientific_regression_corrected.py:17: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+p = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/runs/sac_seed0/scenario_split.json')
+
+&gt;   def read(p): return json.loads(p.read_text())
+                                   ^^^^^^^^^^^^^
+
+test_v3_scientific_regression_corrected.py:15: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/runs/sac_seed0/scenario_split.json')
+encoding = 'locale', errors = None
+
+    def read_text(self, encoding=None, errors=None):
+        """
+        Open the file in text mode, read it, and close the file.
+        """
+        encoding = io.text_encoding(encoding)
+&gt;       with self.open(mode='r', encoding=encoding, errors=errors) as f:
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/pathlib.py:1058: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/runs/sac_seed0/scenario_split.json')
+mode = 'r', buffering = -1, encoding = 'locale', errors = None, newline = None
+
+    def open(self, mode='r', buffering=-1, encoding=None,
+             errors=None, newline=None):
+        """
+        Open the file pointed by this path and return a file object, as
+        the built-in open() function does.
+        """
+        if "b" not in mode:
+            encoding = io.text_encoding(encoding)
+&gt;       return io.open(self, mode, buffering, encoding, errors, newline)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       FileNotFoundError: [Errno 2] No such file or directory: 'outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/runs/sac_seed0/scenario_split.json'
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/pathlib.py:1044: FileNotFoundError</error></testcase><testcase classname="test_v3_scientific_regression_corrected" name="test_partition_requested_counts" time="0.000"><error message="failed on setup with &quot;FileNotFoundError: [Errno 2] No such file or directory: 'outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/runs/sac_seed0/scenario_split.json'&quot;">@pytest.fixture(scope='module')
+&gt;   def split(): return read(RUN/'scenario_split.json')
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_v3_scientific_regression_corrected.py:17: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+p = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/runs/sac_seed0/scenario_split.json')
+
+&gt;   def read(p): return json.loads(p.read_text())
+                                   ^^^^^^^^^^^^^
+
+test_v3_scientific_regression_corrected.py:15: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/runs/sac_seed0/scenario_split.json')
+encoding = 'locale', errors = None
+
+    def read_text(self, encoding=None, errors=None):
+        """
+        Open the file in text mode, read it, and close the file.
+        """
+        encoding = io.text_encoding(encoding)
+&gt;       with self.open(mode='r', encoding=encoding, errors=errors) as f:
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/pathlib.py:1058: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/runs/sac_seed0/scenario_split.json')
+mode = 'r', buffering = -1, encoding = 'locale', errors = None, newline = None
+
+    def open(self, mode='r', buffering=-1, encoding=None,
+             errors=None, newline=None):
+        """
+        Open the file pointed by this path and return a file object, as
+        the built-in open() function does.
+        """
+        if "b" not in mode:
+            encoding = io.text_encoding(encoding)
+&gt;       return io.open(self, mode, buffering, encoding, errors, newline)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       FileNotFoundError: [Errno 2] No such file or directory: 'outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/runs/sac_seed0/scenario_split.json'
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/pathlib.py:1044: FileNotFoundError</error></testcase><testcase classname="test_v3_scientific_regression_corrected" name="test_partition_rejects_insufficient_dates" time="0.038" /><testcase classname="test_v3_scientific_regression_corrected" name="test_matched_evaluation" time="0.001"><error message="failed on setup with &quot;FileNotFoundError: [Errno 2] No such file or directory: 'outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv'&quot;">@pytest.fixture(scope='module')
+&gt;   def daily(): return pd.read_csv(EVAL/'daily_by_draw.csv')
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_v3_scientific_regression_corrected.py:19: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+filepath_or_buffer = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv')
+
+    @Appender(
+        _doc_read_csv_and_table.format(
+            func_name="read_csv",
+            summary="Read a comma-separated values (csv) file into DataFrame.",
+            see_also_func_name="read_table",
+            see_also_func_summary="Read general delimited file into DataFrame.",
+            _default_sep="','",
+            storage_options=_shared_docs["storage_options"],
+            decompression_options=_shared_docs["decompression_options"]
+            % "filepath_or_buffer",
+        )
+    )
+    def read_csv(
+        filepath_or_buffer: FilePath | ReadCsvBuffer[bytes] | ReadCsvBuffer[str],
+        *,
+        sep: str | None | lib.NoDefault = lib.no_default,
+        delimiter: str | None | lib.NoDefault = None,
+        # Column and Index Locations and Names
+        header: int | Sequence[int] | None | Literal["infer"] = "infer",
+        names: Sequence[Hashable] | None | lib.NoDefault = lib.no_default,
+        index_col: IndexLabel | Literal[False] | None = None,
+        usecols: UsecolsArgType = None,
+        # General Parsing Configuration
+        dtype: DtypeArg | None = None,
+        engine: CSVEngine | None = None,
+        converters: Mapping[Hashable, Callable] | None = None,
+        true_values: list | None = None,
+        false_values: list | None = None,
+        skipinitialspace: bool = False,
+        skiprows: list[int] | int | Callable[[Hashable], bool] | None = None,
+        skipfooter: int = 0,
+        nrows: int | None = None,
+        # NA and Missing Data Handling
+        na_values: Hashable
+        | Iterable[Hashable]
+        | Mapping[Hashable, Iterable[Hashable]]
+        | None = None,
+        keep_default_na: bool = True,
+        na_filter: bool = True,
+        verbose: bool | lib.NoDefault = lib.no_default,
+        skip_blank_lines: bool = True,
+        # Datetime Handling
+        parse_dates: bool | Sequence[Hashable] | None = None,
+        infer_datetime_format: bool | lib.NoDefault = lib.no_default,
+        keep_date_col: bool | lib.NoDefault = lib.no_default,
+        date_parser: Callable | lib.NoDefault = lib.no_default,
+        date_format: str | dict[Hashable, str] | None = None,
+        dayfirst: bool = False,
+        cache_dates: bool = True,
+        # Iteration
+        iterator: bool = False,
+        chunksize: int | None = None,
+        # Quoting, Compression, and File Format
+        compression: CompressionOptions = "infer",
+        thousands: str | None = None,
+        decimal: str = ".",
+        lineterminator: str | None = None,
+        quotechar: str = '"',
+        quoting: int = csv.QUOTE_MINIMAL,
+        doublequote: bool = True,
+        escapechar: str | None = None,
+        comment: str | None = None,
+        encoding: str | None = None,
+        encoding_errors: str | None = "strict",
+        dialect: str | csv.Dialect | None = None,
+        # Error Handling
+        on_bad_lines: str = "error",
+        # Internal
+        delim_whitespace: bool | lib.NoDefault = lib.no_default,
+        low_memory: bool = _c_parser_defaults["low_memory"],
+        memory_map: bool = False,
+        float_precision: Literal["high", "legacy"] | None = None,
+        storage_options: StorageOptions | None = None,
+        dtype_backend: DtypeBackend | lib.NoDefault = lib.no_default,
+    ) -&gt; DataFrame | TextFileReader:
+        if keep_date_col is not lib.no_default:
+            # GH#55569
+            warnings.warn(
+                "The 'keep_date_col' keyword in pd.read_csv is deprecated and "
+                "will be removed in a future version. Explicitly remove unwanted "
+                "columns after parsing instead.",
+                FutureWarning,
+                stacklevel=find_stack_level(),
+            )
+        else:
+            keep_date_col = False
+    
+        if lib.is_list_like(parse_dates):
+            # GH#55569
+            depr = False
+            # error: Item "bool" of "bool | Sequence[Hashable] | None" has no
+            # attribute "__iter__" (not iterable)
+            if not all(is_hashable(x) for x in parse_dates):  # type: ignore[union-attr]
+                depr = True
+            elif isinstance(parse_dates, dict) and any(
+                lib.is_list_like(x) for x in parse_dates.values()
+            ):
+                depr = True
+            if depr:
+                warnings.warn(
+                    "Support for nested sequences for 'parse_dates' in pd.read_csv "
+                    "is deprecated. Combine the desired columns with pd.to_datetime "
+                    "after parsing instead.",
+                    FutureWarning,
+                    stacklevel=find_stack_level(),
+                )
+    
+        if infer_datetime_format is not lib.no_default:
+            warnings.warn(
+                "The argument 'infer_datetime_format' is deprecated and will "
+                "be removed in a future version. "
+                "A strict version of it is now the default, see "
+                "https://pandas.pydata.org/pdeps/0004-consistent-to-datetime-parsing.html. "
+                "You can safely remove this argument.",
+                FutureWarning,
+                stacklevel=find_stack_level(),
+            )
+    
+        if delim_whitespace is not lib.no_default:
+            # GH#55569
+            warnings.warn(
+                "The 'delim_whitespace' keyword in pd.read_csv is deprecated and "
+                "will be removed in a future version. Use ``sep='\\s+'`` instead",
+                FutureWarning,
+                stacklevel=find_stack_level(),
+            )
+        else:
+            delim_whitespace = False
+    
+        if verbose is not lib.no_default:
+            # GH#55569
+            warnings.warn(
+                "The 'verbose' keyword in pd.read_csv is deprecated and "
+                "will be removed in a future version.",
+                FutureWarning,
+                stacklevel=find_stack_level(),
+            )
+        else:
+            verbose = False
+    
+        # locals() should never be modified
+        kwds = locals().copy()
+        del kwds["filepath_or_buffer"]
+        del kwds["sep"]
+    
+        kwds_defaults = _refine_defaults_read(
+            dialect,
+            delimiter,
+            delim_whitespace,
+            engine,
+            sep,
+            on_bad_lines,
+            names,
+            defaults={"delimiter": ","},
+            dtype_backend=dtype_backend,
+        )
+        kwds.update(kwds_defaults)
+    
+&gt;       return _read(filepath_or_buffer, kwds)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/parsers/readers.py:1026: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+filepath_or_buffer = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv')
+kwds = {'cache_dates': True, 'chunksize': None, 'comment': None, 'compression': 'infer', ...}
+
+    def _read(
+        filepath_or_buffer: FilePath | ReadCsvBuffer[bytes] | ReadCsvBuffer[str], kwds
+    ) -&gt; DataFrame | TextFileReader:
+        """Generic reader of line files."""
+        # if we pass a date_parser and parse_dates=False, we should not parse the
+        # dates GH#44366
+        if kwds.get("parse_dates", None) is None:
+            if (
+                kwds.get("date_parser", lib.no_default) is lib.no_default
+                and kwds.get("date_format", None) is None
+            ):
+                kwds["parse_dates"] = False
+            else:
+                kwds["parse_dates"] = True
+    
+        # Extract some of the arguments (pass chunksize on).
+        iterator = kwds.get("iterator", False)
+        chunksize = kwds.get("chunksize", None)
+        if kwds.get("engine") == "pyarrow":
+            if iterator:
+                raise ValueError(
+                    "The 'iterator' option is not supported with the 'pyarrow' engine"
+                )
+    
+            if chunksize is not None:
+                raise ValueError(
+                    "The 'chunksize' option is not supported with the 'pyarrow' engine"
+                )
+        else:
+            chunksize = validate_integer("chunksize", chunksize, 1)
+    
+        nrows = kwds.get("nrows", None)
+    
+        # Check for duplicates in names.
+        _validate_names(kwds.get("names", None))
+    
+        # Create the parser.
+&gt;       parser = TextFileReader(filepath_or_buffer, **kwds)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/parsers/readers.py:620: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;pandas.io.parsers.readers.TextFileReader object at 0x75052b5e44d0&gt;
+f = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv')
+engine = 'c'
+kwds = {'cache_dates': True, 'chunksize': None, 'comment': None, 'compression': 'infer', ...}
+engine_specified = True, dialect = None
+options = {'cache_dates': True, 'comment': None, 'compression': 'infer', 'converters': None, ...}
+
+    def __init__(
+        self,
+        f: FilePath | ReadCsvBuffer[bytes] | ReadCsvBuffer[str] | list,
+        engine: CSVEngine | None = None,
+        **kwds,
+    ) -&gt; None:
+        if engine is not None:
+            engine_specified = True
+        else:
+            engine = "python"
+            engine_specified = False
+        self.engine = engine
+        self._engine_specified = kwds.get("engine_specified", engine_specified)
+    
+        _validate_skipfooter(kwds)
+    
+        dialect = _extract_dialect(kwds)
+        if dialect is not None:
+            if engine == "pyarrow":
+                raise ValueError(
+                    "The 'dialect' option is not supported with the 'pyarrow' engine"
+                )
+            kwds = _merge_with_dialect_properties(dialect, kwds)
+    
+        if kwds.get("header", "infer") == "infer":
+            kwds["header"] = 0 if kwds.get("names") is None else None
+    
+        self.orig_options = kwds
+    
+        # miscellanea
+        self._currow = 0
+    
+        options = self._get_options_with_defaults(engine)
+        options["storage_options"] = kwds.get("storage_options", None)
+    
+        self.chunksize = options.pop("chunksize", None)
+        self.nrows = options.pop("nrows", None)
+    
+        self._check_file_or_buffer(f, engine)
+        self.options, self.engine = self._clean_options(options, engine)
+    
+        if "has_index_names" in kwds:
+            self.options["has_index_names"] = kwds["has_index_names"]
+    
+        self.handles: IOHandles | None = None
+&gt;       self._engine = self._make_engine(f, self.engine)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/parsers/readers.py:1620: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;pandas.io.parsers.readers.TextFileReader object at 0x75052b5e44d0&gt;
+f = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv')
+engine = 'c'
+
+    def _make_engine(
+        self,
+        f: FilePath | ReadCsvBuffer[bytes] | ReadCsvBuffer[str] | list | IO,
+        engine: CSVEngine = "c",
+    ) -&gt; ParserBase:
+        mapping: dict[str, type[ParserBase]] = {
+            "c": CParserWrapper,
+            "python": PythonParser,
+            "pyarrow": ArrowParserWrapper,
+            "python-fwf": FixedWidthFieldParser,
+        }
+        if engine not in mapping:
+            raise ValueError(
+                f"Unknown engine: {engine} (valid options are {mapping.keys()})"
+            )
+        if not isinstance(f, list):
+            # open file here
+            is_text = True
+            mode = "r"
+            if engine == "pyarrow":
+                is_text = False
+                mode = "rb"
+            elif (
+                engine == "c"
+                and self.options.get("encoding", "utf-8") == "utf-8"
+                and isinstance(stringify_path(f), str)
+            ):
+                # c engine can decode utf-8 bytes, adding TextIOWrapper makes
+                # the c-engine especially for memory_map=True far slower
+                is_text = False
+                if "b" not in mode:
+                    mode += "b"
+&gt;           self.handles = get_handle(
+                f,
+                mode,
+                encoding=self.options.get("encoding", None),
+                compression=self.options.get("compression", None),
+                memory_map=self.options.get("memory_map", False),
+                is_text=is_text,
+                errors=self.options.get("encoding_errors", "strict"),
+                storage_options=self.options.get("storage_options", None),
+            )
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/parsers/readers.py:1880: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path_or_buf = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv')
+mode = 'r'
+
+    @doc(compression_options=_shared_docs["compression_options"] % "path_or_buf")
+    def get_handle(
+        path_or_buf: FilePath | BaseBuffer,
+        mode: str,
+        *,
+        encoding: str | None = None,
+        compression: CompressionOptions | None = None,
+        memory_map: bool = False,
+        is_text: bool = True,
+        errors: str | None = None,
+        storage_options: StorageOptions | None = None,
+    ) -&gt; IOHandles[str] | IOHandles[bytes]:
+        """
+        Get file handle for given path/buffer and mode.
+    
+        Parameters
+        ----------
+        path_or_buf : str or file handle
+            File path or object.
+        mode : str
+            Mode to open path_or_buf with.
+        encoding : str or None
+            Encoding to use.
+        {compression_options}
+    
+               May be a dict with key 'method' as compression mode
+               and other keys as compression options if compression
+               mode is 'zip'.
+    
+               Passing compression options as keys in dict is
+               supported for compression modes 'gzip', 'bz2', 'zstd' and 'zip'.
+    
+            .. versionchanged:: 1.4.0 Zstandard support.
+    
+        memory_map : bool, default False
+            See parsers._parser_params for more information. Only used by read_csv.
+        is_text : bool, default True
+            Whether the type of the content passed to the file/buffer is string or
+            bytes. This is not the same as `"b" not in mode`. If a string content is
+            passed to a binary file/buffer, a wrapper is inserted.
+        errors : str, default 'strict'
+            Specifies how encoding and decoding errors are to be handled.
+            See the errors argument for :func:`open` for a full list
+            of options.
+        storage_options: StorageOptions = None
+            Passed to _get_filepath_or_buffer
+    
+        Returns the dataclass IOHandles
+        """
+        # Windows does not default to utf-8. Set to utf-8 for a consistent behavior
+        encoding = encoding or "utf-8"
+    
+        errors = errors or "strict"
+    
+        # read_csv does not know whether the buffer is opened in binary/text mode
+        if _is_binary_mode(path_or_buf, mode) and "b" not in mode:
+            mode += "b"
+    
+        # validate encoding and errors
+        codecs.lookup(encoding)
+        if isinstance(errors, str):
+            codecs.lookup_error(errors)
+    
+        # open URLs
+        ioargs = _get_filepath_or_buffer(
+            path_or_buf,
+            encoding=encoding,
+            compression=compression,
+            mode=mode,
+            storage_options=storage_options,
+        )
+    
+        handle = ioargs.filepath_or_buffer
+        handles: list[BaseBuffer]
+    
+        # memory mapping needs to be the first step
+        # only used for read_csv
+        handle, memory_map, handles = _maybe_memory_map(handle, memory_map)
+    
+        is_path = isinstance(handle, str)
+        compression_args = dict(ioargs.compression)
+        compression = compression_args.pop("method")
+    
+        # Only for write methods
+        if "r" not in mode and is_path:
+            check_parent_directory(str(handle))
+    
+        if compression:
+            if compression != "zstd":
+                # compression libraries do not like an explicit text-mode
+                ioargs.mode = ioargs.mode.replace("t", "")
+            elif compression == "zstd" and "b" not in ioargs.mode:
+                # python-zstandard defaults to text mode, but we always expect
+                # compression libraries to use binary mode.
+                ioargs.mode += "b"
+    
+            # GZ Compression
+            if compression == "gzip":
+                if isinstance(handle, str):
+                    # error: Incompatible types in assignment (expression has type
+                    # "GzipFile", variable has type "Union[str, BaseBuffer]")
+                    handle = gzip.GzipFile(  # type: ignore[assignment]
+                        filename=handle,
+                        mode=ioargs.mode,
+                        **compression_args,
+                    )
+                else:
+                    handle = gzip.GzipFile(
+                        # No overload variant of "GzipFile" matches argument types
+                        # "Union[str, BaseBuffer]", "str", "Dict[str, Any]"
+                        fileobj=handle,  # type: ignore[call-overload]
+                        mode=ioargs.mode,
+                        **compression_args,
+                    )
+    
+            # BZ Compression
+            elif compression == "bz2":
+                # Overload of "BZ2File" to handle pickle protocol 5
+                # "Union[str, BaseBuffer]", "str", "Dict[str, Any]"
+                handle = get_bz2_file()(  # type: ignore[call-overload]
+                    handle,
+                    mode=ioargs.mode,
+                    **compression_args,
+                )
+    
+            # ZIP Compression
+            elif compression == "zip":
+                # error: Argument 1 to "_BytesZipFile" has incompatible type
+                # "Union[str, BaseBuffer]"; expected "Union[Union[str, PathLike[str]],
+                # ReadBuffer[bytes], WriteBuffer[bytes]]"
+                handle = _BytesZipFile(
+                    handle, ioargs.mode, **compression_args  # type: ignore[arg-type]
+                )
+                if handle.buffer.mode == "r":
+                    handles.append(handle)
+                    zip_names = handle.buffer.namelist()
+                    if len(zip_names) == 1:
+                        handle = handle.buffer.open(zip_names.pop())
+                    elif not zip_names:
+                        raise ValueError(f"Zero files found in ZIP file {path_or_buf}")
+                    else:
+                        raise ValueError(
+                            "Multiple files found in ZIP file. "
+                            f"Only one file per ZIP: {zip_names}"
+                        )
+    
+            # TAR Encoding
+            elif compression == "tar":
+                compression_args.setdefault("mode", ioargs.mode)
+                if isinstance(handle, str):
+                    handle = _BytesTarFile(name=handle, **compression_args)
+                else:
+                    # error: Argument "fileobj" to "_BytesTarFile" has incompatible
+                    # type "BaseBuffer"; expected "Union[ReadBuffer[bytes],
+                    # WriteBuffer[bytes], None]"
+                    handle = _BytesTarFile(
+                        fileobj=handle, **compression_args  # type: ignore[arg-type]
+                    )
+                assert isinstance(handle, _BytesTarFile)
+                if "r" in handle.buffer.mode:
+                    handles.append(handle)
+                    files = handle.buffer.getnames()
+                    if len(files) == 1:
+                        file = handle.buffer.extractfile(files[0])
+                        assert file is not None
+                        handle = file
+                    elif not files:
+                        raise ValueError(f"Zero files found in TAR archive {path_or_buf}")
+                    else:
+                        raise ValueError(
+                            "Multiple files found in TAR archive. "
+                            f"Only one file per TAR archive: {files}"
+                        )
+    
+            # XZ Compression
+            elif compression == "xz":
+                # error: Argument 1 to "LZMAFile" has incompatible type "Union[str,
+                # BaseBuffer]"; expected "Optional[Union[Union[str, bytes, PathLike[str],
+                # PathLike[bytes]], IO[bytes]], None]"
+                handle = get_lzma_file()(
+                    handle, ioargs.mode, **compression_args  # type: ignore[arg-type]
+                )
+    
+            # Zstd Compression
+            elif compression == "zstd":
+                zstd = import_optional_dependency("zstandard")
+                if "r" in ioargs.mode:
+                    open_args = {"dctx": zstd.ZstdDecompressor(**compression_args)}
+                else:
+                    open_args = {"cctx": zstd.ZstdCompressor(**compression_args)}
+                handle = zstd.open(
+                    handle,
+                    mode=ioargs.mode,
+                    **open_args,
+                )
+    
+            # Unrecognized Compression
+            else:
+                msg = f"Unrecognized compression type: {compression}"
+                raise ValueError(msg)
+    
+            assert not isinstance(handle, str)
+            handles.append(handle)
+    
+        elif isinstance(handle, str):
+            # Check whether the filename is to be opened in binary mode.
+            # Binary mode does not support 'encoding' and 'newline'.
+            if ioargs.encoding and "b" not in ioargs.mode:
+                # Encoding
+&gt;               handle = open(
+                    handle,
+                    ioargs.mode,
+                    encoding=ioargs.encoding,
+                    errors=errors,
+                    newline="",
+                )
+E               FileNotFoundError: [Errno 2] No such file or directory: 'outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv'
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/common.py:873: FileNotFoundError</error></testcase><testcase classname="test_v3_scientific_regression_corrected" name="test_energy_and_motor" time="0.000"><error message="failed on setup with &quot;FileNotFoundError: [Errno 2] No such file or directory: 'outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv'&quot;">@pytest.fixture(scope='module')
+&gt;   def daily(): return pd.read_csv(EVAL/'daily_by_draw.csv')
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_v3_scientific_regression_corrected.py:19: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+filepath_or_buffer = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv')
+
+    @Appender(
+        _doc_read_csv_and_table.format(
+            func_name="read_csv",
+            summary="Read a comma-separated values (csv) file into DataFrame.",
+            see_also_func_name="read_table",
+            see_also_func_summary="Read general delimited file into DataFrame.",
+            _default_sep="','",
+            storage_options=_shared_docs["storage_options"],
+            decompression_options=_shared_docs["decompression_options"]
+            % "filepath_or_buffer",
+        )
+    )
+    def read_csv(
+        filepath_or_buffer: FilePath | ReadCsvBuffer[bytes] | ReadCsvBuffer[str],
+        *,
+        sep: str | None | lib.NoDefault = lib.no_default,
+        delimiter: str | None | lib.NoDefault = None,
+        # Column and Index Locations and Names
+        header: int | Sequence[int] | None | Literal["infer"] = "infer",
+        names: Sequence[Hashable] | None | lib.NoDefault = lib.no_default,
+        index_col: IndexLabel | Literal[False] | None = None,
+        usecols: UsecolsArgType = None,
+        # General Parsing Configuration
+        dtype: DtypeArg | None = None,
+        engine: CSVEngine | None = None,
+        converters: Mapping[Hashable, Callable] | None = None,
+        true_values: list | None = None,
+        false_values: list | None = None,
+        skipinitialspace: bool = False,
+        skiprows: list[int] | int | Callable[[Hashable], bool] | None = None,
+        skipfooter: int = 0,
+        nrows: int | None = None,
+        # NA and Missing Data Handling
+        na_values: Hashable
+        | Iterable[Hashable]
+        | Mapping[Hashable, Iterable[Hashable]]
+        | None = None,
+        keep_default_na: bool = True,
+        na_filter: bool = True,
+        verbose: bool | lib.NoDefault = lib.no_default,
+        skip_blank_lines: bool = True,
+        # Datetime Handling
+        parse_dates: bool | Sequence[Hashable] | None = None,
+        infer_datetime_format: bool | lib.NoDefault = lib.no_default,
+        keep_date_col: bool | lib.NoDefault = lib.no_default,
+        date_parser: Callable | lib.NoDefault = lib.no_default,
+        date_format: str | dict[Hashable, str] | None = None,
+        dayfirst: bool = False,
+        cache_dates: bool = True,
+        # Iteration
+        iterator: bool = False,
+        chunksize: int | None = None,
+        # Quoting, Compression, and File Format
+        compression: CompressionOptions = "infer",
+        thousands: str | None = None,
+        decimal: str = ".",
+        lineterminator: str | None = None,
+        quotechar: str = '"',
+        quoting: int = csv.QUOTE_MINIMAL,
+        doublequote: bool = True,
+        escapechar: str | None = None,
+        comment: str | None = None,
+        encoding: str | None = None,
+        encoding_errors: str | None = "strict",
+        dialect: str | csv.Dialect | None = None,
+        # Error Handling
+        on_bad_lines: str = "error",
+        # Internal
+        delim_whitespace: bool | lib.NoDefault = lib.no_default,
+        low_memory: bool = _c_parser_defaults["low_memory"],
+        memory_map: bool = False,
+        float_precision: Literal["high", "legacy"] | None = None,
+        storage_options: StorageOptions | None = None,
+        dtype_backend: DtypeBackend | lib.NoDefault = lib.no_default,
+    ) -&gt; DataFrame | TextFileReader:
+        if keep_date_col is not lib.no_default:
+            # GH#55569
+            warnings.warn(
+                "The 'keep_date_col' keyword in pd.read_csv is deprecated and "
+                "will be removed in a future version. Explicitly remove unwanted "
+                "columns after parsing instead.",
+                FutureWarning,
+                stacklevel=find_stack_level(),
+            )
+        else:
+            keep_date_col = False
+    
+        if lib.is_list_like(parse_dates):
+            # GH#55569
+            depr = False
+            # error: Item "bool" of "bool | Sequence[Hashable] | None" has no
+            # attribute "__iter__" (not iterable)
+            if not all(is_hashable(x) for x in parse_dates):  # type: ignore[union-attr]
+                depr = True
+            elif isinstance(parse_dates, dict) and any(
+                lib.is_list_like(x) for x in parse_dates.values()
+            ):
+                depr = True
+            if depr:
+                warnings.warn(
+                    "Support for nested sequences for 'parse_dates' in pd.read_csv "
+                    "is deprecated. Combine the desired columns with pd.to_datetime "
+                    "after parsing instead.",
+                    FutureWarning,
+                    stacklevel=find_stack_level(),
+                )
+    
+        if infer_datetime_format is not lib.no_default:
+            warnings.warn(
+                "The argument 'infer_datetime_format' is deprecated and will "
+                "be removed in a future version. "
+                "A strict version of it is now the default, see "
+                "https://pandas.pydata.org/pdeps/0004-consistent-to-datetime-parsing.html. "
+                "You can safely remove this argument.",
+                FutureWarning,
+                stacklevel=find_stack_level(),
+            )
+    
+        if delim_whitespace is not lib.no_default:
+            # GH#55569
+            warnings.warn(
+                "The 'delim_whitespace' keyword in pd.read_csv is deprecated and "
+                "will be removed in a future version. Use ``sep='\\s+'`` instead",
+                FutureWarning,
+                stacklevel=find_stack_level(),
+            )
+        else:
+            delim_whitespace = False
+    
+        if verbose is not lib.no_default:
+            # GH#55569
+            warnings.warn(
+                "The 'verbose' keyword in pd.read_csv is deprecated and "
+                "will be removed in a future version.",
+                FutureWarning,
+                stacklevel=find_stack_level(),
+            )
+        else:
+            verbose = False
+    
+        # locals() should never be modified
+        kwds = locals().copy()
+        del kwds["filepath_or_buffer"]
+        del kwds["sep"]
+    
+        kwds_defaults = _refine_defaults_read(
+            dialect,
+            delimiter,
+            delim_whitespace,
+            engine,
+            sep,
+            on_bad_lines,
+            names,
+            defaults={"delimiter": ","},
+            dtype_backend=dtype_backend,
+        )
+        kwds.update(kwds_defaults)
+    
+&gt;       return _read(filepath_or_buffer, kwds)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/parsers/readers.py:1026: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+filepath_or_buffer = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv')
+kwds = {'cache_dates': True, 'chunksize': None, 'comment': None, 'compression': 'infer', ...}
+
+    def _read(
+        filepath_or_buffer: FilePath | ReadCsvBuffer[bytes] | ReadCsvBuffer[str], kwds
+    ) -&gt; DataFrame | TextFileReader:
+        """Generic reader of line files."""
+        # if we pass a date_parser and parse_dates=False, we should not parse the
+        # dates GH#44366
+        if kwds.get("parse_dates", None) is None:
+            if (
+                kwds.get("date_parser", lib.no_default) is lib.no_default
+                and kwds.get("date_format", None) is None
+            ):
+                kwds["parse_dates"] = False
+            else:
+                kwds["parse_dates"] = True
+    
+        # Extract some of the arguments (pass chunksize on).
+        iterator = kwds.get("iterator", False)
+        chunksize = kwds.get("chunksize", None)
+        if kwds.get("engine") == "pyarrow":
+            if iterator:
+                raise ValueError(
+                    "The 'iterator' option is not supported with the 'pyarrow' engine"
+                )
+    
+            if chunksize is not None:
+                raise ValueError(
+                    "The 'chunksize' option is not supported with the 'pyarrow' engine"
+                )
+        else:
+            chunksize = validate_integer("chunksize", chunksize, 1)
+    
+        nrows = kwds.get("nrows", None)
+    
+        # Check for duplicates in names.
+        _validate_names(kwds.get("names", None))
+    
+        # Create the parser.
+&gt;       parser = TextFileReader(filepath_or_buffer, **kwds)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/parsers/readers.py:620: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;pandas.io.parsers.readers.TextFileReader object at 0x75052b5e44d0&gt;
+f = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv')
+engine = 'c'
+kwds = {'cache_dates': True, 'chunksize': None, 'comment': None, 'compression': 'infer', ...}
+engine_specified = True, dialect = None
+options = {'cache_dates': True, 'comment': None, 'compression': 'infer', 'converters': None, ...}
+
+    def __init__(
+        self,
+        f: FilePath | ReadCsvBuffer[bytes] | ReadCsvBuffer[str] | list,
+        engine: CSVEngine | None = None,
+        **kwds,
+    ) -&gt; None:
+        if engine is not None:
+            engine_specified = True
+        else:
+            engine = "python"
+            engine_specified = False
+        self.engine = engine
+        self._engine_specified = kwds.get("engine_specified", engine_specified)
+    
+        _validate_skipfooter(kwds)
+    
+        dialect = _extract_dialect(kwds)
+        if dialect is not None:
+            if engine == "pyarrow":
+                raise ValueError(
+                    "The 'dialect' option is not supported with the 'pyarrow' engine"
+                )
+            kwds = _merge_with_dialect_properties(dialect, kwds)
+    
+        if kwds.get("header", "infer") == "infer":
+            kwds["header"] = 0 if kwds.get("names") is None else None
+    
+        self.orig_options = kwds
+    
+        # miscellanea
+        self._currow = 0
+    
+        options = self._get_options_with_defaults(engine)
+        options["storage_options"] = kwds.get("storage_options", None)
+    
+        self.chunksize = options.pop("chunksize", None)
+        self.nrows = options.pop("nrows", None)
+    
+        self._check_file_or_buffer(f, engine)
+        self.options, self.engine = self._clean_options(options, engine)
+    
+        if "has_index_names" in kwds:
+            self.options["has_index_names"] = kwds["has_index_names"]
+    
+        self.handles: IOHandles | None = None
+&gt;       self._engine = self._make_engine(f, self.engine)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/parsers/readers.py:1620: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;pandas.io.parsers.readers.TextFileReader object at 0x75052b5e44d0&gt;
+f = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv')
+engine = 'c'
+
+    def _make_engine(
+        self,
+        f: FilePath | ReadCsvBuffer[bytes] | ReadCsvBuffer[str] | list | IO,
+        engine: CSVEngine = "c",
+    ) -&gt; ParserBase:
+        mapping: dict[str, type[ParserBase]] = {
+            "c": CParserWrapper,
+            "python": PythonParser,
+            "pyarrow": ArrowParserWrapper,
+            "python-fwf": FixedWidthFieldParser,
+        }
+        if engine not in mapping:
+            raise ValueError(
+                f"Unknown engine: {engine} (valid options are {mapping.keys()})"
+            )
+        if not isinstance(f, list):
+            # open file here
+            is_text = True
+            mode = "r"
+            if engine == "pyarrow":
+                is_text = False
+                mode = "rb"
+            elif (
+                engine == "c"
+                and self.options.get("encoding", "utf-8") == "utf-8"
+                and isinstance(stringify_path(f), str)
+            ):
+                # c engine can decode utf-8 bytes, adding TextIOWrapper makes
+                # the c-engine especially for memory_map=True far slower
+                is_text = False
+                if "b" not in mode:
+                    mode += "b"
+&gt;           self.handles = get_handle(
+                f,
+                mode,
+                encoding=self.options.get("encoding", None),
+                compression=self.options.get("compression", None),
+                memory_map=self.options.get("memory_map", False),
+                is_text=is_text,
+                errors=self.options.get("encoding_errors", "strict"),
+                storage_options=self.options.get("storage_options", None),
+            )
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/parsers/readers.py:1880: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path_or_buf = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv')
+mode = 'r'
+
+    @doc(compression_options=_shared_docs["compression_options"] % "path_or_buf")
+    def get_handle(
+        path_or_buf: FilePath | BaseBuffer,
+        mode: str,
+        *,
+        encoding: str | None = None,
+        compression: CompressionOptions | None = None,
+        memory_map: bool = False,
+        is_text: bool = True,
+        errors: str | None = None,
+        storage_options: StorageOptions | None = None,
+    ) -&gt; IOHandles[str] | IOHandles[bytes]:
+        """
+        Get file handle for given path/buffer and mode.
+    
+        Parameters
+        ----------
+        path_or_buf : str or file handle
+            File path or object.
+        mode : str
+            Mode to open path_or_buf with.
+        encoding : str or None
+            Encoding to use.
+        {compression_options}
+    
+               May be a dict with key 'method' as compression mode
+               and other keys as compression options if compression
+               mode is 'zip'.
+    
+               Passing compression options as keys in dict is
+               supported for compression modes 'gzip', 'bz2', 'zstd' and 'zip'.
+    
+            .. versionchanged:: 1.4.0 Zstandard support.
+    
+        memory_map : bool, default False
+            See parsers._parser_params for more information. Only used by read_csv.
+        is_text : bool, default True
+            Whether the type of the content passed to the file/buffer is string or
+            bytes. This is not the same as `"b" not in mode`. If a string content is
+            passed to a binary file/buffer, a wrapper is inserted.
+        errors : str, default 'strict'
+            Specifies how encoding and decoding errors are to be handled.
+            See the errors argument for :func:`open` for a full list
+            of options.
+        storage_options: StorageOptions = None
+            Passed to _get_filepath_or_buffer
+    
+        Returns the dataclass IOHandles
+        """
+        # Windows does not default to utf-8. Set to utf-8 for a consistent behavior
+        encoding = encoding or "utf-8"
+    
+        errors = errors or "strict"
+    
+        # read_csv does not know whether the buffer is opened in binary/text mode
+        if _is_binary_mode(path_or_buf, mode) and "b" not in mode:
+            mode += "b"
+    
+        # validate encoding and errors
+        codecs.lookup(encoding)
+        if isinstance(errors, str):
+            codecs.lookup_error(errors)
+    
+        # open URLs
+        ioargs = _get_filepath_or_buffer(
+            path_or_buf,
+            encoding=encoding,
+            compression=compression,
+            mode=mode,
+            storage_options=storage_options,
+        )
+    
+        handle = ioargs.filepath_or_buffer
+        handles: list[BaseBuffer]
+    
+        # memory mapping needs to be the first step
+        # only used for read_csv
+        handle, memory_map, handles = _maybe_memory_map(handle, memory_map)
+    
+        is_path = isinstance(handle, str)
+        compression_args = dict(ioargs.compression)
+        compression = compression_args.pop("method")
+    
+        # Only for write methods
+        if "r" not in mode and is_path:
+            check_parent_directory(str(handle))
+    
+        if compression:
+            if compression != "zstd":
+                # compression libraries do not like an explicit text-mode
+                ioargs.mode = ioargs.mode.replace("t", "")
+            elif compression == "zstd" and "b" not in ioargs.mode:
+                # python-zstandard defaults to text mode, but we always expect
+                # compression libraries to use binary mode.
+                ioargs.mode += "b"
+    
+            # GZ Compression
+            if compression == "gzip":
+                if isinstance(handle, str):
+                    # error: Incompatible types in assignment (expression has type
+                    # "GzipFile", variable has type "Union[str, BaseBuffer]")
+                    handle = gzip.GzipFile(  # type: ignore[assignment]
+                        filename=handle,
+                        mode=ioargs.mode,
+                        **compression_args,
+                    )
+                else:
+                    handle = gzip.GzipFile(
+                        # No overload variant of "GzipFile" matches argument types
+                        # "Union[str, BaseBuffer]", "str", "Dict[str, Any]"
+                        fileobj=handle,  # type: ignore[call-overload]
+                        mode=ioargs.mode,
+                        **compression_args,
+                    )
+    
+            # BZ Compression
+            elif compression == "bz2":
+                # Overload of "BZ2File" to handle pickle protocol 5
+                # "Union[str, BaseBuffer]", "str", "Dict[str, Any]"
+                handle = get_bz2_file()(  # type: ignore[call-overload]
+                    handle,
+                    mode=ioargs.mode,
+                    **compression_args,
+                )
+    
+            # ZIP Compression
+            elif compression == "zip":
+                # error: Argument 1 to "_BytesZipFile" has incompatible type
+                # "Union[str, BaseBuffer]"; expected "Union[Union[str, PathLike[str]],
+                # ReadBuffer[bytes], WriteBuffer[bytes]]"
+                handle = _BytesZipFile(
+                    handle, ioargs.mode, **compression_args  # type: ignore[arg-type]
+                )
+                if handle.buffer.mode == "r":
+                    handles.append(handle)
+                    zip_names = handle.buffer.namelist()
+                    if len(zip_names) == 1:
+                        handle = handle.buffer.open(zip_names.pop())
+                    elif not zip_names:
+                        raise ValueError(f"Zero files found in ZIP file {path_or_buf}")
+                    else:
+                        raise ValueError(
+                            "Multiple files found in ZIP file. "
+                            f"Only one file per ZIP: {zip_names}"
+                        )
+    
+            # TAR Encoding
+            elif compression == "tar":
+                compression_args.setdefault("mode", ioargs.mode)
+                if isinstance(handle, str):
+                    handle = _BytesTarFile(name=handle, **compression_args)
+                else:
+                    # error: Argument "fileobj" to "_BytesTarFile" has incompatible
+                    # type "BaseBuffer"; expected "Union[ReadBuffer[bytes],
+                    # WriteBuffer[bytes], None]"
+                    handle = _BytesTarFile(
+                        fileobj=handle, **compression_args  # type: ignore[arg-type]
+                    )
+                assert isinstance(handle, _BytesTarFile)
+                if "r" in handle.buffer.mode:
+                    handles.append(handle)
+                    files = handle.buffer.getnames()
+                    if len(files) == 1:
+                        file = handle.buffer.extractfile(files[0])
+                        assert file is not None
+                        handle = file
+                    elif not files:
+                        raise ValueError(f"Zero files found in TAR archive {path_or_buf}")
+                    else:
+                        raise ValueError(
+                            "Multiple files found in TAR archive. "
+                            f"Only one file per TAR archive: {files}"
+                        )
+    
+            # XZ Compression
+            elif compression == "xz":
+                # error: Argument 1 to "LZMAFile" has incompatible type "Union[str,
+                # BaseBuffer]"; expected "Optional[Union[Union[str, bytes, PathLike[str],
+                # PathLike[bytes]], IO[bytes]], None]"
+                handle = get_lzma_file()(
+                    handle, ioargs.mode, **compression_args  # type: ignore[arg-type]
+                )
+    
+            # Zstd Compression
+            elif compression == "zstd":
+                zstd = import_optional_dependency("zstandard")
+                if "r" in ioargs.mode:
+                    open_args = {"dctx": zstd.ZstdDecompressor(**compression_args)}
+                else:
+                    open_args = {"cctx": zstd.ZstdCompressor(**compression_args)}
+                handle = zstd.open(
+                    handle,
+                    mode=ioargs.mode,
+                    **open_args,
+                )
+    
+            # Unrecognized Compression
+            else:
+                msg = f"Unrecognized compression type: {compression}"
+                raise ValueError(msg)
+    
+            assert not isinstance(handle, str)
+            handles.append(handle)
+    
+        elif isinstance(handle, str):
+            # Check whether the filename is to be opened in binary mode.
+            # Binary mode does not support 'encoding' and 'newline'.
+            if ioargs.encoding and "b" not in ioargs.mode:
+                # Encoding
+&gt;               handle = open(
+                    handle,
+                    ioargs.mode,
+                    encoding=ioargs.encoding,
+                    errors=errors,
+                    newline="",
+                )
+E               FileNotFoundError: [Errno 2] No such file or directory: 'outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv'
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/common.py:873: FileNotFoundError</error></testcase><testcase classname="test_v3_scientific_regression_corrected" name="test_clock_cumulative_and_daily" time="0.001"><error message="failed on setup with &quot;FileNotFoundError: [Errno 2] No such file or directory: 'outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/trajectories_draw0.csv'&quot;">@pytest.fixture(scope='module')
+&gt;   def trace(): return pd.read_csv(EVAL/'trajectories_draw0.csv')
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_v3_scientific_regression_corrected.py:21: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+filepath_or_buffer = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/trajectories_draw0.csv')
+
+    @Appender(
+        _doc_read_csv_and_table.format(
+            func_name="read_csv",
+            summary="Read a comma-separated values (csv) file into DataFrame.",
+            see_also_func_name="read_table",
+            see_also_func_summary="Read general delimited file into DataFrame.",
+            _default_sep="','",
+            storage_options=_shared_docs["storage_options"],
+            decompression_options=_shared_docs["decompression_options"]
+            % "filepath_or_buffer",
+        )
+    )
+    def read_csv(
+        filepath_or_buffer: FilePath | ReadCsvBuffer[bytes] | ReadCsvBuffer[str],
+        *,
+        sep: str | None | lib.NoDefault = lib.no_default,
+        delimiter: str | None | lib.NoDefault = None,
+        # Column and Index Locations and Names
+        header: int | Sequence[int] | None | Literal["infer"] = "infer",
+        names: Sequence[Hashable] | None | lib.NoDefault = lib.no_default,
+        index_col: IndexLabel | Literal[False] | None = None,
+        usecols: UsecolsArgType = None,
+        # General Parsing Configuration
+        dtype: DtypeArg | None = None,
+        engine: CSVEngine | None = None,
+        converters: Mapping[Hashable, Callable] | None = None,
+        true_values: list | None = None,
+        false_values: list | None = None,
+        skipinitialspace: bool = False,
+        skiprows: list[int] | int | Callable[[Hashable], bool] | None = None,
+        skipfooter: int = 0,
+        nrows: int | None = None,
+        # NA and Missing Data Handling
+        na_values: Hashable
+        | Iterable[Hashable]
+        | Mapping[Hashable, Iterable[Hashable]]
+        | None = None,
+        keep_default_na: bool = True,
+        na_filter: bool = True,
+        verbose: bool | lib.NoDefault = lib.no_default,
+        skip_blank_lines: bool = True,
+        # Datetime Handling
+        parse_dates: bool | Sequence[Hashable] | None = None,
+        infer_datetime_format: bool | lib.NoDefault = lib.no_default,
+        keep_date_col: bool | lib.NoDefault = lib.no_default,
+        date_parser: Callable | lib.NoDefault = lib.no_default,
+        date_format: str | dict[Hashable, str] | None = None,
+        dayfirst: bool = False,
+        cache_dates: bool = True,
+        # Iteration
+        iterator: bool = False,
+        chunksize: int | None = None,
+        # Quoting, Compression, and File Format
+        compression: CompressionOptions = "infer",
+        thousands: str | None = None,
+        decimal: str = ".",
+        lineterminator: str | None = None,
+        quotechar: str = '"',
+        quoting: int = csv.QUOTE_MINIMAL,
+        doublequote: bool = True,
+        escapechar: str | None = None,
+        comment: str | None = None,
+        encoding: str | None = None,
+        encoding_errors: str | None = "strict",
+        dialect: str | csv.Dialect | None = None,
+        # Error Handling
+        on_bad_lines: str = "error",
+        # Internal
+        delim_whitespace: bool | lib.NoDefault = lib.no_default,
+        low_memory: bool = _c_parser_defaults["low_memory"],
+        memory_map: bool = False,
+        float_precision: Literal["high", "legacy"] | None = None,
+        storage_options: StorageOptions | None = None,
+        dtype_backend: DtypeBackend | lib.NoDefault = lib.no_default,
+    ) -&gt; DataFrame | TextFileReader:
+        if keep_date_col is not lib.no_default:
+            # GH#55569
+            warnings.warn(
+                "The 'keep_date_col' keyword in pd.read_csv is deprecated and "
+                "will be removed in a future version. Explicitly remove unwanted "
+                "columns after parsing instead.",
+                FutureWarning,
+                stacklevel=find_stack_level(),
+            )
+        else:
+            keep_date_col = False
+    
+        if lib.is_list_like(parse_dates):
+            # GH#55569
+            depr = False
+            # error: Item "bool" of "bool | Sequence[Hashable] | None" has no
+            # attribute "__iter__" (not iterable)
+            if not all(is_hashable(x) for x in parse_dates):  # type: ignore[union-attr]
+                depr = True
+            elif isinstance(parse_dates, dict) and any(
+                lib.is_list_like(x) for x in parse_dates.values()
+            ):
+                depr = True
+            if depr:
+                warnings.warn(
+                    "Support for nested sequences for 'parse_dates' in pd.read_csv "
+                    "is deprecated. Combine the desired columns with pd.to_datetime "
+                    "after parsing instead.",
+                    FutureWarning,
+                    stacklevel=find_stack_level(),
+                )
+    
+        if infer_datetime_format is not lib.no_default:
+            warnings.warn(
+                "The argument 'infer_datetime_format' is deprecated and will "
+                "be removed in a future version. "
+                "A strict version of it is now the default, see "
+                "https://pandas.pydata.org/pdeps/0004-consistent-to-datetime-parsing.html. "
+                "You can safely remove this argument.",
+                FutureWarning,
+                stacklevel=find_stack_level(),
+            )
+    
+        if delim_whitespace is not lib.no_default:
+            # GH#55569
+            warnings.warn(
+                "The 'delim_whitespace' keyword in pd.read_csv is deprecated and "
+                "will be removed in a future version. Use ``sep='\\s+'`` instead",
+                FutureWarning,
+                stacklevel=find_stack_level(),
+            )
+        else:
+            delim_whitespace = False
+    
+        if verbose is not lib.no_default:
+            # GH#55569
+            warnings.warn(
+                "The 'verbose' keyword in pd.read_csv is deprecated and "
+                "will be removed in a future version.",
+                FutureWarning,
+                stacklevel=find_stack_level(),
+            )
+        else:
+            verbose = False
+    
+        # locals() should never be modified
+        kwds = locals().copy()
+        del kwds["filepath_or_buffer"]
+        del kwds["sep"]
+    
+        kwds_defaults = _refine_defaults_read(
+            dialect,
+            delimiter,
+            delim_whitespace,
+            engine,
+            sep,
+            on_bad_lines,
+            names,
+            defaults={"delimiter": ","},
+            dtype_backend=dtype_backend,
+        )
+        kwds.update(kwds_defaults)
+    
+&gt;       return _read(filepath_or_buffer, kwds)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/parsers/readers.py:1026: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+filepath_or_buffer = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/trajectories_draw0.csv')
+kwds = {'cache_dates': True, 'chunksize': None, 'comment': None, 'compression': 'infer', ...}
+
+    def _read(
+        filepath_or_buffer: FilePath | ReadCsvBuffer[bytes] | ReadCsvBuffer[str], kwds
+    ) -&gt; DataFrame | TextFileReader:
+        """Generic reader of line files."""
+        # if we pass a date_parser and parse_dates=False, we should not parse the
+        # dates GH#44366
+        if kwds.get("parse_dates", None) is None:
+            if (
+                kwds.get("date_parser", lib.no_default) is lib.no_default
+                and kwds.get("date_format", None) is None
+            ):
+                kwds["parse_dates"] = False
+            else:
+                kwds["parse_dates"] = True
+    
+        # Extract some of the arguments (pass chunksize on).
+        iterator = kwds.get("iterator", False)
+        chunksize = kwds.get("chunksize", None)
+        if kwds.get("engine") == "pyarrow":
+            if iterator:
+                raise ValueError(
+                    "The 'iterator' option is not supported with the 'pyarrow' engine"
+                )
+    
+            if chunksize is not None:
+                raise ValueError(
+                    "The 'chunksize' option is not supported with the 'pyarrow' engine"
+                )
+        else:
+            chunksize = validate_integer("chunksize", chunksize, 1)
+    
+        nrows = kwds.get("nrows", None)
+    
+        # Check for duplicates in names.
+        _validate_names(kwds.get("names", None))
+    
+        # Create the parser.
+&gt;       parser = TextFileReader(filepath_or_buffer, **kwds)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/parsers/readers.py:620: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;pandas.io.parsers.readers.TextFileReader object at 0x75052b475bd0&gt;
+f = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/trajectories_draw0.csv')
+engine = 'c'
+kwds = {'cache_dates': True, 'chunksize': None, 'comment': None, 'compression': 'infer', ...}
+engine_specified = True, dialect = None
+options = {'cache_dates': True, 'comment': None, 'compression': 'infer', 'converters': None, ...}
+
+    def __init__(
+        self,
+        f: FilePath | ReadCsvBuffer[bytes] | ReadCsvBuffer[str] | list,
+        engine: CSVEngine | None = None,
+        **kwds,
+    ) -&gt; None:
+        if engine is not None:
+            engine_specified = True
+        else:
+            engine = "python"
+            engine_specified = False
+        self.engine = engine
+        self._engine_specified = kwds.get("engine_specified", engine_specified)
+    
+        _validate_skipfooter(kwds)
+    
+        dialect = _extract_dialect(kwds)
+        if dialect is not None:
+            if engine == "pyarrow":
+                raise ValueError(
+                    "The 'dialect' option is not supported with the 'pyarrow' engine"
+                )
+            kwds = _merge_with_dialect_properties(dialect, kwds)
+    
+        if kwds.get("header", "infer") == "infer":
+            kwds["header"] = 0 if kwds.get("names") is None else None
+    
+        self.orig_options = kwds
+    
+        # miscellanea
+        self._currow = 0
+    
+        options = self._get_options_with_defaults(engine)
+        options["storage_options"] = kwds.get("storage_options", None)
+    
+        self.chunksize = options.pop("chunksize", None)
+        self.nrows = options.pop("nrows", None)
+    
+        self._check_file_or_buffer(f, engine)
+        self.options, self.engine = self._clean_options(options, engine)
+    
+        if "has_index_names" in kwds:
+            self.options["has_index_names"] = kwds["has_index_names"]
+    
+        self.handles: IOHandles | None = None
+&gt;       self._engine = self._make_engine(f, self.engine)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/parsers/readers.py:1620: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;pandas.io.parsers.readers.TextFileReader object at 0x75052b475bd0&gt;
+f = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/trajectories_draw0.csv')
+engine = 'c'
+
+    def _make_engine(
+        self,
+        f: FilePath | ReadCsvBuffer[bytes] | ReadCsvBuffer[str] | list | IO,
+        engine: CSVEngine = "c",
+    ) -&gt; ParserBase:
+        mapping: dict[str, type[ParserBase]] = {
+            "c": CParserWrapper,
+            "python": PythonParser,
+            "pyarrow": ArrowParserWrapper,
+            "python-fwf": FixedWidthFieldParser,
+        }
+        if engine not in mapping:
+            raise ValueError(
+                f"Unknown engine: {engine} (valid options are {mapping.keys()})"
+            )
+        if not isinstance(f, list):
+            # open file here
+            is_text = True
+            mode = "r"
+            if engine == "pyarrow":
+                is_text = False
+                mode = "rb"
+            elif (
+                engine == "c"
+                and self.options.get("encoding", "utf-8") == "utf-8"
+                and isinstance(stringify_path(f), str)
+            ):
+                # c engine can decode utf-8 bytes, adding TextIOWrapper makes
+                # the c-engine especially for memory_map=True far slower
+                is_text = False
+                if "b" not in mode:
+                    mode += "b"
+&gt;           self.handles = get_handle(
+                f,
+                mode,
+                encoding=self.options.get("encoding", None),
+                compression=self.options.get("compression", None),
+                memory_map=self.options.get("memory_map", False),
+                is_text=is_text,
+                errors=self.options.get("encoding_errors", "strict"),
+                storage_options=self.options.get("storage_options", None),
+            )
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/parsers/readers.py:1880: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path_or_buf = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/trajectories_draw0.csv')
+mode = 'r'
+
+    @doc(compression_options=_shared_docs["compression_options"] % "path_or_buf")
+    def get_handle(
+        path_or_buf: FilePath | BaseBuffer,
+        mode: str,
+        *,
+        encoding: str | None = None,
+        compression: CompressionOptions | None = None,
+        memory_map: bool = False,
+        is_text: bool = True,
+        errors: str | None = None,
+        storage_options: StorageOptions | None = None,
+    ) -&gt; IOHandles[str] | IOHandles[bytes]:
+        """
+        Get file handle for given path/buffer and mode.
+    
+        Parameters
+        ----------
+        path_or_buf : str or file handle
+            File path or object.
+        mode : str
+            Mode to open path_or_buf with.
+        encoding : str or None
+            Encoding to use.
+        {compression_options}
+    
+               May be a dict with key 'method' as compression mode
+               and other keys as compression options if compression
+               mode is 'zip'.
+    
+               Passing compression options as keys in dict is
+               supported for compression modes 'gzip', 'bz2', 'zstd' and 'zip'.
+    
+            .. versionchanged:: 1.4.0 Zstandard support.
+    
+        memory_map : bool, default False
+            See parsers._parser_params for more information. Only used by read_csv.
+        is_text : bool, default True
+            Whether the type of the content passed to the file/buffer is string or
+            bytes. This is not the same as `"b" not in mode`. If a string content is
+            passed to a binary file/buffer, a wrapper is inserted.
+        errors : str, default 'strict'
+            Specifies how encoding and decoding errors are to be handled.
+            See the errors argument for :func:`open` for a full list
+            of options.
+        storage_options: StorageOptions = None
+            Passed to _get_filepath_or_buffer
+    
+        Returns the dataclass IOHandles
+        """
+        # Windows does not default to utf-8. Set to utf-8 for a consistent behavior
+        encoding = encoding or "utf-8"
+    
+        errors = errors or "strict"
+    
+        # read_csv does not know whether the buffer is opened in binary/text mode
+        if _is_binary_mode(path_or_buf, mode) and "b" not in mode:
+            mode += "b"
+    
+        # validate encoding and errors
+        codecs.lookup(encoding)
+        if isinstance(errors, str):
+            codecs.lookup_error(errors)
+    
+        # open URLs
+        ioargs = _get_filepath_or_buffer(
+            path_or_buf,
+            encoding=encoding,
+            compression=compression,
+            mode=mode,
+            storage_options=storage_options,
+        )
+    
+        handle = ioargs.filepath_or_buffer
+        handles: list[BaseBuffer]
+    
+        # memory mapping needs to be the first step
+        # only used for read_csv
+        handle, memory_map, handles = _maybe_memory_map(handle, memory_map)
+    
+        is_path = isinstance(handle, str)
+        compression_args = dict(ioargs.compression)
+        compression = compression_args.pop("method")
+    
+        # Only for write methods
+        if "r" not in mode and is_path:
+            check_parent_directory(str(handle))
+    
+        if compression:
+            if compression != "zstd":
+                # compression libraries do not like an explicit text-mode
+                ioargs.mode = ioargs.mode.replace("t", "")
+            elif compression == "zstd" and "b" not in ioargs.mode:
+                # python-zstandard defaults to text mode, but we always expect
+                # compression libraries to use binary mode.
+                ioargs.mode += "b"
+    
+            # GZ Compression
+            if compression == "gzip":
+                if isinstance(handle, str):
+                    # error: Incompatible types in assignment (expression has type
+                    # "GzipFile", variable has type "Union[str, BaseBuffer]")
+                    handle = gzip.GzipFile(  # type: ignore[assignment]
+                        filename=handle,
+                        mode=ioargs.mode,
+                        **compression_args,
+                    )
+                else:
+                    handle = gzip.GzipFile(
+                        # No overload variant of "GzipFile" matches argument types
+                        # "Union[str, BaseBuffer]", "str", "Dict[str, Any]"
+                        fileobj=handle,  # type: ignore[call-overload]
+                        mode=ioargs.mode,
+                        **compression_args,
+                    )
+    
+            # BZ Compression
+            elif compression == "bz2":
+                # Overload of "BZ2File" to handle pickle protocol 5
+                # "Union[str, BaseBuffer]", "str", "Dict[str, Any]"
+                handle = get_bz2_file()(  # type: ignore[call-overload]
+                    handle,
+                    mode=ioargs.mode,
+                    **compression_args,
+                )
+    
+            # ZIP Compression
+            elif compression == "zip":
+                # error: Argument 1 to "_BytesZipFile" has incompatible type
+                # "Union[str, BaseBuffer]"; expected "Union[Union[str, PathLike[str]],
+                # ReadBuffer[bytes], WriteBuffer[bytes]]"
+                handle = _BytesZipFile(
+                    handle, ioargs.mode, **compression_args  # type: ignore[arg-type]
+                )
+                if handle.buffer.mode == "r":
+                    handles.append(handle)
+                    zip_names = handle.buffer.namelist()
+                    if len(zip_names) == 1:
+                        handle = handle.buffer.open(zip_names.pop())
+                    elif not zip_names:
+                        raise ValueError(f"Zero files found in ZIP file {path_or_buf}")
+                    else:
+                        raise ValueError(
+                            "Multiple files found in ZIP file. "
+                            f"Only one file per ZIP: {zip_names}"
+                        )
+    
+            # TAR Encoding
+            elif compression == "tar":
+                compression_args.setdefault("mode", ioargs.mode)
+                if isinstance(handle, str):
+                    handle = _BytesTarFile(name=handle, **compression_args)
+                else:
+                    # error: Argument "fileobj" to "_BytesTarFile" has incompatible
+                    # type "BaseBuffer"; expected "Union[ReadBuffer[bytes],
+                    # WriteBuffer[bytes], None]"
+                    handle = _BytesTarFile(
+                        fileobj=handle, **compression_args  # type: ignore[arg-type]
+                    )
+                assert isinstance(handle, _BytesTarFile)
+                if "r" in handle.buffer.mode:
+                    handles.append(handle)
+                    files = handle.buffer.getnames()
+                    if len(files) == 1:
+                        file = handle.buffer.extractfile(files[0])
+                        assert file is not None
+                        handle = file
+                    elif not files:
+                        raise ValueError(f"Zero files found in TAR archive {path_or_buf}")
+                    else:
+                        raise ValueError(
+                            "Multiple files found in TAR archive. "
+                            f"Only one file per TAR archive: {files}"
+                        )
+    
+            # XZ Compression
+            elif compression == "xz":
+                # error: Argument 1 to "LZMAFile" has incompatible type "Union[str,
+                # BaseBuffer]"; expected "Optional[Union[Union[str, bytes, PathLike[str],
+                # PathLike[bytes]], IO[bytes]], None]"
+                handle = get_lzma_file()(
+                    handle, ioargs.mode, **compression_args  # type: ignore[arg-type]
+                )
+    
+            # Zstd Compression
+            elif compression == "zstd":
+                zstd = import_optional_dependency("zstandard")
+                if "r" in ioargs.mode:
+                    open_args = {"dctx": zstd.ZstdDecompressor(**compression_args)}
+                else:
+                    open_args = {"cctx": zstd.ZstdCompressor(**compression_args)}
+                handle = zstd.open(
+                    handle,
+                    mode=ioargs.mode,
+                    **open_args,
+                )
+    
+            # Unrecognized Compression
+            else:
+                msg = f"Unrecognized compression type: {compression}"
+                raise ValueError(msg)
+    
+            assert not isinstance(handle, str)
+            handles.append(handle)
+    
+        elif isinstance(handle, str):
+            # Check whether the filename is to be opened in binary mode.
+            # Binary mode does not support 'encoding' and 'newline'.
+            if ioargs.encoding and "b" not in ioargs.mode:
+                # Encoding
+&gt;               handle = open(
+                    handle,
+                    ioargs.mode,
+                    encoding=ioargs.encoding,
+                    errors=errors,
+                    newline="",
+                )
+E               FileNotFoundError: [Errno 2] No such file or directory: 'outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/trajectories_draw0.csv'
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/common.py:873: FileNotFoundError</error></testcase><testcase classname="test_v3_scientific_regression_corrected" name="test_mc_reference" time="0.001"><error message="failed on setup with &quot;FileNotFoundError: [Errno 2] No such file or directory: 'outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv'&quot;">@pytest.fixture(scope='module')
+&gt;   def daily(): return pd.read_csv(EVAL/'daily_by_draw.csv')
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_v3_scientific_regression_corrected.py:19: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+filepath_or_buffer = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv')
+
+    @Appender(
+        _doc_read_csv_and_table.format(
+            func_name="read_csv",
+            summary="Read a comma-separated values (csv) file into DataFrame.",
+            see_also_func_name="read_table",
+            see_also_func_summary="Read general delimited file into DataFrame.",
+            _default_sep="','",
+            storage_options=_shared_docs["storage_options"],
+            decompression_options=_shared_docs["decompression_options"]
+            % "filepath_or_buffer",
+        )
+    )
+    def read_csv(
+        filepath_or_buffer: FilePath | ReadCsvBuffer[bytes] | ReadCsvBuffer[str],
+        *,
+        sep: str | None | lib.NoDefault = lib.no_default,
+        delimiter: str | None | lib.NoDefault = None,
+        # Column and Index Locations and Names
+        header: int | Sequence[int] | None | Literal["infer"] = "infer",
+        names: Sequence[Hashable] | None | lib.NoDefault = lib.no_default,
+        index_col: IndexLabel | Literal[False] | None = None,
+        usecols: UsecolsArgType = None,
+        # General Parsing Configuration
+        dtype: DtypeArg | None = None,
+        engine: CSVEngine | None = None,
+        converters: Mapping[Hashable, Callable] | None = None,
+        true_values: list | None = None,
+        false_values: list | None = None,
+        skipinitialspace: bool = False,
+        skiprows: list[int] | int | Callable[[Hashable], bool] | None = None,
+        skipfooter: int = 0,
+        nrows: int | None = None,
+        # NA and Missing Data Handling
+        na_values: Hashable
+        | Iterable[Hashable]
+        | Mapping[Hashable, Iterable[Hashable]]
+        | None = None,
+        keep_default_na: bool = True,
+        na_filter: bool = True,
+        verbose: bool | lib.NoDefault = lib.no_default,
+        skip_blank_lines: bool = True,
+        # Datetime Handling
+        parse_dates: bool | Sequence[Hashable] | None = None,
+        infer_datetime_format: bool | lib.NoDefault = lib.no_default,
+        keep_date_col: bool | lib.NoDefault = lib.no_default,
+        date_parser: Callable | lib.NoDefault = lib.no_default,
+        date_format: str | dict[Hashable, str] | None = None,
+        dayfirst: bool = False,
+        cache_dates: bool = True,
+        # Iteration
+        iterator: bool = False,
+        chunksize: int | None = None,
+        # Quoting, Compression, and File Format
+        compression: CompressionOptions = "infer",
+        thousands: str | None = None,
+        decimal: str = ".",
+        lineterminator: str | None = None,
+        quotechar: str = '"',
+        quoting: int = csv.QUOTE_MINIMAL,
+        doublequote: bool = True,
+        escapechar: str | None = None,
+        comment: str | None = None,
+        encoding: str | None = None,
+        encoding_errors: str | None = "strict",
+        dialect: str | csv.Dialect | None = None,
+        # Error Handling
+        on_bad_lines: str = "error",
+        # Internal
+        delim_whitespace: bool | lib.NoDefault = lib.no_default,
+        low_memory: bool = _c_parser_defaults["low_memory"],
+        memory_map: bool = False,
+        float_precision: Literal["high", "legacy"] | None = None,
+        storage_options: StorageOptions | None = None,
+        dtype_backend: DtypeBackend | lib.NoDefault = lib.no_default,
+    ) -&gt; DataFrame | TextFileReader:
+        if keep_date_col is not lib.no_default:
+            # GH#55569
+            warnings.warn(
+                "The 'keep_date_col' keyword in pd.read_csv is deprecated and "
+                "will be removed in a future version. Explicitly remove unwanted "
+                "columns after parsing instead.",
+                FutureWarning,
+                stacklevel=find_stack_level(),
+            )
+        else:
+            keep_date_col = False
+    
+        if lib.is_list_like(parse_dates):
+            # GH#55569
+            depr = False
+            # error: Item "bool" of "bool | Sequence[Hashable] | None" has no
+            # attribute "__iter__" (not iterable)
+            if not all(is_hashable(x) for x in parse_dates):  # type: ignore[union-attr]
+                depr = True
+            elif isinstance(parse_dates, dict) and any(
+                lib.is_list_like(x) for x in parse_dates.values()
+            ):
+                depr = True
+            if depr:
+                warnings.warn(
+                    "Support for nested sequences for 'parse_dates' in pd.read_csv "
+                    "is deprecated. Combine the desired columns with pd.to_datetime "
+                    "after parsing instead.",
+                    FutureWarning,
+                    stacklevel=find_stack_level(),
+                )
+    
+        if infer_datetime_format is not lib.no_default:
+            warnings.warn(
+                "The argument 'infer_datetime_format' is deprecated and will "
+                "be removed in a future version. "
+                "A strict version of it is now the default, see "
+                "https://pandas.pydata.org/pdeps/0004-consistent-to-datetime-parsing.html. "
+                "You can safely remove this argument.",
+                FutureWarning,
+                stacklevel=find_stack_level(),
+            )
+    
+        if delim_whitespace is not lib.no_default:
+            # GH#55569
+            warnings.warn(
+                "The 'delim_whitespace' keyword in pd.read_csv is deprecated and "
+                "will be removed in a future version. Use ``sep='\\s+'`` instead",
+                FutureWarning,
+                stacklevel=find_stack_level(),
+            )
+        else:
+            delim_whitespace = False
+    
+        if verbose is not lib.no_default:
+            # GH#55569
+            warnings.warn(
+                "The 'verbose' keyword in pd.read_csv is deprecated and "
+                "will be removed in a future version.",
+                FutureWarning,
+                stacklevel=find_stack_level(),
+            )
+        else:
+            verbose = False
+    
+        # locals() should never be modified
+        kwds = locals().copy()
+        del kwds["filepath_or_buffer"]
+        del kwds["sep"]
+    
+        kwds_defaults = _refine_defaults_read(
+            dialect,
+            delimiter,
+            delim_whitespace,
+            engine,
+            sep,
+            on_bad_lines,
+            names,
+            defaults={"delimiter": ","},
+            dtype_backend=dtype_backend,
+        )
+        kwds.update(kwds_defaults)
+    
+&gt;       return _read(filepath_or_buffer, kwds)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/parsers/readers.py:1026: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+filepath_or_buffer = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv')
+kwds = {'cache_dates': True, 'chunksize': None, 'comment': None, 'compression': 'infer', ...}
+
+    def _read(
+        filepath_or_buffer: FilePath | ReadCsvBuffer[bytes] | ReadCsvBuffer[str], kwds
+    ) -&gt; DataFrame | TextFileReader:
+        """Generic reader of line files."""
+        # if we pass a date_parser and parse_dates=False, we should not parse the
+        # dates GH#44366
+        if kwds.get("parse_dates", None) is None:
+            if (
+                kwds.get("date_parser", lib.no_default) is lib.no_default
+                and kwds.get("date_format", None) is None
+            ):
+                kwds["parse_dates"] = False
+            else:
+                kwds["parse_dates"] = True
+    
+        # Extract some of the arguments (pass chunksize on).
+        iterator = kwds.get("iterator", False)
+        chunksize = kwds.get("chunksize", None)
+        if kwds.get("engine") == "pyarrow":
+            if iterator:
+                raise ValueError(
+                    "The 'iterator' option is not supported with the 'pyarrow' engine"
+                )
+    
+            if chunksize is not None:
+                raise ValueError(
+                    "The 'chunksize' option is not supported with the 'pyarrow' engine"
+                )
+        else:
+            chunksize = validate_integer("chunksize", chunksize, 1)
+    
+        nrows = kwds.get("nrows", None)
+    
+        # Check for duplicates in names.
+        _validate_names(kwds.get("names", None))
+    
+        # Create the parser.
+&gt;       parser = TextFileReader(filepath_or_buffer, **kwds)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/parsers/readers.py:620: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;pandas.io.parsers.readers.TextFileReader object at 0x75052b5e44d0&gt;
+f = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv')
+engine = 'c'
+kwds = {'cache_dates': True, 'chunksize': None, 'comment': None, 'compression': 'infer', ...}
+engine_specified = True, dialect = None
+options = {'cache_dates': True, 'comment': None, 'compression': 'infer', 'converters': None, ...}
+
+    def __init__(
+        self,
+        f: FilePath | ReadCsvBuffer[bytes] | ReadCsvBuffer[str] | list,
+        engine: CSVEngine | None = None,
+        **kwds,
+    ) -&gt; None:
+        if engine is not None:
+            engine_specified = True
+        else:
+            engine = "python"
+            engine_specified = False
+        self.engine = engine
+        self._engine_specified = kwds.get("engine_specified", engine_specified)
+    
+        _validate_skipfooter(kwds)
+    
+        dialect = _extract_dialect(kwds)
+        if dialect is not None:
+            if engine == "pyarrow":
+                raise ValueError(
+                    "The 'dialect' option is not supported with the 'pyarrow' engine"
+                )
+            kwds = _merge_with_dialect_properties(dialect, kwds)
+    
+        if kwds.get("header", "infer") == "infer":
+            kwds["header"] = 0 if kwds.get("names") is None else None
+    
+        self.orig_options = kwds
+    
+        # miscellanea
+        self._currow = 0
+    
+        options = self._get_options_with_defaults(engine)
+        options["storage_options"] = kwds.get("storage_options", None)
+    
+        self.chunksize = options.pop("chunksize", None)
+        self.nrows = options.pop("nrows", None)
+    
+        self._check_file_or_buffer(f, engine)
+        self.options, self.engine = self._clean_options(options, engine)
+    
+        if "has_index_names" in kwds:
+            self.options["has_index_names"] = kwds["has_index_names"]
+    
+        self.handles: IOHandles | None = None
+&gt;       self._engine = self._make_engine(f, self.engine)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/parsers/readers.py:1620: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;pandas.io.parsers.readers.TextFileReader object at 0x75052b5e44d0&gt;
+f = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv')
+engine = 'c'
+
+    def _make_engine(
+        self,
+        f: FilePath | ReadCsvBuffer[bytes] | ReadCsvBuffer[str] | list | IO,
+        engine: CSVEngine = "c",
+    ) -&gt; ParserBase:
+        mapping: dict[str, type[ParserBase]] = {
+            "c": CParserWrapper,
+            "python": PythonParser,
+            "pyarrow": ArrowParserWrapper,
+            "python-fwf": FixedWidthFieldParser,
+        }
+        if engine not in mapping:
+            raise ValueError(
+                f"Unknown engine: {engine} (valid options are {mapping.keys()})"
+            )
+        if not isinstance(f, list):
+            # open file here
+            is_text = True
+            mode = "r"
+            if engine == "pyarrow":
+                is_text = False
+                mode = "rb"
+            elif (
+                engine == "c"
+                and self.options.get("encoding", "utf-8") == "utf-8"
+                and isinstance(stringify_path(f), str)
+            ):
+                # c engine can decode utf-8 bytes, adding TextIOWrapper makes
+                # the c-engine especially for memory_map=True far slower
+                is_text = False
+                if "b" not in mode:
+                    mode += "b"
+&gt;           self.handles = get_handle(
+                f,
+                mode,
+                encoding=self.options.get("encoding", None),
+                compression=self.options.get("compression", None),
+                memory_map=self.options.get("memory_map", False),
+                is_text=is_text,
+                errors=self.options.get("encoding_errors", "strict"),
+                storage_options=self.options.get("storage_options", None),
+            )
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/parsers/readers.py:1880: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path_or_buf = PosixPath('outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv')
+mode = 'r'
+
+    @doc(compression_options=_shared_docs["compression_options"] % "path_or_buf")
+    def get_handle(
+        path_or_buf: FilePath | BaseBuffer,
+        mode: str,
+        *,
+        encoding: str | None = None,
+        compression: CompressionOptions | None = None,
+        memory_map: bool = False,
+        is_text: bool = True,
+        errors: str | None = None,
+        storage_options: StorageOptions | None = None,
+    ) -&gt; IOHandles[str] | IOHandles[bytes]:
+        """
+        Get file handle for given path/buffer and mode.
+    
+        Parameters
+        ----------
+        path_or_buf : str or file handle
+            File path or object.
+        mode : str
+            Mode to open path_or_buf with.
+        encoding : str or None
+            Encoding to use.
+        {compression_options}
+    
+               May be a dict with key 'method' as compression mode
+               and other keys as compression options if compression
+               mode is 'zip'.
+    
+               Passing compression options as keys in dict is
+               supported for compression modes 'gzip', 'bz2', 'zstd' and 'zip'.
+    
+            .. versionchanged:: 1.4.0 Zstandard support.
+    
+        memory_map : bool, default False
+            See parsers._parser_params for more information. Only used by read_csv.
+        is_text : bool, default True
+            Whether the type of the content passed to the file/buffer is string or
+            bytes. This is not the same as `"b" not in mode`. If a string content is
+            passed to a binary file/buffer, a wrapper is inserted.
+        errors : str, default 'strict'
+            Specifies how encoding and decoding errors are to be handled.
+            See the errors argument for :func:`open` for a full list
+            of options.
+        storage_options: StorageOptions = None
+            Passed to _get_filepath_or_buffer
+    
+        Returns the dataclass IOHandles
+        """
+        # Windows does not default to utf-8. Set to utf-8 for a consistent behavior
+        encoding = encoding or "utf-8"
+    
+        errors = errors or "strict"
+    
+        # read_csv does not know whether the buffer is opened in binary/text mode
+        if _is_binary_mode(path_or_buf, mode) and "b" not in mode:
+            mode += "b"
+    
+        # validate encoding and errors
+        codecs.lookup(encoding)
+        if isinstance(errors, str):
+            codecs.lookup_error(errors)
+    
+        # open URLs
+        ioargs = _get_filepath_or_buffer(
+            path_or_buf,
+            encoding=encoding,
+            compression=compression,
+            mode=mode,
+            storage_options=storage_options,
+        )
+    
+        handle = ioargs.filepath_or_buffer
+        handles: list[BaseBuffer]
+    
+        # memory mapping needs to be the first step
+        # only used for read_csv
+        handle, memory_map, handles = _maybe_memory_map(handle, memory_map)
+    
+        is_path = isinstance(handle, str)
+        compression_args = dict(ioargs.compression)
+        compression = compression_args.pop("method")
+    
+        # Only for write methods
+        if "r" not in mode and is_path:
+            check_parent_directory(str(handle))
+    
+        if compression:
+            if compression != "zstd":
+                # compression libraries do not like an explicit text-mode
+                ioargs.mode = ioargs.mode.replace("t", "")
+            elif compression == "zstd" and "b" not in ioargs.mode:
+                # python-zstandard defaults to text mode, but we always expect
+                # compression libraries to use binary mode.
+                ioargs.mode += "b"
+    
+            # GZ Compression
+            if compression == "gzip":
+                if isinstance(handle, str):
+                    # error: Incompatible types in assignment (expression has type
+                    # "GzipFile", variable has type "Union[str, BaseBuffer]")
+                    handle = gzip.GzipFile(  # type: ignore[assignment]
+                        filename=handle,
+                        mode=ioargs.mode,
+                        **compression_args,
+                    )
+                else:
+                    handle = gzip.GzipFile(
+                        # No overload variant of "GzipFile" matches argument types
+                        # "Union[str, BaseBuffer]", "str", "Dict[str, Any]"
+                        fileobj=handle,  # type: ignore[call-overload]
+                        mode=ioargs.mode,
+                        **compression_args,
+                    )
+    
+            # BZ Compression
+            elif compression == "bz2":
+                # Overload of "BZ2File" to handle pickle protocol 5
+                # "Union[str, BaseBuffer]", "str", "Dict[str, Any]"
+                handle = get_bz2_file()(  # type: ignore[call-overload]
+                    handle,
+                    mode=ioargs.mode,
+                    **compression_args,
+                )
+    
+            # ZIP Compression
+            elif compression == "zip":
+                # error: Argument 1 to "_BytesZipFile" has incompatible type
+                # "Union[str, BaseBuffer]"; expected "Union[Union[str, PathLike[str]],
+                # ReadBuffer[bytes], WriteBuffer[bytes]]"
+                handle = _BytesZipFile(
+                    handle, ioargs.mode, **compression_args  # type: ignore[arg-type]
+                )
+                if handle.buffer.mode == "r":
+                    handles.append(handle)
+                    zip_names = handle.buffer.namelist()
+                    if len(zip_names) == 1:
+                        handle = handle.buffer.open(zip_names.pop())
+                    elif not zip_names:
+                        raise ValueError(f"Zero files found in ZIP file {path_or_buf}")
+                    else:
+                        raise ValueError(
+                            "Multiple files found in ZIP file. "
+                            f"Only one file per ZIP: {zip_names}"
+                        )
+    
+            # TAR Encoding
+            elif compression == "tar":
+                compression_args.setdefault("mode", ioargs.mode)
+                if isinstance(handle, str):
+                    handle = _BytesTarFile(name=handle, **compression_args)
+                else:
+                    # error: Argument "fileobj" to "_BytesTarFile" has incompatible
+                    # type "BaseBuffer"; expected "Union[ReadBuffer[bytes],
+                    # WriteBuffer[bytes], None]"
+                    handle = _BytesTarFile(
+                        fileobj=handle, **compression_args  # type: ignore[arg-type]
+                    )
+                assert isinstance(handle, _BytesTarFile)
+                if "r" in handle.buffer.mode:
+                    handles.append(handle)
+                    files = handle.buffer.getnames()
+                    if len(files) == 1:
+                        file = handle.buffer.extractfile(files[0])
+                        assert file is not None
+                        handle = file
+                    elif not files:
+                        raise ValueError(f"Zero files found in TAR archive {path_or_buf}")
+                    else:
+                        raise ValueError(
+                            "Multiple files found in TAR archive. "
+                            f"Only one file per TAR archive: {files}"
+                        )
+    
+            # XZ Compression
+            elif compression == "xz":
+                # error: Argument 1 to "LZMAFile" has incompatible type "Union[str,
+                # BaseBuffer]"; expected "Optional[Union[Union[str, bytes, PathLike[str],
+                # PathLike[bytes]], IO[bytes]], None]"
+                handle = get_lzma_file()(
+                    handle, ioargs.mode, **compression_args  # type: ignore[arg-type]
+                )
+    
+            # Zstd Compression
+            elif compression == "zstd":
+                zstd = import_optional_dependency("zstandard")
+                if "r" in ioargs.mode:
+                    open_args = {"dctx": zstd.ZstdDecompressor(**compression_args)}
+                else:
+                    open_args = {"cctx": zstd.ZstdCompressor(**compression_args)}
+                handle = zstd.open(
+                    handle,
+                    mode=ioargs.mode,
+                    **open_args,
+                )
+    
+            # Unrecognized Compression
+            else:
+                msg = f"Unrecognized compression type: {compression}"
+                raise ValueError(msg)
+    
+            assert not isinstance(handle, str)
+            handles.append(handle)
+    
+        elif isinstance(handle, str):
+            # Check whether the filename is to be opened in binary mode.
+            # Binary mode does not support 'encoding' and 'newline'.
+            if ioargs.encoding and "b" not in ioargs.mode:
+                # Encoding
+&gt;               handle = open(
+                    handle,
+                    ioargs.mode,
+                    encoding=ioargs.encoding,
+                    errors=errors,
+                    newline="",
+                )
+E               FileNotFoundError: [Errno 2] No such file or directory: 'outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0/evaluations/validation/seed0/daily_by_draw.csv'
+
+../../../miniconda3/envs/pv-experiment/lib/python3.11/site-packages/pandas/io/common.py:873: FileNotFoundError</error></testcase><testcase classname="test_v3_scientific_regression_corrected" name="test_cumulative_covariance_and_singleton" time="0.072" /><testcase classname="test_v3_scientific_regression_corrected" name="test_circular" time="0.003" /><testcase classname="test_v3_scientific_regression_corrected" name="test_oracle_geometry" time="0.070" /><testcase classname="test_v3_scientific_regression_corrected" name="test_nominal_generator_identity" time="0.012" /><testcase classname="test_v3_scientific_regression_corrected" name="test_gru_no_persistent_state" time="4.802" /><testcase classname="test_v3_scientific_regression_corrected" name="test_full_observation_causality" time="0.000"><skipped type="pytest.skip" message="Requires real physical environment with controlled identical-prefix weather injection; not certified by GRU unit test">/home/ecer/projects/PVLIB_Paper/mbpo_custom-v4/test_v3_scientific_regression_corrected.py:138: Requires real physical environment with controlled identical-prefix weather injection; not certified by GRU unit test</skipped></testcase><testcase classname="test_v3_scientific_regression_corrected" name="test_full_history_reset" time="0.000"><skipped type="pytest.skip" message="Requires actual PVEnv reset and frozen configuration; GRU statelessness alone is insufficient">/home/ecer/projects/PVLIB_Paper/mbpo_custom-v4/test_v3_scientific_regression_corrected.py:140: Requires actual PVEnv reset and frozen configuration; GRU statelessness alone is insufficient</skipped></testcase><testcase classname="test_v3_scientific_regression_corrected" name="test_nominal_checkpoint_provenance" time="0.000"><skipped type="pytest.skip" message="Nominal managed evaluation interface not implemented yet; requires checkpoint and seal integration test">/home/ecer/projects/PVLIB_Paper/mbpo_custom-v4/test_v3_scientific_regression_corrected.py:142: Nominal managed evaluation interface not implemented yet; requires checkpoint and seal integration test</skipped></testcase><testcase classname="test_v3_scientific_regression_corrected" name="test_representation_scope" time="0.000"><skipped type="pytest.skip" message="Figure-level scope verification requires actual rendered figure and manifest contract">/home/ecer/projects/PVLIB_Paper/mbpo_custom-v4/test_v3_scientific_regression_corrected.py:144: Figure-level scope verification requires actual rendered figure and manifest contract</skipped></testcase></testsuite></testsuites>

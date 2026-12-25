@@ -40,7 +40,7 @@ def plot_results(paths, outdir, training_csv=None, *, methods=METHODS, power_lab
     labels = [f"{LABELS[m]}\n(n={len({p['scenario_id'] for p in method_paths[m]})})" for m in available]
     gross_stats = [_daily_mean(method_paths[m], 'gross_energy_kwh') for m in available]
     values = [v[0] for v in gross_stats]
-    errors = [v[1] if np.isfinite(v[1]) else 0. for v in gross_stats]
+    errors = np.asarray([v[1] for v in gross_stats], dtype=float)
     ax.bar(labels, values, yerr=errors, capsize=3)
     ax.set_ylabel('Mean gross PV DC energy (kWh / episode)')
     gross_title = 'Matched NSRDB scenarios — gross PV DC energy before actuator movement cost'
@@ -56,7 +56,7 @@ def plot_results(paths, outdir, training_csv=None, *, methods=METHODS, power_lab
     feasible_methods = tuple(m for m in available if m != 'dual_axis_instant_ideal')
     net_stats = [_daily_mean(method_paths[m], 'net_energy_kwh') for m in feasible_methods]
     vals = [v[0] for v in net_stats]
-    errors = [v[1] if np.isfinite(v[1]) else 0. for v in net_stats]
+    errors = np.asarray([v[1] for v in net_stats], dtype=float)
     net_labels = [f"{LABELS[m]}\n(n={len({p['scenario_id'] for p in method_paths[m]})})"
                   for m in feasible_methods]
     fig, ax = plt.subplots(figsize=(9.2, 5))
@@ -137,9 +137,9 @@ def plot_results(paths, outdir, training_csv=None, *, methods=METHODS, power_lab
                     [np.mean(v) for v in season_groups.get(season,{}).get(method,{}).values()],
                     dtype=float)
                 means.append(float(day_values.mean()) if day_values.size else float('nan'))
-                sds.append(float(day_values.std(ddof=1)) if day_values.size > 1 else 0.)
+                sds.append(float(day_values.std(ddof=1)) if day_values.size > 1 else float('nan'))
             offset = (i-(len(feasible_methods)-1)/2)*width
-            ax.bar(x+offset, means, width, yerr=sds, capsize=2, label=LABELS[method])
+            ax.bar(x+offset, means, width, yerr=np.asarray(sds), capsize=2, label=LABELS[method])
         ax.set_xticks(x)
         ax.set_xticklabels([
             f"{season}\n(n={len(season_groups.get(season,{}).get('sac',{}))})"
@@ -270,7 +270,7 @@ def plot_scientific_scenario_panels(paths, outdir, *, sample_label='seed'):
                     [np.mean(v) for _, v in sorted(day_groups.items())], dtype=float)
                 xx.append(i+offset)
                 yy.append(float(day_means.mean()))
-                sd.append(float(day_means.std(ddof=1)) if len(day_means) > 1 else 0.)
+                sd.append(float(day_means.std(ddof=1)) if len(day_means) > 1 else float('nan'))
             if xx:
                 ax.errorbar(xx, yy, yerr=np.asarray(sd), fmt='o-', capsize=3,
                             label=f'SAC − {LABELS[method]} (±1 day SD)', color=color)
