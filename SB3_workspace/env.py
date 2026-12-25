@@ -27,6 +27,8 @@ THERMAL6_GHI_LOW = np.array([0., 0., 0., 0., -1., -np.inf, 0.], dtype=np.float32
 THERMAL6_GHI_HIGH = np.array([1., 1., 1., 1., 1., np.inf, np.inf], dtype=np.float32)
 THERMAL6_SOLAR_RELATIVE_LOW = np.r_[THERMAL6_GHI_LOW, [-1., -1., -1.]].astype(np.float32)
 THERMAL6_SOLAR_RELATIVE_HIGH = np.r_[THERMAL6_GHI_HIGH, [1., 1., 1.]].astype(np.float32)
+# Policy irradiance is affine and unclipped; legacy Geometry10 stays bounded.
+THERMAL6_SOLAR_RELATIVE_HIGH[:2] = np.inf
 
 
 def diffuse_share(dhi, ghi):
@@ -135,8 +137,7 @@ def project_policy_observation(physical, observation, mode):
             if not np.isclose(x[1], min(dhi/IRRADIANCE_NORM, 1.0), rtol=2e-6, atol=1e-7):
                 raise ValueError('Current DHI is not synchronized with physical observation')
         if mode == THERMAL6_SOLAR_RELATIVE:
-            # Keep the first seven inputs identical to Thermal6+GHI. Check that
-            # weather and physical observation refer to the same decision row.
+            # Recover raw irradiance while retaining the legacy synchronization check.
             for k, field in enumerate(('dni', 'dhi')):
                 try:
                     raw = float(weather[field])
@@ -145,6 +146,7 @@ def project_policy_observation(physical, observation, mode):
                 if not np.isfinite(raw) or raw < 0. or not np.isclose(
                         x[k], min(raw/IRRADIANCE_NORM, 1.), rtol=2e-6, atol=1e-7):
                     raise ValueError(f'Current {field.upper()} is not synchronized with physical observation')
+                values[k] = raw / IRRADIANCE_NORM
             values.extend(solar_relative_components(
                 float(x[6])*180., float(azimuth(x[7:9])), panel_azimuth))
     return check_policy_observation(np.asarray(values, dtype=np.float32), mode)
@@ -321,6 +323,11 @@ class PVEnv(gym.Env):
                 raise RuntimeError('Diffuse composition disagrees with boundary weather metadata')
         if self.observation_mode == THERMAL6_SOLAR_RELATIVE:
             try:
+                irradiance = np.asarray([info['dni_wm2'], info['dhi_wm2']], dtype=float)
+                if (not np.isfinite(irradiance).all() or np.any(irradiance < 0.)
+                        or not np.allclose(policy_obs[:2], irradiance / IRRADIANCE_NORM,
+                                           rtol=2e-6, atol=1e-7)):
+                    raise RuntimeError('Solar-relative irradiance disagrees with boundary weather')
                 expected = solar_relative_components(info['solar_zenith_deg'],
                     info['solar_azimuth_deg'], info['azimuth'])
                 from mbpo.geometry10 import AZIMUTH_CENTER_DEG, AZIMUTH_HALF_RANGE_DEG

@@ -11,8 +11,11 @@ from MBPO_workspace.src.dynamics import DynamicsEnsemble,StructuredFakeEnv
 
 def test_bounded_full_slew_actual_geometry_and_pvlib_path_energy():
     # The longest mechanical move must pass through south, not wrap north.
-    start=(0.,45.); p=target_orientation_from_action(*start,[1.,1.])
-    m=target_orientation_from_action(p[0],p[1],[-1.,-1.])
+    start=(0.,45.)
+    # Explicit full-range scales exercise the physical integration stress case.
+    scales=dict(max_delta_tilt_deg=90., max_delta_azimuth_deg=270.)
+    p=target_orientation_from_action(*start,[1.,1.],**scales)
+    m=target_orientation_from_action(p[0],p[1],[-1.,-1.],**scales)
     np.testing.assert_allclose(p,[90.,315.,90.,270.])
     np.testing.assert_allclose(m,[0.,45.,-90.,-270.])
     assert actuator_movement_cost_kwh(*p[2:])==pytest.approx(30*195/3.6e6)
@@ -33,6 +36,21 @@ def test_bounded_full_slew_actual_geometry_and_pvlib_path_energy():
         scalar=[compute_pv_power(b,g,60.,90.,800.,500.,100.,**kw).power_w for b,g in zip(betas,azimuths)]
         np.testing.assert_allclose(powers,scalar,atol=1e-9,rtol=0)
         assert integrate_power(powers,CLOCK.integration_dt_s)==pytest.approx(sum(scalar)*CLOCK.integration_dt_s/3.6e6)
+
+
+def test_default_relative_action_and_end_stop_contract():
+    np.testing.assert_allclose(target_orientation_from_action(0.,45.,[1.,1.]),
+                               [5.,55.,5.,10.])
+    np.testing.assert_allclose(target_orientation_from_action(5.,55.,[-1.,-1.]),
+                               [0.,45.,-5.,-10.])
+    np.testing.assert_allclose(target_orientation_from_action(88.,310.,[1.,1.]),
+                               [90.,315.,2.,5.])
+    np.testing.assert_allclose(target_orientation_from_action(90.,315.,[1.,1.]),
+                               [90.,315.,0.,0.])
+    np.testing.assert_allclose(target_orientation_from_action(0.,45.,[-1.,-1.]),
+                               [0.,45.,0.,0.])
+    assert actuator_movement_cost_kwh(5.,10.) == pytest.approx(
+        30.*(5./1.5+10./2.)/3.6e6)
 
 
 @pytest.mark.parametrize('model',['legacy','pvwatts_sapm'])

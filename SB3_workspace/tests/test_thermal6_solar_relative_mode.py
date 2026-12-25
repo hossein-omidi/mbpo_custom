@@ -132,3 +132,29 @@ def test_config_and_manager_preserve_physics_and_schedule(monkeypatch,tmp_path):
     assert core.load_experiment('solar_test',tmp_path)==cfg
     cfg['policy_observation_features'][-1]='wrong';core.atomic_json(path,cfg)
     with pytest.raises(ValueError,match='feature contract'):core.load_experiment('solar_test',tmp_path)
+
+
+@pytest.mark.parametrize("dni,dhi", [(0.,0.), (1030.,596.), (2000.,2000.), (2400.,2200.)])
+def test_unclipped_policy_irradiance(dni,dhi):
+    from mbpo.geometry10 import IRRADIANCE_NORM
+    base = SimpleNamespace(power_model='pvwatts_sapm',
+        _last_power_result=SimpleNamespace(power_w=100., cell_temperature_c=45.),
+        _current_weather=lambda: {'dni':dni, 'dhi':dhi, 'ghi':dni+dhi})
+    physical = SimpleNamespace(unwrapped=base)
+    x = build(dni,dhi,100.,30.,180.,60.,90.,1.)
+    y = project_policy_observation(physical,x,MODE)
+    np.testing.assert_allclose(y[:2], np.array([dni,dhi])/IRRADIANCE_NORM, rtol=1e-6)
+    np.testing.assert_allclose(x[:2], np.minimum(np.array([dni,dhi])/IRRADIANCE_NORM,1.))
+    assert np.isposinf(policy_bounds(MODE)[1][:2]).all()
+    check_policy_observation(y,MODE)
+
+
+def test_step_rejects_stale_irradiance_metadata():
+    class Bad(PhysicalSolar):
+        def step(self, action):
+            state,reward,done,info=super().step(action)
+            info['dni_wm2'] += 100.
+            return state,reward,done,info
+    env=PVEnv(Bad(),observation_mode=MODE);env.reset()
+    with pytest.raises(RuntimeError,match='irradiance disagrees'):
+        env.step(np.zeros(2,dtype=np.float32))
