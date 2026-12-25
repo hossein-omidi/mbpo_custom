@@ -128,8 +128,6 @@ def main(argv=None):
         p.error(f'The managed protocol requires a {MULTIRATE_REFERENCE_SECONDS}s reference finer than the installed clock')
 
     spec = normalized_spec(json.loads(Path(a.uncertainty_spec).read_text(encoding='utf-8')))
-    if not spec['enabled']:
-        p.error('Convergence certification requires enabled weather uncertainty')
     cfg = load_config(weather_uncertainty=spec)
     protocol = build_scenario_protocol(cfg.sac.manifest, cfg.sac.protocol)
     train = set(protocol['train_ids'])

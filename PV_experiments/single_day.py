@@ -76,7 +76,7 @@ def evaluate(env, agent, sid, draw, method, *, trace=False):
             ))
         obs,r,done,i=env.step(a)
         if (str(i['scenario_id'])!=sid or i['weather_profile_sha256']!=sig or
-                int(i['weather_realization_id'])!=draw or bool(done)!=(t==env.horizon-1)):
+                i['weather_realization_id']!=(draw if u.weather_uncertainty['enabled'] else None) or bool(done)!=(t==env.horizon-1)):
             raise RuntimeError('Diagnostic pairing/horizon mismatch')
         e,c=float(i['energy_kwh']),float(i['movement_cost'])
         if not np.isclose(r,e-c,atol=1e-10,rtol=0):raise RuntimeError('Reward accounting mismatch')

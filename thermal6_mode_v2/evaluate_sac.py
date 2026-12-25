@@ -17,7 +17,6 @@ def main():
     p.add_argument('--confirm-test',action='store_true')
     p.add_argument('--trusted-local-checkpoint',action='store_true',required=True)
     a=p.parse_args()
-    if a.draws<2:p.error('At least two common weather draws are required')
     if a.stage=='test' and not a.confirm_test:p.error('Freeze the design before final test; use --confirm-test')
     if a.out.exists():p.error('Choose a new output directory')
     sys.path.insert(0,str(Path.cwd()))
@@ -40,6 +39,9 @@ def main():
     frozen=json.loads((run/'config.json').read_text());split=json.loads((run/'scenario_split.json').read_text())
     body=dict(split);digest=body.pop('protocol_sha256')
     if digest!=canonical_json_sha256(body) or digest!=meta['scenario_protocol_sha256']:raise ValueError('Invalid frozen partition')
+    enabled=frozen['train_env']['weather_uncertainty']['enabled']
+    if (enabled and a.draws<2) or (not enabled and a.draws!=1):
+        p.error('Stochastic weather requires >=2 draws; historical weather requires exactly one')
     cfg=load_config(weather_uncertainty=frozen['train_env']['weather_uncertainty'])
     if frozen['algo'].get('critic_architecture') is not None:
         cfg.sac.algo['critic_architecture'] = frozen['algo']['critic_architecture']
@@ -67,7 +69,14 @@ def main():
                 assert_pair(paired);records.extend(paired)
             print('Evaluated',sid,flush=True)
         lookup={(r['scenario_id'],r['draw'],r['method']):r['net_kwh'] for r in records}
-        summary=dict(policy_observation_mode=mode,stage=a.stage,seed=meta['seed'],checkpoint_sha256=meta['final_checkpoint_sha256'],protocol_sha256=digest,methods={m:mc.nested_summary(records,m) for m in methods},paired_net_energy_differences={f'sac_minus_{m}':mc.nested_summary(records,lookup,paired=('sac',m)) for m in methods[1:]},scope='Fixed historical days, paired weather draws; one training seed; no population or training-seed confidence interval')
+        if enabled:
+            summary=dict(policy_observation_mode=mode,stage=a.stage,seed=meta['seed'],checkpoint_sha256=meta['final_checkpoint_sha256'],protocol_sha256=digest,methods={m:mc.nested_summary(records,m) for m in methods},paired_net_energy_differences={f'sac_minus_{m}':mc.nested_summary(records,lookup,paired=('sac',m)) for m in methods[1:]},scope='Fixed historical days, paired weather draws; one training seed; no population or training-seed confidence interval')
+        else:
+            from PV_experiments.representation.historical import historical_summary
+            summary=dict(policy_observation_mode=mode,stage=a.stage,seed=meta['seed'],checkpoint_sha256=meta['final_checkpoint_sha256'],protocol_sha256=digest,
+                methods={m:historical_summary({sid:lookup[sid,0,m] for sid in days}) for m in methods},
+                paired_net_energy_differences={f'sac_minus_{m}':historical_summary({sid:lookup[sid,0,'sac']-lookup[sid,0,m] for sid in days}) for m in methods[1:]},
+                scope='Original historical weather; fixed days; one training seed; no MC inference')
         if agent.critic_architecture is not None:
             summary['critic_architecture'] = agent.critic_architecture
         if agent.sac_variant is not None:

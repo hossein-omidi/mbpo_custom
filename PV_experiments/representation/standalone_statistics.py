@@ -60,8 +60,8 @@ def render_multiseed_evaluation(daily_frames, trace_frames, seeds, stage, out):
     out.mkdir(parents=True, exist_ok=True)
     days = sorted(daily_frames[0].scenario_id.astype(str).unique())
     draws = sorted(int(x) for x in daily_frames[0].draw.unique())
-    if len(days) < 2 or len(draws) < 2 or len(set(seeds)) != len(seeds):
-        raise ValueError("Need distinct seeds, at least two days and two weather draws")
+    if len(days) < 2 or not draws or len(set(seeds)) != len(seeds):
+        raise ValueError("Need distinct seeds, at least two days and a sealed rollout grid")
 
     per_seed, paired_rows = [], []
     reference_weather, reference_baselines = None, {}
@@ -109,7 +109,7 @@ def render_multiseed_evaluation(daily_frames, trace_frames, seeds, stage, out):
                 mean_movement_kwh=float(movement[method].mean()),
                 mean_net_kwh=float(a.mean()),
                 between_day_sd_kwh=float(day_means.std(ddof=1)) if len(days) > 1 else None,
-                within_day_rms_weather_sd_kwh=float(np.sqrt(a.var(axis=1, ddof=1).mean())),
+                within_day_rms_weather_sd_kwh=float(np.sqrt(a.var(axis=1, ddof=1).mean())) if len(draws)>1 else None,
                 n_historical_days=len(days), draws_per_day=len(draws)))
         for baseline in BASELINES:
             delta = net["sac"] - net[baseline]
@@ -117,7 +117,7 @@ def render_multiseed_evaluation(daily_frames, trace_frames, seeds, stage, out):
             per_seed.append(dict(seed=int(seed), method=f"sac_minus_{baseline}",
                 mean_gross_kwh=None, mean_movement_kwh=None, mean_net_kwh=float(delta.mean()),
                 between_day_sd_kwh=float(day_means.std(ddof=1)) if len(days) > 1 else None,
-                within_day_rms_weather_sd_kwh=float(np.sqrt(delta.var(axis=1, ddof=1).mean())),
+                within_day_rms_weather_sd_kwh=float(np.sqrt(delta.var(axis=1, ddof=1).mean())) if len(draws)>1 else None,
                 n_historical_days=len(days), draws_per_day=len(draws)))
             for di, sid in enumerate(days):
                 for ri, draw in enumerate(draws):
@@ -133,12 +133,16 @@ def render_multiseed_evaluation(daily_frames, trace_frames, seeds, stage, out):
     for method, block in seed_table.groupby("method", sort=False):
         for metric in ("mean_gross_kwh", "mean_movement_kwh", "mean_net_kwh",
                        "between_day_sd_kwh", "within_day_rms_weather_sd_kwh"):
-            values = pd.to_numeric(block[metric], errors="coerce").dropna().to_numpy(float)
+            values = pd.to_numeric(block[metric], errors="raise").to_numpy(float)
+            if np.isnan(values).all():
+                continue  # explicitly unavailable metric
+            if not np.isfinite(values).all():
+                raise ValueError(f"Incomplete or nonfinite {method}/{metric} statistics")
             if values.size:
                 summary_rows.append(dict(stage=stage, method=method, metric=metric,
                     mean_across_training_seeds=float(values.mean()),
-                    sample_sd_across_training_seeds=_sample_sd(values),
-                    n_training_seeds=int(values.size), n_historical_days=len(days),
+                    sample_sd_across_training_seeds=None if method in BASELINES else _sample_sd(values),
+                    n_training_seeds=0 if method in BASELINES else int(values.size), n_historical_days=len(days),
                     draws_per_day=len(draws)))
     save_csv(out, "multi_seed_summary.csv", pd.DataFrame(summary_rows))
 
@@ -148,7 +152,7 @@ def render_multiseed_evaluation(daily_frames, trace_frames, seeds, stage, out):
     for method in order:
         values = seed_table.loc[seed_table.method == method, "mean_net_kwh"].to_numpy(float)
         means.append(float(values.mean()))
-        sds.append(_sample_sd(values))
+        sds.append(np.nan if method in BASELINES else _sample_sd(values))
     x = np.arange(len(order))
     fig, ax = plt.subplots(figsize=(8, 4.8))
     ax.bar(x, means, width=.62, alpha=.8)
@@ -168,7 +172,7 @@ def render_multiseed_evaluation(daily_frames, trace_frames, seeds, stage, out):
     for method in gain_methods:
         values = seed_table.loc[seed_table.method == method, "mean_net_kwh"].to_numpy(float)
         gain_means.append(float(values.mean()))
-        gain_sds.append(_sample_sd(values))
+        gain_sds.append(np.nan if method in BASELINES else _sample_sd(values))
     fig, ax = plt.subplots(figsize=(8, 4.8))
     x = np.arange(len(gain_methods))
     ax.axhline(0., color="black", linewidth=.8)
@@ -190,11 +194,15 @@ def render_multiseed_evaluation(daily_frames, trace_frames, seeds, stage, out):
          "RMS sample SD across weather draws (kWh/day)"),
         (axes[1], "between_day_sd_kwh", "Between-day variability",
          "Sample SD across historical-day means (kWh/day)")):
+        if len(draws)==1 and metric=="within_day_rms_weather_sd_kwh":
+            ax.text(.5,.5,"Not applicable: historical weather",ha="center",va="center",transform=ax.transAxes)
+            ax.set_axis_off()
+            continue
         values, errors = [], []
         for method in order:
             block = seed_table[seed_table.method == method][metric].dropna().to_numpy(float)
             values.append(float(block.mean()))
-            errors.append(_sample_sd(block))
+            errors.append(np.nan if method in BASELINES else _sample_sd(block))
         x = np.arange(len(order))
         ax.bar(x, values, width=.62, alpha=.8)
         if len(seeds) > 1:
@@ -212,5 +220,5 @@ def render_multiseed_evaluation(daily_frames, trace_frames, seeds, stage, out):
         stage=stage, seeds=[int(x) for x in seeds], days=days, draws_per_day=len(draws),
         baseline_consistency_verified=True, weather_fingerprint_consistency_verified=True,
         paired_differences_preserved=True,
-        note="Seed SD is descriptive, not a confidence interval. Within-day weather SD and between-day SD are separate estimands. No annual extrapolation."))
+        note="Seed SD is descriptive, not a confidence interval. Within-day weather SD is not applicable for historical weather; otherwise it is separate from between-day SD. Baselines have no training-seed SD. No annual extrapolation."))
     return dict(n_seeds=len(seeds), n_days=len(days), draws_per_day=len(draws))

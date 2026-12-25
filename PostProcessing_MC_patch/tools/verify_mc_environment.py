@@ -527,7 +527,7 @@ def one_episode(env, sid, rid):
         'scenario_id': sid,
         'realization_id': rid,
         'weather_profile_sha256': signature,
-        'weather_realization_seed': int(u._weather_realization_seed),
+        'weather_realization_seed': None if u._weather_realization_seed is None else int(u._weather_realization_seed),
         'first_post_action_utc': clock[0].isoformat(),
         'last_post_action_utc': clock[-1].isoformat(),
         'total_gross_kwh': float(sum(gross)),
@@ -577,8 +577,6 @@ def main(argv=None):
     if not spec_path.is_absolute():
         spec_path = repo_root / spec_path
     spec = normalized_spec(json.loads(spec_path.read_text(encoding='utf-8')))
-    if not spec['enabled']:
-        parser.error('The sensitivity assumption must enable weather uncertainty')
 
     # Verify that the class default, singleton, environment configuration and
     # energy conversion all describe one and the same multirate protocol.
@@ -639,8 +637,8 @@ def main(argv=None):
     ):
         if first[field] != second[field]:
             raise AssertionError('Fixed-day fixed-draw physical replay is not deterministic: ' + field)
-    if first['weather_profile_sha256'] == other['weather_profile_sha256']:
-        raise AssertionError('Distinct Monte Carlo draw IDs generated an identical weather profile')
+    if (first['weather_profile_sha256'] != other['weather_profile_sha256']) != spec['enabled']:
+        raise AssertionError('Weather profile identity contradicts frozen perturbation setting')
 
     # Independently obtain the nominal unperturbed profile. This checks that the
     # perturbation mechanism does not mutate or overwrite the NSRDB source.
@@ -652,6 +650,8 @@ def main(argv=None):
         baseline.seed(819)
         baseline.reset(scenario_id=sid)
         raw = baseline.unwrapped.weather_profile.copy(deep=True)
+        if not spec['enabled'] and baseline.unwrapped._weather_profile_sha256 != first['weather_profile_sha256']:
+            raise AssertionError('Historical profile differs from nominal source')
         physical = baseline.unwrapped
         from mbpo.geometry10 import hold_action
         nominal_energy = 0.0
@@ -678,11 +678,11 @@ def main(argv=None):
         'convergence_certificate_sha256': convergence['certificate_sha256'],
         'convergence_scenario_coverage': convergence['scenario_coverage'],
         'convergence_validation': certificate_status,
-        'source': 'real historical TRAIN day plus hypothetical uncertainty realizations',
+        'source': 'real historical TRAIN day plus hypothetical uncertainty realizations' if spec['enabled'] else 'original historical TRAIN day; repeated numerical checks',
         'unperturbed_baseline': baseline_profile,
         'scenario_id': sid,
         'fixed_draw_replay': True,
-        'distinct_uncertainty_draws': True,
+        'distinct_uncertainty_draws': spec['enabled'],
         'draw_zero': first,
         'draw_one': other,
         'limitations': (

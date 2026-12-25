@@ -237,7 +237,7 @@ def _calendar_rows(values, days, seeds, draws, *, metric, method, calendar):
             "metric": metric,
             "method": method,
             "mean": float(seed_means.mean()),
-            "sample_sd_across_training_seeds": _sample_sd(seed_means),
+            "sample_sd_across_training_seeds": float("nan") if method in BASELINES else _sample_sd(seed_means),
             "mean_within_seed_sd_across_historical_days": (
                 float(np.mean(within_seed_day_sds)) if within_seed_day_sds else float("nan")
             ),
@@ -245,7 +245,7 @@ def _calendar_rows(values, days, seeds, draws, *, metric, method, calendar):
                 float(np.sqrt(np.nanmean(draw_variances))) if np.isfinite(draw_variances).any()
                 else float("nan")
             ),
-            "n_training_seeds": int(len(seeds)),
+            "n_training_seeds": 0 if method in BASELINES else int(len(seeds)),
             "n_historical_days": int(len(indices)),
             "draws_per_day": int(len(draws)),
         }
@@ -258,7 +258,7 @@ def _calendar_rows(values, days, seeds, draws, *, metric, method, calendar):
 
 
 def _inference_rows(seed_values, seeds, *, stage, estimand, unit,
-                    test_against_zero=True):
+                    test_against_zero=True, descriptive_only=False):
     """Inference uses the independent training seed as the replication unit."""
     from scipy.stats import t as student_t, ttest_1samp
 
@@ -268,7 +268,7 @@ def _inference_rows(seed_values, seeds, *, stage, estimand, unit,
     n = len(values)
     mean = float(values.mean())
     sd = _sample_sd(values)
-    if n >= 2:
+    if n >= 2 and not descriptive_only and sd > 0:
         se = sd / np.sqrt(n)
         critical = float(student_t.ppf(.975, df=n - 1))
         lo, hi = mean - critical * se, mean + critical * se
@@ -301,8 +301,8 @@ def _validate_daily_frames(daily_frames, seeds):
     first = daily_frames[0]
     days = sorted(first["scenario_id"].astype(str).unique())
     draws = sorted(int(x) for x in first["draw"].unique())
-    if not days or len(draws) < 2:
-        raise ValueError("Need fixed historical days and at least two common weather draws.")
+    if not days or not draws:
+        raise ValueError("Need fixed historical days and a sealed rollout grid.")
     expected = pd.MultiIndex.from_product(
         [days, draws, METHODS], names=["scenario_id", "draw", "method"]
     )
@@ -602,7 +602,7 @@ def _energy_calendar(daily_frames, seeds, days, draws, out, *, stage):
             seed_means = values.mean(axis=(1, 2))
             mc_ses = []
             for si, seed in enumerate(seeds):
-                variances = np.var(values[si], axis=1, ddof=1)
+                variances = np.var(values[si], axis=1, ddof=1) if len(draws)>1 else np.full(len(days),np.nan)
                 mc_ses.append(float(np.sqrt(variances.sum() / (len(days) ** 2 * len(draws)))))
                 seed_level.append({
                     "seed": int(seed), "method": method, "metric": field,
@@ -610,11 +610,12 @@ def _energy_calendar(daily_frames, seeds, days, draws, out, *, stage):
                     "mc_standard_error_fixed_days": mc_ses[-1],
                     "n_historical_days": len(days), "draws_per_day": len(draws),
                 })
-            inference.append(_inference_rows(
-                seed_means, seeds, stage=stage, estimand=f"{method}:{field}",
-                unit="kWh per 195-step episode window",
-                test_against_zero=False,
-            ))
+            if method not in BASELINES:
+                inference.append(_inference_rows(
+                    seed_means, seeds, stage=stage, estimand=f"{method}:{field}",
+                    unit="kWh per 195-step episode window",
+                    test_against_zero=False, descriptive_only=len(draws)==1,
+                ))
             for calendar in ("month_day", "year_month"):
                 rows.extend(_calendar_rows(
                     values, days, seeds, draws, metric=field, method=method,
@@ -625,7 +626,7 @@ def _energy_calendar(daily_frames, seeds, days, draws, out, *, stage):
             delta = arrays[field]["sac"] - arrays[field][baseline]
             seed_means = delta.mean(axis=(1, 2))
             for si, seed in enumerate(seeds):
-                variances = np.var(delta[si], axis=1, ddof=1)
+                variances = np.var(delta[si], axis=1, ddof=1) if len(draws)>1 else np.full(len(days),np.nan)
                 mc_se = float(np.sqrt(variances.sum() / (len(days) ** 2 * len(draws))))
                 seed_level.append({
                     "seed": int(seed), "method": f"sac_minus_{baseline}",
@@ -637,7 +638,7 @@ def _energy_calendar(daily_frames, seeds, days, draws, out, *, stage):
             inference.append(_inference_rows(
                 seed_means, seeds, stage=stage,
                 estimand=f"sac_minus_{baseline}:{field}",
-                unit="paired kWh per 195-step episode window",
+                unit="paired kWh per 195-step episode window", descriptive_only=len(draws)==1,
             ))
             for calendar in ("month_day", "year_month"):
                 rows.extend(_calendar_rows(
@@ -897,8 +898,8 @@ def main(argv=None):
                 "weather_window": "195 post-action five-minute response samples; daily irradiation integrated on 196 native boundaries",
                 "energy": "sealed day × common-weather-draw × method outputs; paired differences formed before aggregation",
                 "calendar": "month/day-of-month and source-year/month; no interpolation or extrapolation",
-                "training_seed_inference": "independent unit is training seed; t intervals and unadjusted p-values are exploratory with small seed counts",
-                "weather_uncertainty": "within-day sample SD across weather draws; kept separate from between-seed SD",
+                "training_seed_inference": "descriptive seed statistics only; no t inference" if len(draws)==1 else "independent unit is training seed; t intervals and unadjusted p-values are exploratory with small seed counts",
+                "weather_uncertainty": "not applicable: original historical weather" if len(draws)==1 else "within-day sample SD across weather draws; kept separate from between-seed SD",
             },
             "source_files": {
                 "calendar_report_script_sha256": sha_file(Path(__file__)),

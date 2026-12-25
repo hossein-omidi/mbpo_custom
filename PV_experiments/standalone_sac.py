@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from .core import (experiment_dir, run_path, inspect_training_run, execute,
-                   read_json, atomic_json, selected_seeds, parse_seeds, validate_name)
+                   read_json, atomic_json, selected_seeds, parse_seeds, validate_name, uncertainty_path)
 
 METHODS = ('sac', 'astronomical', 'fixed', 'horizontal')
 FILES = ('summary.json', 'daily_by_draw.csv', 'trajectories_draw0.csv')
@@ -59,7 +59,7 @@ def verify_seed(cfg, seed, root):
         import csv
         from SAC_workspace.src.training.experiment_protocol import audit_block_history
         with (run/'episodes.csv').open(newline='', encoding='utf-8') as stream:
-            audit_block_history(split, seed, csv.DictReader(stream), int(meta['horizon']), expected_epochs=cfg['epochs'])
+            audit_block_history(split, seed, csv.DictReader(stream), int(meta['horizon']), expected_epochs=cfg['epochs'], weather_enabled=read_json(uncertainty_path(cfg,root))['enabled'])
     return run, meta, split
 
 
@@ -78,7 +78,8 @@ def identity(cfg, seed, stage, draws, root, meta):
                 evaluation_runtime=selected_runtime_identity(cfg['training_runtime'],root,'evaluation'),
                 evaluator_sha256=sha_file(root/'thermal6_mode_v2/evaluate_sac.py'),
                 rollout_sha256=sha_file(root/'PV_experiments/single_day.py'),
-                adapter_sha256=sha_file(root/'PV_experiments/standalone_sac.py'))
+                adapter_sha256=sha_file(root/'PV_experiments/standalone_sac.py'),
+                **({"historical_statistics_sha256":sha_file(root/'PV_experiments/representation/historical.py')} if draws==1 else {}))
 
 
 def evaluation_dir(cfg, stage, seed, root):
@@ -263,7 +264,23 @@ def validate_tables(out, meta, split, stage, draws, run_dir=None):
     for method in METHODS[1:]:
         if not np.isclose((paired.sac-paired[method]).mean(),summary['paired_net_energy_differences']['sac_minus_'+method]['mean_net_kwh'],rtol=1e-9,atol=1e-10):
             raise ValueError('Paired summary mismatch')
-    _validate_nested_statistics(paired, summary)
+    if draws == 1:
+        from .representation.historical import historical_summary
+        series = {m: paired[m] for m in METHODS}
+        series.update({"sac_minus_"+m: paired.sac-paired[m] for m in METHODS[1:]})
+        for name, values in series.items():
+            expected = historical_summary(values.droplevel("draw").to_dict())
+            saved = summary["methods" if name in METHODS else "paired_net_energy_differences"][name]
+            for key, value in expected.items():
+                if key == "each_day":
+                    if set(saved[key]) != set(value): raise ValueError("Historical day coverage mismatch")
+                    for sid, day in value.items():
+                        if not np.isclose(saved[key][sid]["mean"], day["mean"], atol=1e-10) or saved[key][sid]["sd_descriptive"] is not None or saved[key][sid]["mc_se_mean"] is not None: raise ValueError("Historical daily statistic mismatch")
+                elif value is None:
+                    if saved[key] is not None: raise ValueError("Undefined historical statistic")
+                elif not np.isclose(saved[key],value,rtol=1e-8,atol=1e-12): raise ValueError("Historical statistic mismatch")
+    else:
+        _validate_nested_statistics(paired, summary)
     if set(trace.draw) != {0} or len(trace) != len(days)*len(METHODS)*CLOCK.horizon:
         raise ValueError('Draw-zero trace grid is incomplete')
     keys = ['scenario_id','method','step']
@@ -305,7 +322,8 @@ def sealed_data(cfg, seed, stage, root, verified, *, draws=None):
     out = evaluation_dir(cfg, stage, seed, root)
     seal = read_json(out/'manager_provenance.json')
     count = int(seal['identity']['draws_per_day'])
-    if count < 2 or (draws is not None and count != draws):
+    enabled = read_json(uncertainty_path(cfg,root))["enabled"]
+    if (enabled and count < 2) or (not enabled and count != 1) or (draws is not None and count != draws):
         raise ValueError('Requested Monte Carlo budget differs from sealed output')
     expected = identity(cfg,seed,stage,count,root,meta)
     saved_identity = seal.get('identity',{})
@@ -330,10 +348,11 @@ def require_full_validation(cfg, seed, root, verified):
             "frozen validation partition."
         )
     draws = sorted(int(value) for value in daily["draw"].unique())
-    if len(draws) < 2 or draws != list(range(len(draws))):
+    enabled = read_json(uncertainty_path(cfg,root))["enabled"]
+    if (enabled and len(draws)<2) or (not enabled and draws != [0]) or draws != list(range(len(draws))):
         raise ValueError(
             "Held-out test is blocked: validation requires a complete grid "
-            "with at least two common weather draws."
+            "with the rollout count required by the frozen weather specification."
         )
     return daily, trace
 
@@ -349,8 +368,9 @@ def evaluate_managed(args, cfg, seeds, root):
         raise ValueError('Set PV_POLICY_ENCODER to the frozen experiment encoder')
     if args.mode == 'test' and not args.confirm_test:
         raise ValueError('Use --confirm-test only after freezing the design')
-    draws = int(args.draws if args.draws is not None else (3 if args.mode=='smoke' else 100))
-    if draws < 2: raise ValueError('At least two common weather draws are required')
+    enabled = read_json(uncertainty_path(cfg,root))["enabled"]
+    draws = int(args.draws if args.draws is not None else ((3 if args.mode=='smoke' else 100) if enabled else 1))
+    if (enabled and draws<2) or (not enabled and draws!=1): raise ValueError("Historical protocol requires one rollout; stochastic protocol requires >=2 draws")
     for seed in seeds:
         verified = verify_seed(cfg,seed,root); run,meta,split = verified
         if args.mode=='test' and not args.dry_run:
@@ -397,7 +417,7 @@ def render_evaluation(daily, trace, out):
             p.update(power=t.interval_mean_power_w.to_numpy(float),energy=t.gross_kwh.to_numpy(float),tilt=t.tilt_deg.to_numpy(float),azimuth=t.azimuth_deg.to_numpy(float),infos=[dict(season=season,date=sid,timestamp_utc_iso=x) for x in t.timestamp_utc])
         paths.append(p)
     paths.sort(key=lambda p:(p['scenario_id']!=day,p['seed'],p['scenario_id'],p['method']))
-    plot_results(paths,out,methods=tuple(mapping.values()),power_label='Interval-mean power (W)',sample_label='weather draw')
+    plot_results(paths,out,methods=tuple(mapping.values()),power_label='Interval-mean power (W)',sample_label='historical rollout' if daily.draw.nunique()==1 else 'weather draw')
     save_csv(out,'diffuse_motion_by_day_draw.csv',daily[['scenario_id','draw','method','net_kwh','movement_kwh','tilt_travel_deg','azimuth_travel_deg','diffuse_steps','diffuse_tilt_travel_deg','diffuse_azimuth_travel_deg','diffuse_tilt_reversals','diffuse_azimuth_reversals']])
     atomic_json(out/'trajectory_selection.json',dict(scenario_id=day,draw=0,selection='Maximum daylight sum(DHI)/sum(GHI), based on weather only; not selected by policy performance',diffuse_fraction=ratios[day],motion_definition='Decision GHI >= 20 W/m2 and DHI >= 0.8*GHI; consecutive diffuse decisions with opposite executed travel >= 1 degree in each interval; descriptive thresholds, not a control rule'))
     # Cloud-response diagnostics from the sealed draw-zero trajectories only.

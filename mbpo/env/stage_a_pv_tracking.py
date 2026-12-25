@@ -57,8 +57,14 @@ class StageAPVTrackingEnv(PVTrackingEnv):
         if not self.weather_uncertainty['enabled']:
             self._weather_realization_seed = None
             self._weather_realization_id = None
-            self._weather_profile_sha256 = None
-            return super()._apply_episode_weather_stochasticity()
+            if self.weather_source != 'nsrdb_multiyear':
+                self._weather_profile_sha256 = None
+                return super()._apply_episode_weather_stochasticity()
+            if self.irradiance_perturbation_std != 0 or self.observation_noise_std != 0:
+                raise ValueError('Historical protocol forbids legacy weather/observation noise')
+            self._weather_uncertainty_diagnostics = {'enabled': False, 'seed': None}
+            self._fingerprint_weather(self.weather_profile)
+            return
         from mbpo.env.nsrdb_weather import scenario_id as nsrdb_scenario_id
         sid=nsrdb_scenario_id(self._current_scenario)
         identity=self._requested_realization_id
@@ -76,6 +82,9 @@ class StageAPVTrackingEnv(PVTrackingEnv):
         self._weather_realization_seed=int(seed)
         self._weather_realization_id=identity
         self._weather_uncertainty_diagnostics=diag
+        self._fingerprint_weather(frame)
+
+    def _fingerprint_weather(self, frame):
         # Hash entire exogenous sequence; independent of policy actions.
         fields=('dni','dhi','ghi','temperature','wind_speed','surface_albedo')
         present=[k for k in fields if k in frame]

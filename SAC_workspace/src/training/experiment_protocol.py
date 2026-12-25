@@ -344,7 +344,7 @@ def required_model_days(model):
     return 3*m if model.gjs_quantile is not None else 2*m
 
 
-def audit_block_history(protocol, seed, rows, horizon, *, expected_epochs=None):
+def audit_block_history(protocol, seed, rows, horizon, *, expected_epochs=None, weather_enabled=True):
     """Check actual collected days and fixed draw consistency, not return values."""
     schedule = DayBlockSchedule(protocol, seed)
     fixed = {}
@@ -354,8 +354,11 @@ def audit_block_history(protocol, seed, rows, horizon, *, expected_epochs=None):
         if (int(row['epoch']) != count or int(row['env_steps']) != count*horizon
                 or sid != schedule.at(count-1)[0]):
             raise ValueError(f'Real collection differs from frozen block schedule at episode {count}')
-        if schedule.spec['fixed_draw'] is not None:
-            # Managed runs require enabled uncertainty. CSV stores exact decimal seeds.
+        if not weather_enabled:
+            if row['weather_realization_seed'] not in (None, ''):
+                raise ValueError('Historical weather must not have a realization seed')
+        elif schedule.spec['fixed_draw'] is not None:
+            # CSV stores exact decimal seeds.
             v = row['weather_realization_seed']
             if v is None or int(v)<0 or str(v)!=str(int(v)):
                 raise ValueError('Missing or invalid fixed weather seed')

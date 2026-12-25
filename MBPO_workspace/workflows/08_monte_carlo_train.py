@@ -38,11 +38,13 @@ def main(argv=None):
     if args.critic_architecture and args.algorithm != 'sac':
         parser.error('Dueling critic is standalone SAC only')
     spec=normalized_spec(json.loads(Path(args.uncertainty_spec).read_text(encoding='utf-8')))
-    if not spec['enabled']:
+    if not spec['enabled'] and args.algorithm != 'sac':
         parser.error('Uncertainty-augmented training requires enabled=true in assumptions')
     selected_spec=Path(args.uncertainty_spec).resolve()
     default_spec=(Path(__file__).resolve().parents[2] / 'PostProcessing_MC_patch/examples/hypothetical_uncertainty_5pct.json').resolve()
-    if default_spec.is_file() and json.loads(selected_spec.read_text()) == json.loads(default_spec.read_text()):
+    if not spec['enabled']:
+        print('Original historical weather; no added perturbations')
+    elif default_spec.is_file() and json.loads(selected_spec.read_text()) == json.loads(default_spec.read_text()):
         print('Uncertainty interpretation: HYPOTHETICAL sensitivity assumption; NOT calibrated NSRDB measurement accuracy')
     else:
         print('Uncertainty interpretation: user-supplied assumptions; calibration status is not inferred by this runner')

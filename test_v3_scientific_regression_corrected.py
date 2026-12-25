@@ -12,12 +12,65 @@ SEED = int(os.environ.get('PV_AUDIT_SEED','0'))
 RUN = ROOT / 'runs' / f'sac_seed{SEED}'
 EVAL = ROOT / 'evaluations' / 'validation' / f'seed{SEED}'
 METHODS = {'sac','astronomical','fixed','horizontal'}
-def read(p): return json.loads(p.read_text())
-@pytest.fixture(scope='module')
-def split(): return read(RUN/'scenario_split.json')
-@pytest.fixture(scope='module')
-def daily(): return pd.read_csv(EVAL/'daily_by_draw.csv')
-@pytest.fixture(scope='module')
+ROOT = (
+    Path(os.environ["PV_AUDIT_RUN"]).expanduser().resolve()
+    if os.environ.get("PV_AUDIT_RUN")
+    else None
+)
+
+SEED = int(os.environ.get("PV_AUDIT_SEED", "0"))
+
+RUN = ROOT / "runs" / f"sac_seed{SEED}" if ROOT else None
+
+EVAL = (
+    ROOT / "evaluations" / "validation" / f"seed{SEED}"
+    if ROOT else None
+)
+
+METHODS = {"sac", "astronomical", "fixed", "horizontal"}
+
+
+def require_file(directory, filename):
+    if directory is None:
+        pytest.fail(
+            "PV_AUDIT_RUN must identify an existing "
+            "managed experiment.",
+            pytrace=False,
+        )
+
+    path = directory / filename
+
+    if not path.is_file() or path.stat().st_size == 0:
+        pytest.fail(
+            f"Required scientific evidence is missing "
+            f"or empty: {path}",
+            pytrace=False,
+        )
+
+    return path
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+@pytest.fixture(scope="module")
+def split():
+    return read(require_file(RUN, "scenario_split.json"))
+
+
+@pytest.fixture(scope="module")
+def daily():
+    return pd.read_csv(
+        require_file(EVAL, "daily_by_draw.csv")
+    )
+
+
+@pytest.fixture(scope="module")
+def trace():
+    return pd.read_csv(
+        require_file(EVAL, "trajectories_draw0.csv")
+    )
 def trace(): return pd.read_csv(EVAL/'trajectories_draw0.csv')
 def close(a,b): np.testing.assert_allclose(a,b,rtol=1e-9,atol=1e-11)
 

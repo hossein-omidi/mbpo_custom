@@ -462,8 +462,8 @@ def collect_standalone(cfg, seeds, stage, scope, root, out):
                                        baseline[field].to_numpy(float), rtol=0.0, atol=1e-10):
                         raise ValueError(f"Seed {seed}: deterministic {method} baseline differs in {field}")
     all_days, draws = days_by_seed[0], draws_by_seed[0]
-    if len(draws) < 2:
-        raise ValueError("Rich Monte Carlo collection requires at least two draws")
+    if not draws:
+        raise ValueError("Missing sealed historical/MC rollouts")
     days = all_days if scope == "full" else representative_days(all_days)
 
     phys = load_physics_config(cfg, root)
@@ -766,7 +766,7 @@ def render_standalone_rich(directory, seeds, stage, scope, out, *, expected_sour
             for key, values_by_draw in values.items():
                 moments.setdefault((method, key), []).append((
                     values_by_draw.mean(axis=1),
-                    values_by_draw.std(axis=1, ddof=1)))
+                    values_by_draw.std(axis=1, ddof=1) if values_by_draw.shape[1]>1 else np.zeros_like(values_by_draw[:,0])))
             for seed_ix, seed in enumerate(seeds):
                 for draw_ix in range(raw_all.shape[1]):
                     path = raw_all[seed_ix, draw_ix, method_ix]
@@ -827,13 +827,21 @@ def render_standalone_rich(directory, seeds, stage, scope, out, *, expected_sour
     for (method, key), day_pairs in moments.items():
         mu = np.stack([pair[0] for pair in day_pairs], axis=1)
         sd = np.stack([pair[1] for pair in day_pairs], axis=1)
-        stats = from_day_moments(mu, sd, int(manifest["draws"]))
+        if int(manifest["draws"])==1:
+            from .statistics import equal_mixture
+            stats=equal_mixture(mu[:,:,None,:])
+            stats.pop("q05"); stats.pop("q95")
+            # Structural zero in the empirical variance identity, not an estimated error variance.
+        else:
+            stats = from_day_moments(mu, sd, int(manifest["draws"]))
+        if method != "sac":
+            stats["sd_seed_means"] = np.full_like(stats["mean"], np.nan)
         times, basis = trajectory_clock(key)
         for step in range(CLOCK.horizon):
             statistic_rows.append(dict(
                 method=method, quantity=key, step=step+1,
                 utc_hour_unwrapped=float(times[step]), clock_basis=basis,
-                n_days=len(days), n_seeds=len(seeds),
+                n_days=len(days), n_seeds=len(seeds) if method == "sac" else 0,
                 **{name: float(value[step]) for name, value in stats.items()}))
     save_csv(out, "rich_curve_statistics.csv", statistic_rows)
     save_csv(out, "daily_effort.csv", pd.DataFrame(effort))
@@ -865,7 +873,7 @@ def render_standalone_rich(directory, seeds, stage, scope, out, *, expected_sour
         ax.legend(ncol=2, fontsize=8)
     figs.save(fig, "R03_power_and_cumulative_net",
         "How do power and net energy accumulate over the evaluated day?",
-        "Mean ± empirical seed/day/weather mixture SD; cumulative energy is integrated before aggregation.",
+        ("Mean ± empirical seed/day mixture SD; no added weather perturbations. " if int(manifest["draws"])==1 else "Mean ± empirical seed/day/weather mixture SD. ") + "Cumulative energy is integrated before aggregation.",
         "rich_curve_statistics.csv")
 
     fig, axes = plt.subplots(2, 1, figsize=(9, 6), sharex=True)

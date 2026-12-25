@@ -242,7 +242,8 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
     p=(root/inp).resolve()
     if not p.is_file():raise FileNotFoundError(f'Missing uncertainty specification: {p}')
     spec=read_json(p)
-    if spec.get('enabled') is not True:raise ValueError('Experiment uncertainty spec must explicitly enable perturbations')
+    if type(spec.get('enabled')) is not bool:raise ValueError('Specify weather perturbations explicitly')
+    if not spec['enabled'] and algorithms != ['sac']:raise ValueError('Historical protocol is supported for standalone SAC only')
     # Underlying original training workflow performs the complete mathematical
     # schema check. Freeze the exact JSON data, never silently copy a newer file.
     data={
@@ -253,6 +254,7 @@ def initialize_experiment(name:str, *, seeds:list[int] | None=None, epochs:int |
         'uncertainty_sha256':sha256(canonical(spec)),
         'uncertainty_original_input':inp,
         'uncertainty_interpretation': (
+            'original historical weather; no added perturbations' if not spec['enabled'] else
             'hypothetical sensitivity assumption; not calibrated to NSRDB measurement accuracy'
             if (root/DEFAULT_UNCERTAINTY).is_file() and spec == read_json(root/DEFAULT_UNCERTAINTY)
             else 'user-supplied uncertainty assumptions; calibration status is not inferred'),
