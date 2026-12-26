@@ -1,0 +1,461 @@
+diff --git a/PV_experiments/representation/scientific_suite.py b/PV_experiments/representation/scientific_suite.py
+index 411f2a633eaf2613ded4abf02a91d8602f63794a..ed8e42f9cb3e74c663ec02f9b3af10ab99fbf99f 100644
+--- a/PV_experiments/representation/scientific_suite.py
++++ b/PV_experiments/representation/scientific_suite.py
+@@ -67,12 +67,23 @@ def learning(verified, seeds, out, figs):
+ 
+ 
+ def final_energy(daily, seeds, out, figs):
+-    from .standalone_statistics import _matrices, METHODS, BASELINES
++    from .standalone_statistics import _matrices, _validate_pairing, METHODS, BASELINES
+     days=sorted(daily[0].scenario_id.unique()); draws=sorted(daily[0].draw.unique())
+-    cubes={f:{m:np.stack([_matrices(d,days,draws,f)[m] for d in daily])*1000 for m in METHODS} for f in ('net_kwh','gross_kwh','movement_kwh')}
++    _validate_pairing(daily, seeds, draws)
++    cubes = {}
++    for field in ('net_kwh', 'gross_kwh', 'movement_kwh'):
++        matrices = [_matrices(d, days, draws, field) for d in daily]
++        cubes[field] = {m: np.stack([a[m] for a in matrices])*1000 for m in METHODS}
+     net=cubes['net_kwh']; rows=[]; metrics=[]
+     for m in METHODS:
+-        for field,values in cubes.items():metrics.append(dict(method=m,quantity=field.replace('kwh','wh'),**crossed(values[m])))
++        for field,values in cubes.items():
++            stats = crossed(values[m])
++            if m in BASELINES:
++                if not np.allclose(values[m], values[m][:1], atol=1e-7, rtol=0):
++                    raise ValueError("Deterministic baseline changed across seeds")
++                # Retain the zero empirical variance component for the total identity.
++                stats["sd_seed_means"] = None
++            metrics.append(dict(method=m,quantity=field.replace('kwh','wh'),**stats))
+     for b in BASELINES:
+         delta=net['sac']-net[b];metrics.append(dict(method='sac_minus_'+b,quantity='net_wh',**crossed(delta)))
+         for i,seed in enumerate(seeds):
+@@ -87,10 +98,15 @@ def final_energy(daily, seeds, out, figs):
+     save_csv(out,'comparison_summary.csv',summary)
+     fig,ax=plt.subplots(figsize=(8,4.5)); points=[]
+     for j,m in enumerate(METHODS):
+-        v=net[m].mean(axis=(1,2));ax.scatter(np.full(len(v),j),v,alpha=.6);ax.errorbar(j,v.mean(),yerr=v.std(ddof=1),fmt='k_',capsize=5)
++        v=net[m].mean(axis=(1,2))
++        if m in BASELINES:
++            ax.scatter(j, v[0], marker='D', color='black')
++        else:
++            ax.scatter(np.full(len(v),j),v,alpha=.6)
++            ax.errorbar(j,v.mean(),yerr=v.std(ddof=1),fmt='k_',capsize=5)
+         points.extend(dict(seed=s,method=m,net_wh=y) for s,y in zip(seeds,v))
+     ax.set(xticks=range(len(METHODS)),xticklabels=METHODS,ylabel='Net Wh/day');style(ax)
+-    save_csv(out,'final_by_seed.csv',points);figs.save(fig,'02_final_energy','Final energy and reproducibility','Individual seed means and sample SD; deterministic references repeated only for matched comparison.','final_by_seed.csv')
++    save_csv(out,'final_by_seed.csv',points);figs.save(fig,'02_final_energy','Final energy and reproducibility','SAC seed means and sample SD. Each diamond shows one shared baseline mean.','final_by_seed.csv')
+ 
+ 
+ def weather_report(directory, verified, seeds, daily, out, figs):
+@@ -126,7 +142,13 @@ def weather_report(directory, verified, seeds, daily, out, figs):
+     s=pd.DataFrame(summary);save_csv(out,'weather_by_seed.csv',s); agg=[]
+     for (regime,m),g in s.groupby(['regime','method']):
+         for field in ('gain_wh_per_day','gain_wh_per_interval','net_wh_per_day'):
+-            v=g[field].to_numpy(float);ok=np.isfinite(v).all();agg.append(dict(regime=regime,method=m,metric=field,mean=v.mean() if ok else None,seed_sd=v.std(ddof=1) if ok else None,n_seeds=len(seeds),status='ok' if ok else 'no qualifying intervals'))
++            v = g[field].to_numpy(float)
++            ok = np.isfinite(v).all()
++            agg.append(dict(regime=regime, method=m, metric=field,
++                            mean=v.mean() if ok else None,
++                            seed_sd=v.std(ddof=1) if ok and m == 'sac' else None,
++                            n_seeds=len(seeds) if m == 'sac' else 0,
++                            status='ok' if ok else 'no qualifying intervals'))
+     save_csv(out,'weather_summary.csv',agg)
+     fig,axes=plt.subplots(1,2,figsize=(10,4.5))
+     for ax,field in zip(axes,['gain_wh_per_day','gain_wh_per_interval']):
+diff --git a/PV_experiments/representation/standalone_statistics.py b/PV_experiments/representation/standalone_statistics.py
+index f8beccc70a3f8ba234221f92bf088f23ad5154d2..63004479d933d2257eb2a1c907b24f1a704a351b 100644
+--- a/PV_experiments/representation/standalone_statistics.py
++++ b/PV_experiments/representation/standalone_statistics.py
+@@ -20,6 +20,31 @@ def _sample_sd(values):
+     return float(values.std(ddof=1)) if values.size > 1 else None
+ 
+ 
++def _validate_pairing(frames, seeds, draws):
++    """Check all methods before reducing to a single weather profile per pair."""
++    if len(frames) != len(seeds) or len(set(seeds)) != len(seeds):
++        raise ValueError("Expected one daily table per distinct training seed")
++    if draws != list(range(len(draws))):
++        raise ValueError("Expected consecutive draws starting at zero")
++    shared = ["weather_sha256", "initial_tilt_deg", "initial_azimuth_deg"]
++    reference = None
++    for seed, frame in zip(seeds, frames):
++        groups = frame.groupby(["scenario_id", "draw"])[shared]
++        if (frame[shared].isna().any().any()
++                or not np.isfinite(frame[shared[1:]].to_numpy(float)).all()
++                or frame.weather_sha256.astype(str).str.strip().eq("").any()
++                or not groups.nunique().eq(1).all().all()):
++            raise ValueError(f"Unmatched weather or initial pose within seed {seed}")
++        pairs = groups.first()
++        if reference is None:
++            reference = pairs
++        elif not reference.equals(pairs):
++            raise ValueError(f"Seed {seed}: weather or initial pose differs across seeds")
++        if not np.allclose(frame.gross_kwh - frame.movement_kwh, frame.net_kwh,
++                           rtol=0, atol=1e-9):
++            raise ValueError("Daily energy identity failed")
++
++
+ def _matrices(frame, days, draws, field):
+     idx = frame.set_index(["scenario_id", "draw", "method"], verify_integrity=True)
+     expected = pd.MultiIndex.from_product(
+@@ -64,7 +89,8 @@ def render_multiseed_evaluation(daily_frames, trace_frames, seeds, stage, out):
+         raise ValueError("Need distinct seeds, at least two days and a sealed rollout grid")
+ 
+     per_seed, paired_rows = [], []
+-    reference_weather, reference_baselines = None, {}
++    _validate_pairing(daily_frames, seeds, draws)
++    reference_baselines = {}
+     reference_trace = trace_frames[0]
+     for seed, daily, trace in zip(seeds, daily_frames, trace_frames):
+         if sorted(daily.scenario_id.astype(str).unique()) != days:
+@@ -75,15 +101,6 @@ def render_multiseed_evaluation(daily_frames, trace_frames, seeds, stage, out):
+         gross = _matrices(daily, days, draws, "gross_kwh")
+         movement = _matrices(daily, days, draws, "movement_kwh")
+ 
+-        weather = (daily.drop_duplicates(["scenario_id", "draw"])
+-                   .set_index(["scenario_id", "draw"])["weather_sha256"].sort_index())
+-        if len(weather) != len(days) * len(draws):
+-            raise ValueError(f"Seed {seed}: duplicate or missing weather fingerprints")
+-        if reference_weather is None:
+-            reference_weather = weather
+-        elif not reference_weather.equals(weather):
+-            raise ValueError(f"Seed {seed}: weather fingerprints differ across seeds")
+-
+         for method in BASELINES:
+             base = (daily[daily.method == method].set_index(["scenario_id", "draw"])
+                     .sort_index()[["weather_sha256", "gross_kwh", "movement_kwh", "net_kwh",
+@@ -213,7 +230,9 @@ def render_multiseed_evaluation(daily_frames, trace_frames, seeds, stage, out):
+         style(ax)
+     figs.save(fig, "MS03_weather_uncertainty_vs_day_variability",
+         "Are weather-realization uncertainty and historical-day variability kept separate?",
+-        "Within-day RMS sample SD is computed across weather draws for each seed/day; between-day SD is computed across day means. Error bars show sample SD across training seeds.",
++        ("Historical weather has one rollout per day. Within-day weather SD is unavailable. "
++         if len(draws) == 1 else "Within-day RMS sample SD uses weather draws within each seed and day. ")
++        + "Between-day sample SD uses day means. SAC error bars show sample SD across training seeds.",
+         "multi_seed_by_seed.csv")
+     figs.finish()
+     write_json(out / "multi_seed_report_notes.json", dict(
+diff --git a/PV_experiments/representation/trajectories.py b/PV_experiments/representation/trajectories.py
+index fec3823af24d12567b33f4bf508d1e9ca662c871..ea7cbbf0b9c4aa2a85edf341e4a38794f5b87b9e 100644
+--- a/PV_experiments/representation/trajectories.py
++++ b/PV_experiments/representation/trajectories.py
+@@ -662,6 +662,8 @@ def load_standalone_rich_day(directory, manifest, seed, sid):
+         raise ValueError("Standalone rich trajectory shape mismatch")
+     if len(hashes) != m or len(timestamps) != CLOCK.horizon:
+         raise ValueError("Standalone rich trajectory provenance shape mismatch")
++    if timestamps != [t.isoformat() for t in clock_grid(sid)]:
++        raise ValueError("Standalone rich trajectory response UTC grid mismatch")
+     check_close(raw[:, :, :, 1] - raw[:, :, :, 2], raw[:, :, :, 3],
+                 "Standalone rich net-energy identity")
+     check_close(raw[:, :, :, 0]*CLOCK.kwh_per_w, raw[:, :, :, 1],
+diff --git a/PV_experiments/tests/test_scientific_suite.py b/PV_experiments/tests/test_scientific_suite.py
+index e2ad785a8ffce4ad6971aa8b43a0eee06ca0b6e9..da7be94042e1521903bd3f665ad82d8784f8fbdc 100644
+--- a/PV_experiments/tests/test_scientific_suite.py
++++ b/PV_experiments/tests/test_scientific_suite.py
+@@ -22,3 +22,48 @@ def test_seed_variance_and_missing():
+     with pytest.raises(ValueError):crossed(x[:1])
+     x[0,0,0]=np.nan
+     with pytest.raises(ValueError):crossed(x)
++
++
++def test_shared_baseline_and_paired_gain(tmp_path):
++    import pandas as pd
++    from PV_experiments.representation.common import Figures
++    from PV_experiments.representation.scientific_suite import final_energy
++    from PV_experiments.representation.standalone_statistics import METHODS
++    frames = []
++    for seed in range(3):
++        rows = []
++        for day in ("2020-01-01", "2020-02-01"):
++            for draw in range(2):
++                for method in METHODS:
++                    net = 1 + draw + (seed * .01 if method == "sac" else 0)
++                    rows.append(dict(scenario_id=day, draw=draw, method=method, net_kwh=net,
++                                     gross_kwh=net, movement_kwh=0, initial_tilt_deg=30,
++                                     initial_azimuth_deg=180, weather_sha256=f"{day}-{draw}"))
++        frames.append(pd.DataFrame(rows))
++    figs = Figures(tmp_path)
++    final_energy(frames, [0, 1, 2], tmp_path, figs)
++    stats = pd.read_csv(tmp_path / "crossed_uncertainty.csv")
++    net = stats[stats.quantity == "net_wh"].set_index("method")
++    assert pd.isna(net.loc["astronomical", "sd_seed_means"])
++    gain = net.loc["sac_minus_astronomical"]
++    assert gain["mean"] == pytest.approx(10)
++    assert gain.sd_seed_means == pytest.approx(10)
++    assert gain.mc_se_common_weather == pytest.approx(0)
++    frames[1]["weather_sha256"] = "different"
++    with pytest.raises(ValueError, match="differs across seeds"):
++        final_energy(frames, [0, 1, 2], tmp_path, figs)
++
++
++def test_rich_reader_rejects_shifted_utc(tmp_path):
++    from PV_experiments.representation import trajectories as tr
++    sid = "2020-02-29"
++    path = tmp_path / "seed0" / (sid + ".npz")
++    path.parent.mkdir()
++    stamps = [t.isoformat() for t in tr.clock_grid(sid)]
++    n = len(stamps)
++    np.savez(path, raw=np.zeros((1, len(tr.STANDALONE_METHODS), n, len(tr.FIELDS))),
++             weather=np.zeros((1, n, len(tr.WEATHER))), oracle=np.zeros((1, n, len(tr.ORACLE_FIELDS))),
++             profile_sha256=["a"*64], timestamps=stamps[1:] + stamps[:1])
++    manifest = dict(draws=1, files={f"seed0/{sid}.npz": tr.sha(path)})
++    with pytest.raises(ValueError, match="response UTC grid mismatch"):
++        tr.load_standalone_rich_day(tmp_path, manifest, 0, sid)
+diff --git a/test_v3_scientific_regression_corrected.py b/test_v3_scientific_regression_corrected.py
+index ca10aff815c291b1b16ac48c0011084e30cda0a4..41c623597f91edb7e0433045493ceeba218a4a64 100644
+--- a/test_v3_scientific_regression_corrected.py
++++ b/test_v3_scientific_regression_corrected.py
+@@ -1,17 +1,12 @@
+ """Read-only pytest regression checks for experiment/v3. See accompanying instructions.
+ Set PV_AUDIT_RUN to a completed managed experiment. No training or test-stage rollout.
+ """
+-import os, json, math
++import os, json, csv
+ from pathlib import Path
+ import numpy as np
+ import pandas as pd
+ import pytest
+ 
+-ROOT = Path(os.environ.get('PV_AUDIT_RUN','outputs/paper_experiments/sac_v3_dueling_paired_5040_seed0'))
+-SEED = int(os.environ.get('PV_AUDIT_SEED','0'))
+-RUN = ROOT / 'runs' / f'sac_seed{SEED}'
+-EVAL = ROOT / 'evaluations' / 'validation' / f'seed{SEED}'
+-METHODS = {'sac','astronomical','fixed','horizontal'}
+ ROOT = (
+     Path(os.environ["PV_AUDIT_RUN"]).expanduser().resolve()
+     if os.environ.get("PV_AUDIT_RUN")
+@@ -51,7 +46,7 @@ def require_file(directory, filename):
+ 
+ 
+ def read(path):
+-    return json.loads(path.read_text())
++    return json.loads(path.read_text(encoding="utf-8"))
+ 
+ 
+ @pytest.fixture(scope="module")
+@@ -71,7 +66,8 @@ def trace():
+     return pd.read_csv(
+         require_file(EVAL, "trajectories_draw0.csv")
+     )
+-def trace(): return pd.read_csv(EVAL/'trajectories_draw0.csv')
++
++
+ def close(a,b): np.testing.assert_allclose(a,b,rtol=1e-9,atol=1e-11)
+ 
+ def test_partition_disjoint(split):
+@@ -84,6 +80,18 @@ def test_training_schedule(split):
+     e=pd.read_csv(RUN/'episodes.csv'); assert len(e)>0
+     assert set(e.scenario_id)<=set(split['train_ids']); assert not e.epoch.duplicated().any()
+     close(e.return_kwh,e.gross_energy_kwh-e.movement_cost_kwh)
++    from SAC_workspace.src.training.experiment_protocol import audit_block_history
++    enabled = read(ROOT / "uncertainty_spec.json")["enabled"]
++    assert e.weather_uncertainty_enabled.eq(enabled).all()
++    if split.get("training_blocks"):
++        with (RUN / "episodes.csv").open(newline="", encoding="utf-8") as stream:
++            audit_block_history(split, SEED, csv.DictReader(stream), 195,
++                                expected_epochs=read(ROOT / "experiment.json")["epochs"],
++                                weather_enabled=enabled)
++    algo = read(RUN / "config.json")["algo"]
++    if algo.get("training_backend") == "geometry10_sb3_native_multirate_v1":
++        expected = (e.env_steps - algo["start_steps"]).clip(lower=0) * algo["updates_per_step"]
++        np.testing.assert_array_equal(e.updates, expected)
+ 
+ def test_partition_requested_counts(split):
+     for month in range(1,13):
+@@ -120,6 +128,7 @@ def test_clock_cumulative_and_daily(trace,daily):
+     assert set(trace.draw)=={0}
+     for key,g in trace.groupby(['scenario_id','draw','method']):
+         g=g.sort_values('step'); assert len(g)==195
++        np.testing.assert_array_equal(g.step, np.arange(1, 196))
+         t=pd.to_datetime(g.timestamp_utc,utc=True); expected=pd.date_range(key[0]+' 08:50',periods=195,freq='5min',tz='UTC'); assert list(t)==list(expected)
+         close(g.cumulative_net_kwh,g.net_kwh.cumsum())
+         r=daily[(daily.scenario_id==key[0])&(daily.draw==key[1])&(daily.method==key[2])]; assert len(r)==1
+@@ -132,13 +141,40 @@ def independent_stats(x):
+     d,m=x.shape; mu=x.mean(); dm=x.mean(1); b=np.mean((dm-mu)**2); w=np.mean((x-dm[:,None])**2); u=x.var(1,ddof=1).mean(); corr=b-(d-1)/(d*m)*u
+     return dict(mean_net_kwh=mu,between_day_variance_kwh2=b,within_day_uncertainty_variance_kwh2=w,total_empirical_variance_kwh2=b+w,total_descriptive_sd_kwh=np.sqrt(b+w),within_day_unbiased_variance_kwh2=u,between_day_untruncated_correction_kwh2=corr,between_day_variance_corrected_kwh2=max(0,corr),mc_se_mean_fixed_days_kwh=np.sqrt(u/(d*m)))
+ 
+-def test_mc_reference(daily):
+-    s=read(EVAL/'summary.json'); p=daily.pivot(index=['scenario_id','draw'],columns='method',values='net_kwh'); assert not p.isna().any().any()
+-    for method in METHODS:
+-        for k,v in independent_stats(p[method].unstack().to_numpy()).items(): close(v,s['methods'][method][k])
+-    for method in METHODS-{'sac'}:
+-        expected=independent_stats((p.sac-p[method]).unstack().to_numpy()); pairs=s['paired_net_energy_differences']; key=next((k for k in (f'sac_minus_{method}',f'sac-{method}',method) if k in pairs),None); assert key is not None, list(pairs)
+-        for k,v in expected.items(): close(v,pairs[key][k])
++def test_summary_reference(daily):
++    summary = read(EVAL / "summary.json")
++    enabled = read(ROOT / "uncertainty_spec.json")["enabled"]
++    p = daily.pivot(index=["scenario_id", "draw"], columns="method", values="net_kwh")
++    assert not p.isna().any().any()
++    series = {m: p[m] for m in METHODS}
++    series.update({"sac_minus_"+m: p.sac - p[m] for m in METHODS - {"sac"}})
++    for name, values in series.items():
++        stats = summary["methods" if name in METHODS else "paired_net_energy_differences"][name]
++        table = values.unstack()
++        x = table.to_numpy()
++        if enabled:
++            assert x.shape[1] >= 2
++            for key, value in independent_stats(x).items():
++                close(value, stats[key])
++            continue
++        assert list(table.columns) == [0] and stats["draws_per_day"] == 1
++        assert stats["n_historical_days"] == len(x)
++        close(x.mean(), stats["mean_net_kwh"])
++        close(x.var(), stats["between_day_variance_kwh2"])
++        close(x.std(), stats["total_descriptive_sd_kwh"])
++        if len(x) > 1:
++            close(x.std(ddof=1), stats["between_day_sample_sd_kwh"])
++        else:
++            assert stats["between_day_sample_sd_kwh"] is None
++        for key in ("within_day_uncertainty_variance_kwh2", "within_day_unbiased_variance_kwh2",
++                    "mc_se_mean_fixed_days_kwh"):
++            assert stats[key] is None
++        assert set(stats["each_day"]) == set(table.index)
++        for sid, value in table[0].items():
++            day = stats["each_day"][sid]
++            close(value, day["mean"])
++            assert day["sd_descriptive"] is None and day["mc_se_mean"] is None
++
+ 
+ def test_cumulative_covariance_and_singleton():
+     from PV_experiments.representation.statistics import equal_mixture,seed_summary
+@@ -188,11 +224,132 @@ def test_gru_no_persistent_state():
+         assert torch.isfinite(a).all() and torch.isfinite(b).all() and torch.isfinite(c).all()
+         torch.testing.assert_close(a,c,rtol=0,atol=0)
+ 
+-@pytest.mark.skip(reason='Requires real physical environment with controlled identical-prefix weather injection; not certified by GRU unit test')
+-def test_full_observation_causality(): pass
+-@pytest.mark.skip(reason='Requires actual PVEnv reset and frozen configuration; GRU statelessness alone is insufficient')
+-def test_full_history_reset(): pass
+-@pytest.mark.skip(reason='Nominal managed evaluation interface not implemented yet; requires checkpoint and seal integration test')
+-def test_nominal_checkpoint_provenance(): pass
+-@pytest.mark.skip(reason='Figure-level scope verification requires actual rendered figure and manifest contract')
+-def test_representation_scope(): pass
++def test_full_observation_causality_and_reset(split, monkeypatch, tmp_path):
++    from types import SimpleNamespace
++    from SAC_workspace.src.environment.environment import SACEnvironment
++    from SB3_workspace.features import TemporalEvaluationEnv
++    from mbpo.audit_support import sha_file
++    cfg = read(RUN / "config.json")
++    algo = cfg["algo"]
++    if not algo.get("policy_encoder"):
++        pytest.skip("No temporal policy in this experiment")
++    if cfg["eval_env"]["weather_uncertainty"]["enabled"]:
++        pytest.skip("Controlled prefix check requires historical weather")
++    manifest = Path("data/pv_weather/nsrdb/newyork_multiyear_manifest.json").resolve()
++    for year, digest in read(RUN / "resolved_mdp.json")["nsrdb_year_file_sha256"].items():
++        assert sha_file(manifest.parent / f"newyork_{year}_5min.csv") == digest
++    # The archived catalogue contains the training machine's absolute data directory.
++    assert sha_file(manifest) == split["manifest_sha256"]
++    catalogue = read(manifest)
++    catalogue["data_dir"] = str(manifest.parent)
++    local = tmp_path / manifest.name
++    local.write_text(json.dumps(catalogue), encoding="utf-8")
++    physical = SACEnvironment(dict(cfg["eval_env"], scenario_manifest=str(local)))
++    policy = SimpleNamespace(observation_mode=algo["policy_observation_mode"],
++                             policy_encoder=algo["policy_encoder"])
++    env = TemporalEvaluationEnv(physical, policy.observation_mode, policy.policy_encoder)
++    sid = split["validation_ids"][0]
++
++    def prefix():
++        obs = env.reset(scenario_id=sid, realization_id=0)
++        stack = env.observation_for(policy, obs)
++        np.testing.assert_array_equal(stack, np.repeat(stack[:1], len(stack), axis=0))
++        result = [stack]
++        for _ in range(3):
++            obs, _, _, _ = env.step(np.zeros(2, dtype=np.float32))
++            result.append(env.observation_for(policy, obs))
++            np.testing.assert_array_equal(result[-2][1:], result[-1][:-1])
++        return np.stack(result)
++
++    original = physical.env._build_weather_profile
++    def changed(times):
++        frame = original(times).copy(deep=True)
++        frame.loc[frame.index[3:], ["ghi", "dhi"]] += 25.0
++        return frame
++
++    try:
++        control = prefix()
++        monkeypatch.setattr(physical.env, "_build_weather_profile", changed)
++        altered = prefix()
++        np.testing.assert_array_equal(control[:3], altered[:3])
++        assert not np.array_equal(control[3], altered[3])
++    finally:
++        physical.close()
++
++
++def test_nominal_checkpoint_provenance(split):
++    from PV_experiments.scientific_checks import verify_completed_run
++    from PV_experiments.standalone_sac import validate_tables
++    from mbpo.audit_release import require_evaluation_seal
++    meta = read(RUN / "run_metadata.json")
++    verify_completed_run(RUN, meta)
++    identity = read(EVAL / "manager_provenance.json")["identity"]
++    assert identity["seed"] == SEED == meta["seed"]
++    assert identity["checkpoint_sha256"] == meta["final_checkpoint_sha256"]
++    assert identity["training_identity_sha256"] == meta["training_identity_sha256"]
++    assert identity["protocol_sha256"] == split["protocol_sha256"] == meta["scenario_protocol_sha256"]
++    assert identity["mode"] == "validation"
++    require_evaluation_seal(EVAL, identity)
++    validate_tables(EVAL, meta, split, "validation", identity["draws_per_day"], RUN)
++
++
++def test_representation_scope(tmp_path):
++    from PV_experiments.representation.standalone_statistics import render_multiseed_evaluation
++    seeds = read(require_file(ROOT, "experiment.json"))["seeds"]
++    if len(seeds) < 2:
++        pytest.skip("Cross-seed report requires multiple seeds")
++    folders = [EVAL.parent / f"seed{s}" for s in seeds]
++    daily = [pd.read_csv(require_file(f, "daily_by_draw.csv")) for f in folders]
++    traces = [pd.read_csv(require_file(f, "trajectories_draw0.csv")) for f in folders]
++    render_multiseed_evaluation(daily, traces, seeds, "validation", tmp_path)
++    manifest = read(tmp_path / "figure_manifest.json")
++    assert len(manifest) == 3
++    for entry in manifest:
++        for ext in (".pdf", ".png"):
++            require_file(tmp_path, entry["figure"] + ext)
++    summary = pd.read_csv(tmp_path / "multi_seed_summary.csv")
++    if daily[0].draw.nunique() == 1:
++        assert "unavailable" in manifest[2]["estimand"]
++        assert "within_day_rms_weather_sd_kwh" not in set(summary.metric)
++    rows = summary[summary.metric == "mean_net_kwh"].set_index("method")
++    assert rows.loc["astronomical", "n_training_seeds"] == 0
++    assert pd.isna(rows.loc["astronomical", "sample_sd_across_training_seeds"])
++    nets = [d.pivot(index=["scenario_id","draw"], columns="method", values="net_kwh") for d in daily]
++    gains = [(p.sac - p.astronomical).mean() for p in nets]
++    pair = rows.loc["sac_minus_astronomical"]
++    close(pair.mean_across_training_seeds, np.mean(gains))
++    close(pair.sample_sd_across_training_seeds, np.std(gains, ddof=1))
++    # A mismatch on the last method must not be hidden by selecting the first.
++    for field, value in (("initial_tilt_deg", -1), ("weather_sha256", "0"*64)):
++        broken = daily[0].copy()
++        broken.loc[broken.index[-1], field] = value
++        with pytest.raises(ValueError, match="Unmatched weather or initial pose"):
++            render_multiseed_evaluation([broken, *daily[1:]], traces, seeds, "validation", tmp_path)
++
++
++def test_decision_sun_and_executed_motion(trace, daily):
++    from pvlib.location import Location
++    cfg = read(RUN / "config.json")["eval_env"]
++    site = Location(cfg["latitude"], cfg["longitude"], tz="UTC", altitude=cfg["altitude"])
++    ordered = trace.sort_values(["scenario_id", "method", "step"])
++    stamps = pd.DatetimeIndex(pd.to_datetime(ordered.timestamp_utc, utc=True))
++    sun = site.get_solarposition(stamps)
++    close(ordered.solar_zenith_deg, sun.zenith)
++    close(ordered.solar_azimuth_deg, sun.azimuth)
++    decision = site.get_solarposition(stamps - pd.Timedelta(minutes=5))
++    astro = ordered.method.eq("astronomical").to_numpy()
++    keys = ["scenario_id", "method"]
++    start = daily[daily.draw == 0].set_index(keys).reindex(pd.MultiIndex.from_frame(ordered[keys]))
++    for axis, target, scale, low, high in [
++            ("tilt", decision.zenith, 5, 0, 90), ("azimuth", decision.azimuth, 10, 45, 315)]:
++        angle = axis + "_deg"
++        before = ordered.groupby(keys)[angle].shift().to_numpy()
++        initial = ordered.step.eq(1).to_numpy()
++        before[initial] = start["initial_" + angle].to_numpy()[initial]
++        move = ordered["delta_" + angle].to_numpy()
++        close(before + move, ordered[angle])
++        cmd = ordered["action_" + axis].to_numpy()
++        assert np.isfinite(cmd).all() and (abs(cmd) <= 1).all()
++        close(np.clip(before + scale * cmd, low, high), ordered[angle])
++        expected = np.where(decision.zenith < 90, np.clip(target, low, high) - before, 0)
++        close(move[astro], np.clip(expected[astro], -scale, scale))

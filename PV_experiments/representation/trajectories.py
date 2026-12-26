@@ -662,6 +662,8 @@ def load_standalone_rich_day(directory, manifest, seed, sid):
         raise ValueError("Standalone rich trajectory shape mismatch")
     if len(hashes) != m or len(timestamps) != CLOCK.horizon:
         raise ValueError("Standalone rich trajectory provenance shape mismatch")
+    if timestamps != [t.isoformat() for t in clock_grid(sid)]:
+        raise ValueError("Standalone rich trajectory response UTC grid mismatch")
     check_close(raw[:, :, :, 1] - raw[:, :, :, 2], raw[:, :, :, 3],
                 "Standalone rich net-energy identity")
     check_close(raw[:, :, :, 0]*CLOCK.kwh_per_w, raw[:, :, :, 1],

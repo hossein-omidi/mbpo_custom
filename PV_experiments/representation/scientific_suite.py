@@ -67,12 +67,23 @@ def learning(verified, seeds, out, figs):
 
 
 def final_energy(daily, seeds, out, figs):
-    from .standalone_statistics import _matrices, METHODS, BASELINES
+    from .standalone_statistics import _matrices, _validate_pairing, METHODS, BASELINES
     days=sorted(daily[0].scenario_id.unique()); draws=sorted(daily[0].draw.unique())
-    cubes={f:{m:np.stack([_matrices(d,days,draws,f)[m] for d in daily])*1000 for m in METHODS} for f in ('net_kwh','gross_kwh','movement_kwh')}
+    _validate_pairing(daily, seeds, draws)
+    cubes = {}
+    for field in ('net_kwh', 'gross_kwh', 'movement_kwh'):
+        matrices = [_matrices(d, days, draws, field) for d in daily]
+        cubes[field] = {m: np.stack([a[m] for a in matrices])*1000 for m in METHODS}
     net=cubes['net_kwh']; rows=[]; metrics=[]
     for m in METHODS:
-        for field,values in cubes.items():metrics.append(dict(method=m,quantity=field.replace('kwh','wh'),**crossed(values[m])))
+        for field,values in cubes.items():
+            stats = crossed(values[m])
+            if m in BASELINES:
+                if not np.allclose(values[m], values[m][:1], atol=1e-7, rtol=0):
+                    raise ValueError("Deterministic baseline changed across seeds")
+                # Retain the zero empirical variance component for the total identity.
+                stats["sd_seed_means"] = None
+            metrics.append(dict(method=m,quantity=field.replace('kwh','wh'),**stats))
     for b in BASELINES:
         delta=net['sac']-net[b];metrics.append(dict(method='sac_minus_'+b,quantity='net_wh',**crossed(delta)))
         for i,seed in enumerate(seeds):
@@ -87,10 +98,15 @@ def final_energy(daily, seeds, out, figs):
     save_csv(out,'comparison_summary.csv',summary)
     fig,ax=plt.subplots(figsize=(8,4.5)); points=[]
     for j,m in enumerate(METHODS):
-        v=net[m].mean(axis=(1,2));ax.scatter(np.full(len(v),j),v,alpha=.6);ax.errorbar(j,v.mean(),yerr=v.std(ddof=1),fmt='k_',capsize=5)
+        v=net[m].mean(axis=(1,2))
+        if m in BASELINES:
+            ax.scatter(j, v[0], marker='D', color='black')
+        else:
+            ax.scatter(np.full(len(v),j),v,alpha=.6)
+            ax.errorbar(j,v.mean(),yerr=v.std(ddof=1),fmt='k_',capsize=5)
         points.extend(dict(seed=s,method=m,net_wh=y) for s,y in zip(seeds,v))
     ax.set(xticks=range(len(METHODS)),xticklabels=METHODS,ylabel='Net Wh/day');style(ax)
-    save_csv(out,'final_by_seed.csv',points);figs.save(fig,'02_final_energy','Final energy and reproducibility','Individual seed means and sample SD; deterministic references repeated only for matched comparison.','final_by_seed.csv')
+    save_csv(out,'final_by_seed.csv',points);figs.save(fig,'02_final_energy','Final energy and reproducibility','SAC seed means and sample SD. Each diamond shows one shared baseline mean.','final_by_seed.csv')
 
 
 def weather_report(directory, verified, seeds, daily, out, figs):
@@ -126,7 +142,13 @@ def weather_report(directory, verified, seeds, daily, out, figs):
     s=pd.DataFrame(summary);save_csv(out,'weather_by_seed.csv',s); agg=[]
     for (regime,m),g in s.groupby(['regime','method']):
         for field in ('gain_wh_per_day','gain_wh_per_interval','net_wh_per_day'):
-            v=g[field].to_numpy(float);ok=np.isfinite(v).all();agg.append(dict(regime=regime,method=m,metric=field,mean=v.mean() if ok else None,seed_sd=v.std(ddof=1) if ok else None,n_seeds=len(seeds),status='ok' if ok else 'no qualifying intervals'))
+            v = g[field].to_numpy(float)
+            ok = np.isfinite(v).all()
+            agg.append(dict(regime=regime, method=m, metric=field,
+                            mean=v.mean() if ok else None,
+                            seed_sd=v.std(ddof=1) if ok and m == 'sac' else None,
+                            n_seeds=len(seeds) if m == 'sac' else 0,
+                            status='ok' if ok else 'no qualifying intervals'))
     save_csv(out,'weather_summary.csv',agg)
     fig,axes=plt.subplots(1,2,figsize=(10,4.5))
     for ax,field in zip(axes,['gain_wh_per_day','gain_wh_per_interval']):

@@ -1,0 +1,499 @@
+diff --git a/PV_experiments/geo/README.md b/PV_experiments/geo/README.md
+index ee9c415..dcdc084 100644
+--- a/PV_experiments/geo/README.md
++++ b/PV_experiments/geo/README.md
+@@ -77,3 +77,34 @@ Outputs live under outputs/paper_experiments/NAME/geographic. Keep the plan, par
+ - G01 shows individual seeds and their mean. G02 separates generation, motor and net changes with independent axes. G03 shows month and weather gain with date counts. G04 shows the empirical distribution of seed-averaged daily differences. PDF and PNG share the same source tables.
+ 
+ Use the actual performance of all frozen seeds, including losses. The external data may support claims for the selected site-years and simulator. Hardware transfer, unseen years and national performance need separate experiments.
++
++## Geographic trajectory reports
++
++For an existing V1 installation apply only the follow-up diff. Run validate and
++freeze a fresh plan tag before new evaluations because code hashes have changed.
++G05 accumulates paired daily net differences by policy across the ordered dates.
++G06 uses all dates, weighting monthly profiles by day count. Its time axis is
++elapsed hours within the site-specific window. It is neither local solar time
++nor a common UTC instant. profiles.csv holds five-minute interval means and
++end poses by site and policy. Raw example traces still cover only the first
++date per chunk. A repeated astronomical curve is one deterministic reference.
++G07 compares four controllers per calendar season. Counts are dates. SD describes
++training policies, not weather or confidence intervals. Replotting legacy reports
++can generate G05 and G07 only in addition to the four original figures. G06
++requires new rollouts because daily records cannot recover the intraday paths.
++
++Every report includes site_calendar.csv with the UTC episode boundaries and
++civil times including the applicable offsets. UTC drives the simulator. Local
++calendar dates determine the group labels and are checked against the scenario
++IDs. The seasonal groups pool months within the selected year, including
++January, February and December for DJF.
++
++Use the same --quantum on plan and run. Zero retains continuous control for all
++methods. Positive values are angular increments in degrees on both axes,
++applied to commands before physical limits. The quantum must divide both 5 and
++10 degrees. Raw actions and post-rounding commands are normalized. Executed
++deltas and quantum_deg in the sample traces are in degrees. The policy and
++astronomical reference both decide once per five minutes. The 15-second grid
++integrates motion and power only. Choose a measured actuator increment or
++label the setting as a sensitivity assumption. NYC validation always replays
++the original continuous experiment.
+diff --git a/PV_experiments/geo/__main__.py b/PV_experiments/geo/__main__.py
+index a9a748a..baeebd9 100644
+--- a/PV_experiments/geo/__main__.py
++++ b/PV_experiments/geo/__main__.py
+@@ -15,6 +15,7 @@ from PV_experiments.representation.common import new_output, write_json
+ from .frozen import ROOT, DATA, actor, read, require, verify
+ from .site import SiteEnv, catalogue, quantize
+ from .rollout import collect, ENERGY
++from .profiles import checked_profiles, combine, site_calendar
+ from .report import render, pairs
+ 
+ CENTERS = {
+@@ -41,11 +42,13 @@ def check(folder):
+     require(read(folder / "seal.json") == inventory(folder), f"Changed outputs: {folder}")
+ 
+ 
+-def publish(target, data, sites, days, seeds, title, protocol):
++def publish(target, data, sites, days, seeds, title, protocol, profiles):
+     with new_output(target) as out:
+         write_json(out / "protocol.json", protocol)
+         data.to_csv(out / "daily.csv", index=False)
+-        render(data, sites, days, seeds, out, title)
++        pd.concat([site_calendar(s, protocol["sites"][s]["start_time"], days)
++                   for s in sites]).to_csv(out / "site_calendar.csv", index=False)
++        render(data, sites, days, seeds, out, title, profiles)
+         seal(out)
+ 
+ 
+@@ -64,6 +67,7 @@ def validate(folder, frozen, protocol, tmp):
+         with new_output(folder) as out:
+             data, errors = collect(env, agents, days, "New York", out, records)
+             errors.to_csv(out / "absolute_error_kwh.csv", index=False)
++            require(errors[ENERGY].ge(0).all().all(), "Missing validation reference energy")
+             maximum = errors.groupby("method")[ENERGY].max()
+             print(maximum)
+             require(
+@@ -73,6 +77,8 @@ def validate(folder, frozen, protocol, tmp):
+             write_json(out / "protocol.json", protocol)
+             write_json(out / "site.json", site)
+             data.to_csv(out / "daily.csv", index=False)
++            site_calendar("New York", site["start_time"], days).to_csv(
++                out / "site_calendar.csv", index=False)
+             render(
+                 data,
+                 ["New York"],
+@@ -80,6 +86,7 @@ def validate(folder, frozen, protocol, tmp):
+                 cfg["seeds"],
+                 out,
+                 "New York validation • continuous control",
++                pd.read_csv(out / "profiles.csv", float_precision="round_trip"),
+             )
+             seal(out)
+         return agents
+@@ -105,7 +112,12 @@ def run(args, tmp):
+         )
+         plan["replot_source_sha256"] = sha_file(src / "seal.json")
+         plan["replot_code_sha256"] = sha_file(Path(__file__).with_name("report.py"))
+-        publish(dest, data, list(plan["sites"]), plan["dates"], plan["seeds"], title, plan)
++        plan["replot_profiles_sha256"] = sha_file(Path(__file__).with_name("profiles.py"))
++        profiles = src / "profiles.csv"
++        require(profiles.exists() or "PV_experiments/geo/profiles.py" not in plan["code"],
++                "Missing required profiles")
++        publish(dest, data, list(plan["sites"]), plan["dates"], plan["seeds"], title, plan,
++                pd.read_csv(profiles, float_precision="round_trip") if profiles.exists() else None)
+         print("Replotted:", dest)
+         return
+     torch.set_num_threads(1)
+@@ -193,7 +205,7 @@ def run(args, tmp):
+     agents = validate(validation, frozen, common, tmp)
+     target = base / f"report_{tag}"
+     require(not target.exists(), "Report already exists. Use a new tag.")
+-    frames = []
++    frames, parts = [], []
+     for name, site in sites.items():
+         env = SiteEnv(saved, physics, site, paths[name], args.quantum)
+         try:
+@@ -218,7 +230,10 @@ def run(args, tmp):
+                     "Incompatible cached evaluation",
+                 )
+                 frame = pd.read_csv(folder / "daily.csv", float_precision="round_trip")
+-                pairs(frame, [name], subset, seeds)
++                paired = pairs(frame, [name], subset, seeds)
++                profile = pd.read_csv(folder / "profiles.csv", float_precision="round_trip")
++                checked_profiles(profile, paired, [name], seeds, subset)
++                parts.append(profile)
+                 frames.append(frame)
+         finally:
+             env.close()
+@@ -232,7 +247,7 @@ def run(args, tmp):
+     title = f"External sites • {y} • " + (
+         f"{args.quantum:g}° increments" if args.quantum else "continuous control"
+     )
+-    publish(target, pd.concat(frames, ignore_index=True), list(sites), days, seeds, title, protocol)
++    publish(target, pd.concat(frames, ignore_index=True), list(sites), days, seeds, title, protocol, combine(parts))
+     print("Published:", target)
+ 
+ 
+diff --git a/PV_experiments/geo/profiles.py b/PV_experiments/geo/profiles.py
+new file mode 100644
+index 0000000..1995491
+--- /dev/null
++++ b/PV_experiments/geo/profiles.py
+@@ -0,0 +1,174 @@
++"""Matched intraday and calendar summaries for geographic evaluation."""
++import numpy as np
++import pandas as pd
++from PV_experiments.representation.common import plt, style
++from .frozen import require
++
++FIELDS = ["interval_mean_power_w", "tilt_deg", "azimuth_deg", "net_kwh"]
++KEYS = ["site", "seed", "method", "step"]
++
++
++def check_trace(t):
++    """Use interval averages, never instantaneous endpoint power, for energy."""
++    require(
++        len(t) == 195
++        and np.allclose(t.interval_mean_power_w / 12000, t.gross_kwh, atol=1e-10, rtol=0)
++        and np.allclose(t.gross_kwh - t.movement_kwh, t.net_kwh, atol=1e-10, rtol=0)
++        and np.allclose(t.net_kwh.cumsum(), t.cumulative_net_kwh, atol=1e-10, rtol=0),
++        "Interval power, cost or cumulative energy mismatch",
++    )
++
++
++def save_profiles(out, site, sums, count):
++    frames = []
++    for (seed, method), values in sums.items():
++        frame = pd.DataFrame(values / count, columns=FIELDS)
++        frames.append(frame.assign(site=site, seed=seed, method=method,
++                                   step=np.arange(1, 196), days=count))
++    pd.concat(frames).to_csv(out / "profiles.csv", index=False)
++
++
++def combine(parts):
++    # Weight monthly means by actual date count, including leap years.
++    rows = pd.concat(parts, ignore_index=True)
++    weighted = rows[FIELDS].mul(rows.days, axis=0)
++    totals = rows.assign(**weighted).groupby(KEYS)[FIELDS + ["days"]].sum()
++    totals[FIELDS] = totals[FIELDS].div(totals.days, axis=0)
++    return totals.reset_index()
++
++
++def checked_profiles(frame, paired, sites, seeds, days):
++    idx = pd.MultiIndex.from_product(
++        [sites, seeds, ["astronomical", "sac"], range(1, 196)], names=KEYS
++    )
++    f = frame.set_index(KEYS, verify_integrity=True)
++    require(len(f) == len(idx) and f.index.isin(idx).all(), "Incomplete intraday grid")
++    f = f.reindex(idx)
++    require((f.days == len(days)).all() and np.isfinite(f[FIELDS]).all().all()
++            and f.tilt_deg.between(-1e-8, 90.00000001).all()
++            and f.azimuth_deg.between(44.99999999, 315.00000001).all()
++            and (f.interval_mean_power_w >= 0).all(), "Invalid profile")
++    for method in ("astronomical", "sac"):
++        series = f.xs(method, level="method")
++        total = series.net_kwh.groupby(level=["site", "seed"]).sum()
++        target = paired.groupby(["site", "seed"])[method].mean().reindex(total.index)
++        require(np.allclose(total, target, atol=1e-9, rtol=0), "Intraday total differs from daily")
++        if method == "astronomical":
++            g = series.groupby(level=["site", "step"])[FIELDS]
++            require(((g.max() - g.min()).abs() <= 1e-10).all().all(), "Reference profile drift")
++    return f
++
++
++def curves(ax, x, values, label="SAC", color="#136b84"):
++    # rows are complete policies. Never accumulate interval SDs.
++    mean = values.mean(axis=0)
++    ax.plot(x, mean, label=label, color=color, lw=1.6)
++    if len(values) > 1:
++        sd = values.std(axis=0, ddof=1)
++        ax.fill_between(x, mean - sd, mean + sd, color=color, alpha=.18)
++
++
++def extra(figs, paired, sites, days, seeds, out, scope, profiles):
++    dates = sorted(days)
++    calendar = paired.sort_values(["site", "seed", "scenario_id"]).copy()
++    calendar["cumulative_delta_kwh"] = calendar.groupby(["site", "seed"]).delta.cumsum()
++    calendar[["site", "seed", "scenario_id", "delta", "cumulative_delta_kwh"]].to_csv(
++        out / "calendar_gain.csv", index=False)
++    fig, axes = plt.subplots(len(sites), 1, figsize=(10, 2.6 * len(sites) + 1), squeeze=False)
++    for site, ax in zip(sites, axes[:, 0]):
++        v = calendar[calendar.site == site].pivot(
++            index="seed", columns="scenario_id", values="cumulative_delta_kwh"
++        ).loc[seeds, dates].to_numpy()
++        x = np.arange(1, len(dates) + 1)
++        for seed, row in zip(seeds, v):
++            ax.plot(x, row, lw=.9, alpha=.75, marker="." if len(x) == 1 else None,
++                    label=f"Seed {seed}")
++        curves(ax, x, v, "Mean", "#15212a")
++        ax.axhline(0, color="gray", lw=.8)
++        ax.set(title=site, ylabel="Net difference (kWh)")
++        style(ax)
++    axes[0, 0].legend(ncol=min(5, len(seeds)+1), fontsize=8)
++    axes[-1, 0].set_xlabel("Evaluated date number in chronological order")
++    fig.suptitle(scope + "\nCumulative SAC minus astronomical • " + spread(seeds))
++    figs.save(fig, "G05_calendar", "When do deficits accumulate?",
++              "Daily resets. Sum paired dates within each seed before computing spread.",
++              "calendar_gain.csv")
++    seasonal(figs, paired, sites, seeds, out, scope)
++    if profiles is None:
++        return  # legacy daily-only reports
++    f = checked_profiles(profiles, paired, sites, seeds, days)
++    f.to_csv(out / "profiles.csv")
++    end = np.arange(1, 196) / 12
++    fig, axes = plt.subplots(len(sites), 4, figsize=(16, 3 * len(sites) + 1), squeeze=False,
++                             sharex=True, sharey="col")
++    for site, row in zip(sites, axes):
++        def matrix(method, field):
++            return f.loc[site].xs(method, level="method")[field].unstack().loc[seeds].to_numpy()
++
++        for ax, field, title in zip(row, FIELDS, [
++            "Mean gross power (W)", "End tilt (°)", "End azimuth (°)", "Cumulative net gap (Wh)"
++        ]):
++            sac, ref = matrix("sac", field), matrix("astronomical", field)
++            if field == "net_kwh":
++                gap = 1000 * np.cumsum(sac - ref, axis=1)
++                curves(ax, np.r_[0, end], np.column_stack([np.zeros(len(seeds)), gap]), "SAC − astro")
++                ax.axhline(0, color="gray", lw=.8)
++            else:
++                x = end - 1/24 if field == FIELDS[0] else end
++                curves(ax, x, sac)
++                ax.plot(x, ref[0], "--", color="#bf571b", label="Astronomical")
++            ax.set(title=title, xticks=[0, 4, 8, 12, 16])
++            style(ax)
++        row[0].set_ylabel(site)
++    axes[0, 0].legend(fontsize=8)
++    fig.suptitle(scope + "\nMean day over all evaluated dates • " + spread(seeds))
++    fig.supxlabel("Hours since each site's UTC episode start (power at interval midpoint)")
++    figs.save(fig, "G06_intraday", "Where in the episode does the paired gap arise?",
++              "Equal date means per policy. End poses are descriptive, not simulated mean actions.",
++              "profiles.csv")
++
++
++def spread(seeds):
++    return "shading = ±1 sample SD across policies" if len(seeds) > 1 else "one policy, SD unavailable"
++
++
++def seasonal(figs, paired, sites, seeds, out, scope):
++    methods = ["fixed", "horizontal", "astronomical", "sac"]
++    means = paired.groupby(["site", "season", "seed"])[methods].mean()
++    means.to_csv(out / "season_policy_kwh_day.csv")
++    fig, panels = plt.subplots(len(sites), 1, squeeze=False, sharey=True,
++                               figsize=(10, 2.8 * len(sites) + 1))
++    for site, ax in zip(sites, panels[:, 0]):
++        counts = paired[paired.site == site].groupby("season").scenario_id.nunique()
++        labels = [s for s in ("DJF", "MAM", "JJA", "SON") if s in counts]
++        for i, method in enumerate(methods):
++            v = means.xs(site)[method].unstack().loc[labels, seeds].to_numpy()
++            sd = v.std(axis=1, ddof=1) if method == "sac" and len(seeds) > 1 else None
++            ax.bar(np.arange(len(labels)) + .2 * (i - 1.5), v.mean(axis=1), .19,
++                   label=method, yerr=sd, capsize=3)
++        ax.set(xticks=range(len(labels)), xticklabels=[f"{s} (n={counts[s]})" for s in labels],
++               title=site, ylabel="Net kWh/day")
++        style(ax)
++    panels[0, 0].legend(ncol=4, fontsize=8, loc="lower center", bbox_to_anchor=(.5, 1.14))
++    fig.suptitle(scope + "\nSeasonal daily means • " +
++                 ("SAC bars show ±1 seed SD" if len(seeds) > 1 else "one policy, SD unavailable"))
++    figs.save(fig, "G07_seasons", "How much net energy does each controller deliver?",
++              "Equal dates within calendar season and policy. n counts dates, not seeds.",
++              "season_policy_kwh_day.csv")
++
++
++ZONES = {"phoenix_az": "America/Phoenix", "seattle_wa": "America/Los_Angeles",
++         "miami_fl": "America/New_York", "denver_co": "America/Denver",
++         "New York": "America/New_York"}
++
++
++def site_calendar(site, start, days):
++    """Convert only for display. Season follows the local day of the episode."""
++    utc = pd.to_datetime([f"{d} {start}" for d in days], utc=True)
++    stop = utc + pd.Timedelta(minutes=195 * 5)
++    local = utc.tz_convert(ZONES[site])
++    require(list(local.strftime("%Y-%m-%d")) == list(days), "Site calendar date mismatch")
++    return pd.DataFrame(dict(site=site, scenario_id=days, zone=ZONES[site],
++                             start_utc=utc, end_utc=stop,
++                             start_local=local.astype(str),
++                             end_local=stop.tz_convert(ZONES[site]).astype(str)))
+diff --git a/PV_experiments/geo/report.py b/PV_experiments/geo/report.py
+index 59d58af..e935838 100644
+--- a/PV_experiments/geo/report.py
++++ b/PV_experiments/geo/report.py
+@@ -4,6 +4,7 @@ import numpy as np
+ import pandas as pd
+ from PV_experiments.representation.common import Figures, plt, style
+ from .frozen import require
++from .profiles import extra
+ from .rollout import ENERGY, METHODS
+ 
+ KEY = ["site", "scenario_id", "seed"]
+@@ -21,6 +22,7 @@ TIE = 1e-6  # kWh, one milliwatt-hour
+ def pairs(data, sites, days, seeds):
+     keys = KEY + ["method"]
+     expected = pd.MultiIndex.from_product([sites, days, seeds, METHODS], names=keys)
++    require(len(expected) and expected.is_unique, "Empty or duplicate protocol labels")
+     grid = data.set_index(keys, verify_integrity=True)
+     require(
+         len(grid) == len(expected) and grid.index.isin(expected).all(),
+@@ -95,7 +97,7 @@ def summarize(p, dimensions):
+     return pd.DataFrame(results)
+ 
+ 
+-def render(data, sites, days, seeds, out, scope):
++def render(data, sites, days, seeds, out, scope, profiles=None):
+     p = pairs(data, sites, days, seeds)
+     p.to_csv(out / "paired.csv", index=False)
+     daily = p.groupby(KEY[:2], as_index=False)[
+@@ -251,4 +253,5 @@ def render(data, sites, days, seeds, out, scope):
+         "Ratio of energy sums, symmetric scale. Dash means absent. N/A means nonpositive reference.",
+         "month.csv, regime.csv",
+     )
++    extra(figs, p, sites, days, seeds, out, scope, profiles)
+     figs.finish()
+diff --git a/PV_experiments/geo/rollout.py b/PV_experiments/geo/rollout.py
+index ae7ee33..9117fba 100644
+--- a/PV_experiments/geo/rollout.py
++++ b/PV_experiments/geo/rollout.py
+@@ -5,14 +5,27 @@ import pandas as pd
+ from PV_experiments.single_day import evaluate, assert_pair
+ from SB3_workspace.env import solar_relative_components
+ from .frozen import require
++from .profiles import FIELDS, check_trace, save_profiles
+ 
+ METHODS = ("astronomical", "fixed", "horizontal", "sac")
+ ENERGY = ["gross_kwh", "movement_kwh", "net_kwh"]
+ 
+ 
++def check_commands(raw, applied, quantum):
++    # Test the saved command against the requested physical resolution,
++    # independently of the environment's normalized action conversion.
++    scale = np.array([5., 10.])
++    target = raw * scale
++    if quantum:
++        target = np.rint(raw * np.rint(scale / quantum)) * quantum
++    require(np.allclose(applied * scale, target, atol=1e-10, rtol=0),
++            "Controller command differs from common resolution")
++
++
+ def one(env, sid, method, agent):
+     row, trace, states = evaluate(env, agent, sid, 0, method, trace=True)
+     t = pd.DataFrame(trace)
++    check_trace(t)
+     u = env.unwrapped
+     require(
+         len(t) == 195
+@@ -23,6 +36,8 @@ def one(env, sid, method, agent):
+         "Time or initial condition mismatch",
+     )
+     cmd = np.stack(env.commands)
++    check_commands(t[["action_tilt", "action_azimuth"]].to_numpy(), cmd, env.quantum)
++    t["quantum_deg"] = env.quantum
+     t["command_tilt"], t["command_azimuth"] = cmd.T
+     t["decision_time_utc"] = u.times[:-1]
+     t["decision_zenith_deg"] = env.sun.zenith.values[:-1]
+@@ -33,6 +48,8 @@ def one(env, sid, method, agent):
+         np.allclose(end, t[["tilt_deg", "azimuth_deg"]], atol=1e-8, rtol=0),
+         "Requested and executed motions disagree",
+     )
++    require(np.allclose(end - old, t[["delta_tilt_deg", "delta_azimuth_deg"]],
++                        atol=1e-8, rtol=0), "Logged travel differs from executed pose")
+     movement = np.abs(end - old) @ np.array(
+         [1 / u.slew_rate_tilt_deg_s, 1 / u.slew_rate_azimuth_deg_s]
+     )
+@@ -76,17 +93,26 @@ def one(env, sid, method, agent):
+ 
+ def collect(env, agents, days, label, out, records=None):
+     rows, errors = [], []
++    sums = {}
++
++    def add(key, trace):
++        values = trace[FIELDS].to_numpy(dtype=float)
++        sums.setdefault(key, np.zeros_like(values))[:] += values
++
+     for i, sid in enumerate(days):
+         base = {}
+         for method in METHODS[:-1]:
+             row, t = one(env, sid, method, None)
+             base[method] = row
++            if method == "astronomical":
++                add((None, method), t)
+             if i == 0:
+                 t.to_csv(out / f"{label}_{sid}_{method}.csv", index=False)
+         for seed, agent in agents.items():
+             row, t = one(env, sid, "sac", agent)
+             if i == 0:
+                 t.to_csv(out / f"{label}_{sid}_sac{seed}.csv", index=False)
++            add((seed, "sac"), t)
+             paired = [*base.values(), row]
+             assert_pair(paired)
+             for record in paired:
+@@ -109,4 +135,8 @@ def collect(env, agents, days, label, out, records=None):
+                         )
+                     )
+         print(label, i + 1, "/", len(days), sid, flush=True)
++    reference = sums.pop((None, "astronomical"))
++    for seed in agents:
++        sums[seed, "astronomical"] = reference
++    save_profiles(out, label, sums, len(days))
+     return pd.DataFrame(rows), pd.DataFrame(errors)
+diff --git a/PV_experiments/geo/test_geo.py b/PV_experiments/geo/test_geo.py
+index d603e69..669fbee 100644
+--- a/PV_experiments/geo/test_geo.py
++++ b/PV_experiments/geo/test_geo.py
+@@ -106,3 +106,57 @@ class TestPairedStudy(unittest.TestCase):
+             check(folder)
+             p.write_text("b")
+             self.assertRaises(ValueError, check, folder)
++
++    def test_duplicate_seed_contract(self):
++        self.assertRaises(ValueError, pairs, self.data, ["test"], self.days, [0, 0, 1])
++
++    def test_profile_weighting_and_integrity(self):
++        from .profiles import combine, checked_profiles
++        rows = []
++        for seed in (0, 1):
++            for method in ("astronomical", "sac"):
++                for step in range(1, 196):
++                    rows.append(dict(site="test", seed=seed, method=method, step=step,
++                                     interval_mean_power_w=0., tilt_deg=30., azimuth_deg=180.,
++                                     days=1, net_kwh=0.))
++        first = pd.DataFrame(rows)
++        second = first.assign(days=2, net_kwh=3.)
++        self.assertTrue((combine([first, second]).net_kwh == 2.).all())
++        p = self.paired()
++        part = first.assign(days=2)
++        for (seed, method), g in part.groupby(["seed", "method"]):
++            part.loc[g.index, "net_kwh"] = p[p.seed == seed][method].mean() / 195
++        args = (p, ["test"], [0, 1], self.days)
++        checked_profiles(part, *args)
++        self.assertRaises(ValueError, checked_profiles, part.iloc[1:], *args)
++        part.loc[0, "net_kwh"] += .01
++        self.assertRaises(ValueError, checked_profiles, part, *args)
++
++    def test_interval_energy(self):
++        from .profiles import check_trace
++        t = pd.DataFrame(dict(interval_mean_power_w=np.full(195, 120.),
++                              gross_kwh=.01, movement_kwh=.001, net_kwh=.009,
++                              cumulative_net_kwh=np.arange(1, 196) * .009))
++        check_trace(t)
++        t.loc[1, "cumulative_net_kwh"] = 0.
++        self.assertRaises(ValueError, check_trace, t)
++
++    def test_site_calendar(self):
++        from .profiles import site_calendar
++        days = ["2024-02-29", "2024-06-21", "2024-12-31"]
++        for site, start in [("phoenix_az", "11:20"), ("denver_co", "10:55"),
++                            ("seattle_wa", "12:05"), ("miami_fl", "09:15")]:
++            c = site_calendar(site, start, days)
++            self.assertEqual(c.end_utc.iloc[-1].year, 2025)
++            self.assertEqual(list(c.start_local.str[:10]), days)
++            self.assertTrue(((c.end_utc - c.start_utc) == pd.Timedelta(minutes=975)).all())
++            self.assertEqual(c.start_local.iloc[0][-6:] == c.start_local.iloc[1][-6:],
++                             site == "phoenix_az")
++
++    def test_shared_resolution(self):
++        from .rollout import check_commands
++        raw = np.array([[.1, .15], [-.1, -.15], [1., -1.]])
++        for q in (0., .1, .5, 1., 2.5):
++            applied = np.stack([quantize(a, q) for a in raw])
++            check_commands(raw, applied, q)
++        self.assertRaises(ValueError, check_commands, raw, raw, 1.)

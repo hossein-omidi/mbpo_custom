@@ -20,6 +20,31 @@ def _sample_sd(values):
     return float(values.std(ddof=1)) if values.size > 1 else None
 
 
+def _validate_pairing(frames, seeds, draws):
+    """Check all methods before reducing to a single weather profile per pair."""
+    if len(frames) != len(seeds) or len(set(seeds)) != len(seeds):
+        raise ValueError("Expected one daily table per distinct training seed")
+    if draws != list(range(len(draws))):
+        raise ValueError("Expected consecutive draws starting at zero")
+    shared = ["weather_sha256", "initial_tilt_deg", "initial_azimuth_deg"]
+    reference = None
+    for seed, frame in zip(seeds, frames):
+        groups = frame.groupby(["scenario_id", "draw"])[shared]
+        if (frame[shared].isna().any().any()
+                or not np.isfinite(frame[shared[1:]].to_numpy(float)).all()
+                or frame.weather_sha256.astype(str).str.strip().eq("").any()
+                or not groups.nunique().eq(1).all().all()):
+            raise ValueError(f"Unmatched weather or initial pose within seed {seed}")
+        pairs = groups.first()
+        if reference is None:
+            reference = pairs
+        elif not reference.equals(pairs):
+            raise ValueError(f"Seed {seed}: weather or initial pose differs across seeds")
+        if not np.allclose(frame.gross_kwh - frame.movement_kwh, frame.net_kwh,
+                           rtol=0, atol=1e-9):
+            raise ValueError("Daily energy identity failed")
+
+
 def _matrices(frame, days, draws, field):
     idx = frame.set_index(["scenario_id", "draw", "method"], verify_integrity=True)
     expected = pd.MultiIndex.from_product(
@@ -64,7 +89,8 @@ def render_multiseed_evaluation(daily_frames, trace_frames, seeds, stage, out):
         raise ValueError("Need distinct seeds, at least two days and a sealed rollout grid")
 
     per_seed, paired_rows = [], []
-    reference_weather, reference_baselines = None, {}
+    _validate_pairing(daily_frames, seeds, draws)
+    reference_baselines = {}
     reference_trace = trace_frames[0]
     for seed, daily, trace in zip(seeds, daily_frames, trace_frames):
         if sorted(daily.scenario_id.astype(str).unique()) != days:
@@ -74,15 +100,6 @@ def render_multiseed_evaluation(daily_frames, trace_frames, seeds, stage, out):
         net = _matrices(daily, days, draws, "net_kwh")
         gross = _matrices(daily, days, draws, "gross_kwh")
         movement = _matrices(daily, days, draws, "movement_kwh")
-
-        weather = (daily.drop_duplicates(["scenario_id", "draw"])
-                   .set_index(["scenario_id", "draw"])["weather_sha256"].sort_index())
-        if len(weather) != len(days) * len(draws):
-            raise ValueError(f"Seed {seed}: duplicate or missing weather fingerprints")
-        if reference_weather is None:
-            reference_weather = weather
-        elif not reference_weather.equals(weather):
-            raise ValueError(f"Seed {seed}: weather fingerprints differ across seeds")
 
         for method in BASELINES:
             base = (daily[daily.method == method].set_index(["scenario_id", "draw"])
@@ -213,7 +230,9 @@ def render_multiseed_evaluation(daily_frames, trace_frames, seeds, stage, out):
         style(ax)
     figs.save(fig, "MS03_weather_uncertainty_vs_day_variability",
         "Are weather-realization uncertainty and historical-day variability kept separate?",
-        "Within-day RMS sample SD is computed across weather draws for each seed/day; between-day SD is computed across day means. Error bars show sample SD across training seeds.",
+        ("Historical weather has one rollout per day. Within-day weather SD is unavailable. "
+         if len(draws) == 1 else "Within-day RMS sample SD uses weather draws within each seed and day. ")
+        + "Between-day sample SD uses day means. SAC error bars show sample SD across training seeds.",
         "multi_seed_by_seed.csv")
     figs.finish()
     write_json(out / "multi_seed_report_notes.json", dict(

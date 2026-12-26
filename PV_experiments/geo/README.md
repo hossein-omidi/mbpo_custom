@@ -77,3 +77,34 @@ Outputs live under outputs/paper_experiments/NAME/geographic. Keep the plan, par
 - G01 shows individual seeds and their mean. G02 separates generation, motor and net changes with independent axes. G03 shows month and weather gain with date counts. G04 shows the empirical distribution of seed-averaged daily differences. PDF and PNG share the same source tables.
 
 Use the actual performance of all frozen seeds, including losses. The external data may support claims for the selected site-years and simulator. Hardware transfer, unseen years and national performance need separate experiments.
+
+## Geographic trajectory reports
+
+For an existing V1 installation apply only the follow-up diff. Run validate and
+freeze a fresh plan tag before new evaluations because code hashes have changed.
+G05 accumulates paired daily net differences by policy across the ordered dates.
+G06 uses all dates, weighting monthly profiles by day count. Its time axis is
+elapsed hours within the site-specific window. It is neither local solar time
+nor a common UTC instant. profiles.csv holds five-minute interval means and
+end poses by site and policy. Raw example traces still cover only the first
+date per chunk. A repeated astronomical curve is one deterministic reference.
+G07 compares four controllers per calendar season. Counts are dates. SD describes
+training policies, not weather or confidence intervals. Replotting legacy reports
+can generate G05 and G07 only in addition to the four original figures. G06
+requires new rollouts because daily records cannot recover the intraday paths.
+
+Every report includes site_calendar.csv with the UTC episode boundaries and
+civil times including the applicable offsets. UTC drives the simulator. Local
+calendar dates determine the group labels and are checked against the scenario
+IDs. The seasonal groups pool months within the selected year, including
+January, February and December for DJF.
+
+Use the same --quantum on plan and run. Zero retains continuous control for all
+methods. Positive values are angular increments in degrees on both axes,
+applied to commands before physical limits. The quantum must divide both 5 and
+10 degrees. Raw actions and post-rounding commands are normalized. Executed
+deltas and quantum_deg in the sample traces are in degrees. The policy and
+astronomical reference both decide once per five minutes. The 15-second grid
+integrates motion and power only. Choose a measured actuator increment or
+label the setting as a sensitivity assumption. NYC validation always replays
+the original continuous experiment.

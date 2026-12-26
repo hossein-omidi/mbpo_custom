@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 from PV_experiments.representation.common import Figures, plt, style
 from .frozen import require
+from .profiles import extra
 from .rollout import ENERGY, METHODS
 
 KEY = ["site", "scenario_id", "seed"]
@@ -21,6 +22,7 @@ TIE = 1e-6  # kWh, one milliwatt-hour
 def pairs(data, sites, days, seeds):
     keys = KEY + ["method"]
     expected = pd.MultiIndex.from_product([sites, days, seeds, METHODS], names=keys)
+    require(len(expected) and expected.is_unique, "Empty or duplicate protocol labels")
     grid = data.set_index(keys, verify_integrity=True)
     require(
         len(grid) == len(expected) and grid.index.isin(expected).all(),
@@ -95,7 +97,7 @@ def summarize(p, dimensions):
     return pd.DataFrame(results)
 
 
-def render(data, sites, days, seeds, out, scope):
+def render(data, sites, days, seeds, out, scope, profiles=None):
     p = pairs(data, sites, days, seeds)
     p.to_csv(out / "paired.csv", index=False)
     daily = p.groupby(KEY[:2], as_index=False)[
@@ -251,4 +253,5 @@ def render(data, sites, days, seeds, out, scope):
         "Ratio of energy sums, symmetric scale. Dash means absent. N/A means nonpositive reference.",
         "month.csv, regime.csv",
     )
+    extra(figs, p, sites, days, seeds, out, scope, profiles)
     figs.finish()

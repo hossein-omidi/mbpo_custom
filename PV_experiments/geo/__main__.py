@@ -15,6 +15,7 @@ from PV_experiments.representation.common import new_output, write_json
 from .frozen import ROOT, DATA, actor, read, require, verify
 from .site import SiteEnv, catalogue, quantize
 from .rollout import collect, ENERGY
+from .profiles import checked_profiles, combine, site_calendar
 from .report import render, pairs
 
 CENTERS = {
@@ -41,11 +42,13 @@ def check(folder):
     require(read(folder / "seal.json") == inventory(folder), f"Changed outputs: {folder}")
 
 
-def publish(target, data, sites, days, seeds, title, protocol):
+def publish(target, data, sites, days, seeds, title, protocol, profiles):
     with new_output(target) as out:
         write_json(out / "protocol.json", protocol)
         data.to_csv(out / "daily.csv", index=False)
-        render(data, sites, days, seeds, out, title)
+        pd.concat([site_calendar(s, protocol["sites"][s]["start_time"], days)
+                   for s in sites]).to_csv(out / "site_calendar.csv", index=False)
+        render(data, sites, days, seeds, out, title, profiles)
         seal(out)
 
 
@@ -64,6 +67,7 @@ def validate(folder, frozen, protocol, tmp):
         with new_output(folder) as out:
             data, errors = collect(env, agents, days, "New York", out, records)
             errors.to_csv(out / "absolute_error_kwh.csv", index=False)
+            require(errors[ENERGY].ge(0).all().all(), "Missing validation reference energy")
             maximum = errors.groupby("method")[ENERGY].max()
             print(maximum)
             require(
@@ -73,6 +77,8 @@ def validate(folder, frozen, protocol, tmp):
             write_json(out / "protocol.json", protocol)
             write_json(out / "site.json", site)
             data.to_csv(out / "daily.csv", index=False)
+            site_calendar("New York", site["start_time"], days).to_csv(
+                out / "site_calendar.csv", index=False)
             render(
                 data,
                 ["New York"],
@@ -80,6 +86,7 @@ def validate(folder, frozen, protocol, tmp):
                 cfg["seeds"],
                 out,
                 "New York validation • continuous control",
+                pd.read_csv(out / "profiles.csv", float_precision="round_trip"),
             )
             seal(out)
         return agents
@@ -105,7 +112,12 @@ def run(args, tmp):
         )
         plan["replot_source_sha256"] = sha_file(src / "seal.json")
         plan["replot_code_sha256"] = sha_file(Path(__file__).with_name("report.py"))
-        publish(dest, data, list(plan["sites"]), plan["dates"], plan["seeds"], title, plan)
+        plan["replot_profiles_sha256"] = sha_file(Path(__file__).with_name("profiles.py"))
+        profiles = src / "profiles.csv"
+        require(profiles.exists() or "PV_experiments/geo/profiles.py" not in plan["code"],
+                "Missing required profiles")
+        publish(dest, data, list(plan["sites"]), plan["dates"], plan["seeds"], title, plan,
+                pd.read_csv(profiles, float_precision="round_trip") if profiles.exists() else None)
         print("Replotted:", dest)
         return
     torch.set_num_threads(1)
@@ -193,7 +205,7 @@ def run(args, tmp):
     agents = validate(validation, frozen, common, tmp)
     target = base / f"report_{tag}"
     require(not target.exists(), "Report already exists. Use a new tag.")
-    frames = []
+    frames, parts = [], []
     for name, site in sites.items():
         env = SiteEnv(saved, physics, site, paths[name], args.quantum)
         try:
@@ -218,7 +230,10 @@ def run(args, tmp):
                     "Incompatible cached evaluation",
                 )
                 frame = pd.read_csv(folder / "daily.csv", float_precision="round_trip")
-                pairs(frame, [name], subset, seeds)
+                paired = pairs(frame, [name], subset, seeds)
+                profile = pd.read_csv(folder / "profiles.csv", float_precision="round_trip")
+                checked_profiles(profile, paired, [name], seeds, subset)
+                parts.append(profile)
                 frames.append(frame)
         finally:
             env.close()
@@ -232,7 +247,7 @@ def run(args, tmp):
     title = f"External sites • {y} • " + (
         f"{args.quantum:g}° increments" if args.quantum else "continuous control"
     )
-    publish(target, pd.concat(frames, ignore_index=True), list(sites), days, seeds, title, protocol)
+    publish(target, pd.concat(frames, ignore_index=True), list(sites), days, seeds, title, protocol, combine(parts))
     print("Published:", target)
 
 

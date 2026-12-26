@@ -5,14 +5,27 @@ import pandas as pd
 from PV_experiments.single_day import evaluate, assert_pair
 from SB3_workspace.env import solar_relative_components
 from .frozen import require
+from .profiles import FIELDS, check_trace, save_profiles
 
 METHODS = ("astronomical", "fixed", "horizontal", "sac")
 ENERGY = ["gross_kwh", "movement_kwh", "net_kwh"]
 
 
+def check_commands(raw, applied, quantum):
+    # Test the saved command against the requested physical resolution,
+    # independently of the environment's normalized action conversion.
+    scale = np.array([5., 10.])
+    target = raw * scale
+    if quantum:
+        target = np.rint(raw * np.rint(scale / quantum)) * quantum
+    require(np.allclose(applied * scale, target, atol=1e-10, rtol=0),
+            "Controller command differs from common resolution")
+
+
 def one(env, sid, method, agent):
     row, trace, states = evaluate(env, agent, sid, 0, method, trace=True)
     t = pd.DataFrame(trace)
+    check_trace(t)
     u = env.unwrapped
     require(
         len(t) == 195
@@ -23,6 +36,8 @@ def one(env, sid, method, agent):
         "Time or initial condition mismatch",
     )
     cmd = np.stack(env.commands)
+    check_commands(t[["action_tilt", "action_azimuth"]].to_numpy(), cmd, env.quantum)
+    t["quantum_deg"] = env.quantum
     t["command_tilt"], t["command_azimuth"] = cmd.T
     t["decision_time_utc"] = u.times[:-1]
     t["decision_zenith_deg"] = env.sun.zenith.values[:-1]
@@ -33,6 +48,8 @@ def one(env, sid, method, agent):
         np.allclose(end, t[["tilt_deg", "azimuth_deg"]], atol=1e-8, rtol=0),
         "Requested and executed motions disagree",
     )
+    require(np.allclose(end - old, t[["delta_tilt_deg", "delta_azimuth_deg"]],
+                        atol=1e-8, rtol=0), "Logged travel differs from executed pose")
     movement = np.abs(end - old) @ np.array(
         [1 / u.slew_rate_tilt_deg_s, 1 / u.slew_rate_azimuth_deg_s]
     )
@@ -76,17 +93,26 @@ def one(env, sid, method, agent):
 
 def collect(env, agents, days, label, out, records=None):
     rows, errors = [], []
+    sums = {}
+
+    def add(key, trace):
+        values = trace[FIELDS].to_numpy(dtype=float)
+        sums.setdefault(key, np.zeros_like(values))[:] += values
+
     for i, sid in enumerate(days):
         base = {}
         for method in METHODS[:-1]:
             row, t = one(env, sid, method, None)
             base[method] = row
+            if method == "astronomical":
+                add((None, method), t)
             if i == 0:
                 t.to_csv(out / f"{label}_{sid}_{method}.csv", index=False)
         for seed, agent in agents.items():
             row, t = one(env, sid, "sac", agent)
             if i == 0:
                 t.to_csv(out / f"{label}_{sid}_sac{seed}.csv", index=False)
+            add((seed, "sac"), t)
             paired = [*base.values(), row]
             assert_pair(paired)
             for record in paired:
@@ -109,4 +135,8 @@ def collect(env, agents, days, label, out, records=None):
                         )
                     )
         print(label, i + 1, "/", len(days), sid, flush=True)
+    reference = sums.pop((None, "astronomical"))
+    for seed in agents:
+        sums[seed, "astronomical"] = reference
+    save_profiles(out, label, sums, len(days))
     return pd.DataFrame(rows), pd.DataFrame(errors)
