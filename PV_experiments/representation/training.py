@@ -135,7 +135,9 @@ def render_sac_optimizer_health(cfg,frames,seeds,root,figs,out):
                 ax.fill_between(steps, full_mean-full_sd, full_mean+full_sd, alpha=.12, color="#0072B2")
             ax.legend(fontsize=7)
         else:
-            ax.text(.5, .5, "No common finite observations across all seeds",
+            message = ("See final-checkpoint Q diagnostic" if field == "q_disagreement"
+                       else "No common finite observations across all seeds")
+            ax.text(.5, .5, message,
                     transform=ax.transAxes, ha="center", va="center")
         ax.set_ylabel(label)
         style(ax)
@@ -222,7 +224,7 @@ def render_training(cfg,seeds,root,out):
                    optimizer_updates=int(f.updates.iloc[-1]),warmup_steps=warmup,
                    status='optimized' if f.updates.iloc[-1]>0 else 'warmup_only')
               for (a,s),f in frames.items()]
-    write_json(out/'optimizer_status.json',dict(runs=statuses, note='Standalone SAC entropy, actor standard deviation, twin-Q disagreement and pre-optimizer gradient norms are measured by the native SB3 instrumenter. Missing values before optimization or in legacy logs remain missing.'))
+    write_json(out/'optimizer_status.json',dict(runs=statuses, note='Training logs report entropy, pre-tanh actor SD and gradient norms. Twin-Q disagreement on validation states is a separate final-checkpoint diagnostic. Critic loss is the native SAC loss. Paired TD loss, when used, is reported separately.'))
     no_updates=all(r['optimizer_updates']==0 for r in statuses)
     # Training trajectories can use different days: diagnostic, never controlled performance curve.
     fig,axes=plt.subplots(2,2,figsize=(10,7),sharex=True); stats=[]
@@ -244,6 +246,8 @@ def render_training(cfg,seeds,root,out):
     axes[0,0].legend();axes[-1,0].set_xlabel('Real simulator transitions');axes[-1,1].set_xlabel('Real simulator transitions');save_csv(out,'training_diagnostics.csv',stats);fig.suptitle(('Warm-up only: ' if no_updates else '')+'25-episode trailing means' + (' ± sample seed SD' if len(seeds)>1 else ' — one seed'));figs.save(fig,'T01_optimizer_diagnostics','Are optimization and exploratory returns behaving plausibly?','25-episode rolling means within seed, then sample SD across seed curves; only common finite points. Warm-up boundary from saved configuration; loss smoothing is an episode-level average, not update-weighted. Different sampled days; not policy evaluation. Missing losses before optimization are not zero.','episodes.csv')
     if algorithms==['sac']:
         raw_fields=['return_kwh','critic_loss','actor_loss','alpha','entropy','actor_std','q_disagreement','actor_grad_norm','critic_grad_norm','q_mean','target_mean']
+        if all('q_disagreement' not in frames['sac', s] for s in seeds):
+            raw_fields.remove('q_disagreement')
         raw_training_report(frames,seeds,raw_fields,figs,out)
         render_sac_optimizer_health(cfg, frames, seeds, root, figs, out)
         figs.finish();return sources

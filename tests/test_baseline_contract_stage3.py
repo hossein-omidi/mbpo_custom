@@ -123,7 +123,7 @@ def corrupt_oracle_but_keep_accounting(paths):
     (lambda p: p['sac']['infos'][8].__setitem__('ambient_temperature_c',None),'Missing comparable'),
     (lambda p: p['mbpo']['infos'][1].__setitem__('power_model','legacy'),'Mixed power models'),
     (lambda p: p['fixed_no_motion']['tilt'].__setitem__(50,40.),'orientation changed'),
-    (lambda p: p['fixed_no_motion']['action_tilt'].__setitem__(9,0.5),'action or movement'),
+    (lambda p: p['fixed_no_motion']['action_tilt'].__setitem__(9,0.5),'Fixed-mount hold command or movement mismatch'),
     (lambda p: corrupt_oracle_but_keep_accounting(p),'oracle underestimates'),
     (lambda p: p['sac']['infos'][8].__setitem__('power_dc_w',200.),'Power metadata mismatch'),
     (lambda p: p['poa_instant_ideal'].__setitem__('net_energy_kwh',1.),'feasible net'),

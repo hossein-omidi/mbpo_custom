@@ -43,9 +43,17 @@ def test_sac_adapter_derives_horizon_from_resolved_periods():
     assert 'self.horizon != expected_horizon' in source
 
 
-def test_compact_representation_is_still_six_features():
-    source = (ROOT / 'SAC_workspace/src/representation/representation.py').read_text(encoding='utf-8')
-    assert "FEATURE_NAMES = ('dni_norm', 'dhi_norm', 'power_norm', 'panel_tilt_norm', 'panel_azimuth_norm', 'tau')" in source
+def test_managed_geometry10_and_legacy_compact_profile():
+    from SAC_workspace.src.representation.representation import StateEncoder
+    from mbpo.geometry10 import build
+    encoder = StateEncoder()
+    assert encoder.feature_names == (
+        'dni_norm', 'dhi_norm', 'power_norm', 'panel_tilt_norm',
+        'panel_azimuth_sin', 'panel_azimuth_cos', 'solar_zenith_norm',
+        'solar_azimuth_sin', 'solar_azimuth_cos', 'tau')
+    obs = encoder.encode(build(500., 100., 400., 30., 180., 45., 150., 1.))
+    assert obs.shape == (10,) and encoder.state_dim == 10
+    assert encoder.decode(obs)['remaining_fraction'] == 1.
     profile = json.loads((ROOT / 'MBPO_workspace/representation_config.json').read_text(encoding='utf-8'))
     assert profile['statistical_display']['horizon'] == '195_native_five_minute_control_steps'
     config = (ROOT / 'examples/config/pv_tracking/conf_compact.py').read_text(encoding='utf-8')

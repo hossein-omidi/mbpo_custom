@@ -7,6 +7,18 @@ from pathlib import Path
 import sys
 
 
+def _require_test_validation(run, seed, root):
+    """The direct CLI must enforce the same sealed validation as the manager."""
+    from PV_experiments.core import load_experiment, run_path
+    from PV_experiments.standalone_sac import verify_seed, require_full_validation
+
+    cfg = load_experiment(run.parent.parent.name, root)
+    if run_path(cfg, "sac", seed, root).resolve() != run:
+        raise ValueError("Held-out testing requires the canonical managed SAC run")
+    verified = verify_seed(cfg, seed, root)
+    require_full_validation(cfg, seed, root, verified)
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--device',choices=('cpu','cuda'),default='cpu')
@@ -32,7 +44,10 @@ def main():
     if Path.cwd().resolve()!=ROOT.resolve():raise ValueError('Run from repository root')
     run=a.run.resolve();meta=json.loads((run/'run_metadata.json').read_text())
     if meta['algorithm']!='sac':raise ValueError('Expected standalone SAC run')
-    verify_completed_run(run,meta)
+    if a.stage == 'test':
+        _require_test_validation(run, meta['seed'], ROOT)
+    else:
+        verify_completed_run(run,meta)
     identity=json.loads((run/'training_identity.json').read_text())
     status=runtime_identity_matches(identity['runtime'],ROOT,'training')
     if status not in ('current','legacy'):raise ValueError('Use the exact original training sources/configuration')

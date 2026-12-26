@@ -86,3 +86,36 @@ def test_invalid_rollout_and_pose():
     frames,w=fixture()
     for bad in (frames[0].assign(draw=.5),frames[0].assign(initial_tilt_deg=np.nan),frames[0].assign(weather_sha256=None)):
         with pytest.raises(ValueError):stratified_tables([bad],[0],w)
+
+
+@pytest.mark.parametrize("seeds,draws", [(1, 1), (3, 1), (3, 4)])
+def test_paired_cumulative_moments_preserve_covariance(seeds, draws):
+    from PV_experiments.representation.trajectories import (
+        _paired_net_curve, _standalone_curve_stats, STANDALONE_METHODS, FIELDS)
+    rng = np.random.default_rng(42)
+    shared = rng.normal(size=(seeds, 5, draws, 6))
+    # Correlated controllers, steps, and dates. The last two increments cancel.
+    gain = rng.normal(size=(seeds, 1, draws, 1)) + rng.normal(size=shared.shape)
+    gain[..., -1] = -gain[..., -2]
+    daily = []
+    for day in range(5):
+        raw = np.zeros((seeds, draws, len(STANDALONE_METHODS), 6, len(FIELDS)))
+        net = raw[..., FIELDS.index("net_kwh")]
+        net[:, :, STANDALONE_METHODS.index("fixed")] = shared[:, day]
+        net[:, :, STANDALONE_METHODS.index("sac")] = shared[:, day] + gain[:, day]
+        daily.append(_paired_net_curve(raw, "fixed"))
+    stats = _standalone_curve_stats(daily, draws)
+    paths = gain.cumsum(axis=-1)
+    np.testing.assert_allclose(stats["mean"], paths.mean((0, 1, 2)), atol=1e-12)
+    np.testing.assert_allclose(stats["sd_total"], paths.std((0, 1, 2)), atol=1e-12)
+    if seeds > 1:
+        np.testing.assert_allclose(stats["sd_seed_means"], paths.mean((1, 2)).std(0, ddof=1))
+    else:
+        assert np.isnan(stats["sd_seed_means"]).all()
+    variance = stats["var_seed"] + stats["var_day_given_seed"]
+    if draws == 1:
+        assert np.isnan(stats["var_draw_given_seed_day"]).all()
+    else:
+        np.testing.assert_allclose(stats["var_draw_given_seed_day"], paths.var(2).mean((0, 1)))
+        variance += stats["var_draw_given_seed_day"]
+    np.testing.assert_allclose(variance, stats["sd_total"]**2, atol=1e-12)

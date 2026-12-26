@@ -696,6 +696,33 @@ def load_standalone_rich_day(directory, manifest, seed, sid):
     return raw, weather, oracle
 
 
+def _curve_moments(paths):
+    """One day, axes seed × matched rollout × step."""
+    return (paths.mean(axis=1),
+            paths.std(axis=1, ddof=1) if paths.shape[1] > 1 else None)
+
+
+def _standalone_curve_stats(day_pairs, draws):
+    mu = np.stack([pair[0] for pair in day_pairs], axis=1)
+    if draws == 1:
+        # Fixed historical panel. No conditional weather variance estimate.
+        seed_means = mu.mean(axis=1)
+        return dict(mean=seed_means.mean(axis=0), sd_total=mu.std(axis=(0, 1)),
+                    sd_seed_means=seed_means.std(axis=0, ddof=1) if len(mu) > 1
+                    else np.full_like(mu[0, 0], np.nan),
+                    var_seed=seed_means.var(axis=0),
+                    var_day_given_seed=mu.var(axis=1).mean(axis=0),
+                    var_draw_given_seed_day=np.full_like(mu[0, 0], np.nan))
+    return from_day_moments(mu, np.stack([pair[1] for pair in day_pairs], axis=1), draws)
+
+
+def _paired_net_curve(raw, baseline):
+    # Subtract at matched seed, day, draw and step before any averaging.
+    net = raw[..., FIELDS.index("net_kwh")]
+    delta = net[:, :, STANDALONE_METHODS.index("sac")] - net[:, :, STANDALONE_METHODS.index(baseline)]
+    return _curve_moments(np.cumsum(delta, axis=-1))
+
+
 def render_standalone_rich(directory, seeds, stage, scope, out, *, expected_sources=None):
     directory = Path(directory)
     manifest = read_json(directory/"trajectory_manifest.json")
@@ -764,9 +791,10 @@ def render_standalone_rich(directory, seeds, stage, scope, out, *, expected_sour
                 "abs_action_azimuth": np.abs(p[:, :, :, 7]),
             }
             for key, values_by_draw in values.items():
-                moments.setdefault((method, key), []).append((
-                    values_by_draw.mean(axis=1),
-                    values_by_draw.std(axis=1, ddof=1) if values_by_draw.shape[1]>1 else np.zeros_like(values_by_draw[:,0])))
+                moments.setdefault((method, key), []).append(_curve_moments(values_by_draw))
+            if method != "sac":
+                moments.setdefault(("sac_minus_" + method, "cumulative_net_kwh"), []).append(
+                    _paired_net_curve(raw_all, method))
             for seed_ix, seed in enumerate(seeds):
                 for draw_ix in range(raw_all.shape[1]):
                     path = raw_all[seed_ix, draw_ix, method_ix]
@@ -825,23 +853,16 @@ def render_standalone_rich(directory, seeds, stage, scope, out, *, expected_sour
 
     statistic_rows = []
     for (method, key), day_pairs in moments.items():
-        mu = np.stack([pair[0] for pair in day_pairs], axis=1)
-        sd = np.stack([pair[1] for pair in day_pairs], axis=1)
-        if int(manifest["draws"])==1:
-            from .statistics import equal_mixture
-            stats=equal_mixture(mu[:,:,None,:])
-            stats.pop("q05"); stats.pop("q95")
-            # Structural zero in the empirical variance identity, not an estimated error variance.
-        else:
-            stats = from_day_moments(mu, sd, int(manifest["draws"]))
-        if method != "sac":
+        stats = _standalone_curve_stats(day_pairs, int(manifest["draws"]))
+        baseline = method in STANDALONE_METHODS and method != "sac"
+        if baseline:
             stats["sd_seed_means"] = np.full_like(stats["mean"], np.nan)
         times, basis = trajectory_clock(key)
         for step in range(CLOCK.horizon):
             statistic_rows.append(dict(
                 method=method, quantity=key, step=step+1,
                 utc_hour_unwrapped=float(times[step]), clock_basis=basis,
-                n_days=len(days), n_seeds=len(seeds) if method == "sac" else 0,
+                n_days=len(days), n_seeds=0 if baseline else len(seeds),
                 **{name: float(value[step]) for name, value in stats.items()}))
     save_csv(out, "rich_curve_statistics.csv", statistic_rows)
     save_csv(out, "daily_effort.csv", pd.DataFrame(effort))
@@ -903,4 +924,7 @@ def render_standalone_rich(directory, seeds, stage, scope, out, *, expected_sour
         algorithm="standalone_sac", stage=stage, scope=scope, days=days,
         seeds=list(seeds), draws=int(manifest["draws"]),
         action_semantics=ACTION_SEMANTICS, action_scales=action_scales,
-        note="No changes to observation/state contract. Relative actions are validated with target_orientation_from_action."))
+        note="Relative commands are validated with target_orientation_from_action. "
+             "sac_minus_* rows are paired cumulative net gains. sd_total is empirical "
+             "mixture SD. sd_seed_means is sample SD across policy means. "
+             "Conditional weather variance is unavailable for historical trajectories."))

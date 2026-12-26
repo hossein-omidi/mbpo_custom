@@ -444,6 +444,11 @@ def test_cuda_manager_keeps_architecture_and_evaluation_device(monkeypatch, tmp_
     monkeypatch.setattr(standalone_sac, "execute", record)
     monkeypatch.setattr(standalone_sac, "verify_seed", lambda *a: (tmp_path, {}, {}))
     monkeypatch.setattr(standalone_sac, "identity", lambda *a: {})
+    # Training dry-run writes nothing. Evaluation reads the frozen spec.
+    frozen = core.uncertainty_path(cfg, tmp_path)
+    assert not frozen.exists()
+    frozen.parent.mkdir(parents=True, exist_ok=True)
+    frozen.write_bytes(spec.read_bytes())
     opts = SimpleNamespace(mode="smoke", draws=2, dry_run=True)
     standalone_sac.evaluate_managed(opts, cfg, [0], tmp_path)
     _, cmd = calls.pop()
